@@ -1,0 +1,319 @@
+// BetterStudio 工作台公共工具：接口信封、格式化、转义与常量。
+// 只依赖浏览器原生 API；不引入任何框架或 CDN。
+import { toast } from '/assets/endfield/fx.js';
+
+export { toast };
+
+export const $ = (selector, root = document) => root.querySelector(selector);
+export const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+export function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export class ApiError extends Error {
+  constructor(message, code = '', status = 0) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+// 所有接口都按 { ok, data | error } 信封解析；错误统一抛出可读的 ApiError。
+export async function apiJSON(path, { method = 'GET', body, signal } = {}) {
+  const init = { method, headers: { accept: 'application/json' }, credentials: 'same-origin' };
+  if (body !== undefined) {
+    init.headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  if (signal) init.signal = signal;
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch (error) {
+    if (error && error.name === 'AbortError') throw error;
+    throw new ApiError('网络连接失败，请检查网络后重试', 'network', 0);
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    payload = null;
+  }
+  if (!response.ok || !payload || payload.ok !== true) {
+    const detail = payload && payload.error;
+    const message = (detail && detail.message) || '请求失败（HTTP ' + response.status + '）';
+    throw new ApiError(message, (detail && detail.code) || '', response.status);
+  }
+  return payload.data;
+}
+
+export function field(obj, ...names) {
+  if (!obj) return undefined;
+  for (const name of names) {
+    if (obj[name] !== undefined && obj[name] !== null) return obj[name];
+  }
+  return undefined;
+}
+
+// 文件名清洗：去掉路径分隔符与非法字符；不用于 ZIP 内的目录路径。
+export function safeName(value, fallback = 'file', max = 120) {
+  let name = String(value == null ? '' : value)
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '');
+  if (name.length > max) {
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : '';
+    name = name.slice(0, max - ext.length) + ext;
+  }
+  return name || fallback;
+}
+
+export function trimExt(name) {
+  return String(name || '').replace(/\.(mp3|flac|m4a|mp4|m4s|aac|ogg|wav|json|xml|txt|zip)$/i, '');
+}
+
+export function fmtCount(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n)) return '0';
+  return n.toLocaleString('zh-CN');
+}
+
+export function fmtSize(bytes) {
+  const value = Number(bytes || 0);
+  if (!Number.isFinite(value) || value <= 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = value;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return (i ? v.toFixed(1) : String(Math.round(v))) + ' ' + units[i];
+}
+
+export function fmtSpeed(bytesPerSecond) {
+  const v = Number(bytesPerSecond || 0);
+  if (!Number.isFinite(v) || v <= 0) return '—';
+  return fmtSize(v) + '/s';
+}
+
+export function fmtMs(ms) {
+  let total = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n) => (n < 10 ? '0' + n : String(n));
+  return h ? h + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+}
+
+export function fmtSec(seconds) {
+  let total = Math.max(0, Math.round(Number(seconds || 0)));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n) => (n < 10 ? '0' + n : String(n));
+  return h ? h + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+}
+
+// 上游时间戳可能是秒也可能是毫秒：大于 1e12 视为毫秒。
+export function fmtDate(value) {
+  const n = Number(value || 0);
+  if (!n) return '—';
+  const ms = n > 1e12 ? n : n * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (x) => (x < 10 ? '0' + x : String(x));
+  return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate());
+}
+
+export function fmtDateTime(date) {
+  const d = date instanceof Date ? date : new Date(Number(date || Date.now()));
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (x) => (x < 10 ? '0' + x : String(x));
+  return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+export function stampCompact(date = new Date()) {
+  const pad = (x) => (x < 10 ? '0' + x : String(x));
+  return date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate()) + '_' + pad(date.getHours()) + pad(date.getMinutes());
+}
+
+// 封面走 /api/img 代理；网易云封面常见 3000×3000 原图，统一请求 400×400 缩略图省流量（B 站封面不动）。
+export function proxyImg(url) {
+  if (!url) return '';
+  let target = String(url);
+  try {
+    const parsed = new URL(target, location.origin);
+    const host = parsed.hostname.toLowerCase();
+    if ((/^https?:$/.test(parsed.protocol)) && (host === 'music.126.net' || host.endsWith('.music.126.net'))) {
+      parsed.searchParams.set('param', '400y400');
+      target = parsed.toString();
+    }
+  } catch (error) {
+    /* 保留原始地址 */
+  }
+  return '/api/img?url=' + encodeURIComponent(target);
+}
+
+export function coverHtml(url, extraClass = '') {
+  const cls = 'bs-cover' + (extraClass ? ' ' + extraClass : '');
+  if (!url) return '<span class="' + cls + ' is-empty" aria-hidden="true"></span>';
+  return '<span class="' + cls + '"><img src="' + esc(proxyImg(url)) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-cover /></span>';
+}
+
+// 图片失败（上游防盗链或网络问题）时退成 NO COVER 占位，不显示破图。
+export function bindCovers(root = document) {
+  $$('img[data-cover]', root).forEach((img) => {
+    const fail = () => {
+      const wrap = img.parentElement;
+      img.remove();
+      if (wrap) wrap.classList.add('is-empty');
+    };
+    if (img.complete && img.naturalWidth === 0) fail();
+    else img.addEventListener('error', fail, { once: true });
+  });
+}
+
+// 代理链接的 fn 参数就是后端签名时用的文件名（含扩展名）。
+export function filenameFromProxy(proxyUrl) {
+  if (!proxyUrl) return '';
+  try {
+    const url = new URL(proxyUrl, location.origin);
+    const fn = url.searchParams.get('fn') || '';
+    return fn ? safeName(fn, '', 160) : '';
+  } catch (error) {
+    return '';
+  }
+}
+
+export function setNotice(el, message, flag = '提示') {
+  if (!el) return;
+  if (!message) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.dataset.flag = flag;
+  el.textContent = message;
+  el.hidden = false;
+}
+
+export function setNoticeHtml(el, html, flag = '提示') {
+  if (!el) return;
+  if (!html) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.dataset.flag = flag;
+  el.innerHTML = html;
+  el.hidden = false;
+}
+
+export function setBusy(button, on, label) {
+  if (!button) return;
+  if (on) {
+    if (!button.dataset.idleLabel) button.dataset.idleLabel = button.textContent;
+    button.setAttribute('aria-busy', 'true');
+    button.disabled = true;
+    if (label) button.textContent = label;
+  } else {
+    button.removeAttribute('aria-busy');
+    button.disabled = false;
+    if (button.dataset.idleLabel) {
+      button.textContent = button.dataset.idleLabel;
+      delete button.dataset.idleLabel;
+    }
+  }
+}
+
+// 直链对话框：列出上游直链（不经过本站代理），每个链接可复制 / 打开；copy 由 app.js 统一代理。
+export function openLinkDialog({ eyebrow = 'Direct link', title = '直链', desc = '', links = [] }) {
+  const dialog = document.getElementById('link-dialog');
+  if (!dialog) {
+    toast('直链对话框不可用', 2200);
+    return;
+  }
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  setText('link-dialog-eyebrow', eyebrow);
+  setText('link-dialog-title', title);
+  setText('link-dialog-desc', desc);
+  const body = document.getElementById('link-dialog-body');
+  if (body) {
+    const rows = (Array.isArray(links) ? links : []).filter((link) => link && link.url);
+    if (!rows.length) {
+      body.innerHTML = '<p class="ef-empty">没有可用的直链。请改用「转发下载」，它会通过本站 /api/proxy 读取。</p>';
+    } else {
+      body.innerHTML = rows.map((link) =>
+        '<div class="bs-link-row">' +
+          '<div class="bs-link-head"><span class="ef-field">' + esc(link.label || '直链') + '</span>' + (link.note ? '<span class="ef-field bs-link-note">' + esc(link.note) + '</span>' : '') + '</div>' +
+          '<input class="bs-link-url" type="text" readonly value="' + esc(link.url) + '" aria-label="' + esc((link.label || '直链') + ' 地址') + '" data-link-input />' +
+          '<p class="ef-actions">' +
+            '<button class="ef-btn small" type="button" data-copy-url="' + esc(link.url) + '">复制直链</button>' +
+            '<a class="ef-btn small" href="' + esc(link.url) + '" target="_blank" rel="noopener noreferrer">打开直链</a>' +
+          '</p>' +
+        '</div>'
+      ).join('');
+    }
+  }
+  if (!dialog.open) dialog.showModal();
+}
+
+export function prefersReducedMotion() {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function scrollToEl(el, block = 'nearest') {
+  if (!el) return;
+  try {
+    el.scrollIntoView({ block, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  } catch (error) {
+    /* 旧浏览器不支持 options */
+  }
+}
+
+export const NETEASE_LEVELS = [
+  { value: 'standard', label: '标准音质 128k', short: '标准', tier: 'free' },
+  { value: 'exhigh', label: '极高音质 320k', short: '极高', tier: 'vip' },
+  { value: 'lossless', label: '无损音质 FLAC', short: '无损', tier: 'vip' },
+  { value: 'hires', label: 'Hi-Res 音质', short: 'Hi-Res', tier: 'vip' },
+  { value: 'jyeffect', label: '高清环绕声', short: '环绕', tier: 'vip' },
+  { value: 'sky', label: '沉浸环绕声', short: '沉浸', tier: 'svip' },
+  { value: 'jymaster', label: '超清母带', short: '母带', tier: 'svip' },
+  { value: 'dolby', label: '杜比全景声', short: '杜比', tier: 'svip' },
+];
+
+export function neteaseLevelMeta(value) {
+  return NETEASE_LEVELS.find((item) => item.value === value) || NETEASE_LEVELS[0];
+}
+
+export const BILI_QUALITY_LABELS = {
+  127: '8K 超高清', 126: '杜比视界', 125: 'HDR 真彩', 120: '4K 超清',
+  116: '1080P 60帧', 112: '1080P 高码率', 80: '1080P 高清', 74: '720P 60帧',
+  64: '720P 高清', 32: '480P 清晰', 16: '360P 流畅',
+};
+
+export const BILI_QUALITY_SHORT = {
+  127: '8K', 126: '杜比', 125: 'HDR', 120: '4K', 116: '1080P60',
+  112: '1080P+', 80: '1080P', 74: '720P60', 64: '720P', 32: '480P', 16: '360P',
+};
+
+export function biliQualityLabel(qn) {
+  return BILI_QUALITY_LABELS[Number(qn)] || ('清晰度 ' + qn);
+}
+
+export function biliQualityShort(qn) {
+  return BILI_QUALITY_SHORT[Number(qn)] || String(qn);
+}

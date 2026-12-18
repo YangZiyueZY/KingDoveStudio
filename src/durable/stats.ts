@@ -1,0 +1,303 @@
+import type { Env } from '../env';
+import { json } from '../lib/http';
+
+const TZ_OFFSET_MS = 8 * 3600 * 1000; // Asia/Shanghai（UTC+8，无夏令时）
+const DAY_MS = 24 * 3600 * 1000;
+const MAX_DAYS = 90;
+const DEFAULT_DAYS = 14;
+const RECENT_LIMIT = 50;
+const RECENT_KEEP = 500;
+const ACTION_LIMIT = 30;
+
+type DailyRow = {
+  day: string;
+  requests: number;
+  errors: number;
+  downloads: number;
+  bytes: number;
+  netease: number;
+  bilibili: number;
+  proxy: number;
+};
+
+type TotalRow = {
+  requests: number;
+  errors: number;
+  downloads: number;
+  bytes: number;
+};
+
+type ActionRow = {
+  service: string;
+  action: string;
+  count: number;
+  errors: number;
+  bytes: number;
+};
+
+type RecentRow = {
+  ts: number;
+  service: string;
+  action: string;
+  ok: number;
+  ms: number;
+  detail: string;
+};
+
+const SCHEMA: string[] = [
+  `CREATE TABLE IF NOT EXISTS daily (
+    day TEXT PRIMARY KEY,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    netease INTEGER NOT NULL DEFAULT 0,
+    bilibili INTEGER NOT NULL DEFAULT 0,
+    proxy INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS actions (
+    service TEXT NOT NULL,
+    action TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (service, action)
+  )`,
+  `CREATE TABLE IF NOT EXISTS recent (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    service TEXT NOT NULL,
+    action TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    ms INTEGER NOT NULL,
+    detail TEXT NOT NULL
+  )`,
+];
+
+function cleanText(value: unknown, max: number): string {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+function toCount(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Math.round(n), 1e15);
+}
+
+/** 按 Asia/Shanghai（UTC+8）切日。 */
+export function shanghaiDay(ts: number): string {
+  return new Date(ts + TZ_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function dayStartUtc(day: string): number {
+  const [year, month, date] = day.split('-').map((part) => Number.parseInt(part, 10));
+  return Date.UTC(year || 1970, (month || 1) - 1, date || 1);
+}
+
+/** 在 YYYY-MM-DD 上加减天数（纯 UTC 日历运算，避免夏令时/时区影响）。 */
+export function shiftDay(day: string, delta: number): string {
+  return new Date(dayStartUtc(day) + delta * DAY_MS).toISOString().slice(0, 10);
+}
+
+export function clampDays(value: unknown): number {
+  const n = Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(n)) return DEFAULT_DAYS;
+  return Math.min(MAX_DAYS, Math.max(1, n));
+}
+
+export class Stats implements DurableObject {
+  constructor(private ctx: DurableObjectState, private env: Env) {
+    this.ctx.blockConcurrencyWhile(async () => {
+      for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
+    });
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === '/inc') {
+        if (request.method !== 'POST') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return await this.handleInc(request);
+      }
+      if (url.pathname === '/snapshot') {
+        if (request.method !== 'GET') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return this.handleSnapshot(url);
+      }
+      return json({ ok: false, error: { code: 'not_found', message: '未知的统计接口' } }, { status: 404 });
+    } catch (error) {
+      return json(
+        { ok: false, error: { code: 'stats_error', message: error instanceof Error ? error.message : '统计处理失败' } },
+        { status: 500 },
+      );
+    }
+  }
+
+  private async handleInc(request: Request): Promise<Response> {
+    let body: Record<string, unknown>;
+    try {
+      const parsed = await request.json();
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad body');
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return json({ ok: false, error: { code: 'bad_json', message: '请求体不是合法的 JSON 对象' } }, { status: 400 });
+    }
+    const service = cleanText(body.service, 40) || 'unknown';
+    const action = cleanText(body.action, 60) || 'unknown';
+    const okFlag = body.ok === false || body.ok === 0 || body.ok === 'false' ? 0 : 1;
+    const ms = toCount(body.ms);
+    const bytes = toCount(body.bytes);
+    const detail = cleanText(body.detail, 200);
+    const ts = Date.now();
+    const day = shanghaiDay(ts);
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(
+        `INSERT INTO daily (day, requests, errors, downloads, bytes, netease, bilibili, proxy)
+         VALUES (?, 1, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(day) DO UPDATE SET
+           requests = requests + 1,
+           errors = errors + excluded.errors,
+           downloads = downloads + excluded.downloads,
+           bytes = bytes + excluded.bytes,
+           netease = netease + excluded.netease,
+           bilibili = bilibili + excluded.bilibili,
+           proxy = proxy + excluded.proxy`,
+        day,
+        okFlag ? 0 : 1,
+        action === 'download' ? 1 : 0,
+        bytes,
+        service === 'netease' ? 1 : 0,
+        service === 'bilibili' ? 1 : 0,
+        service === 'proxy' ? 1 : 0,
+      );
+      sql.exec(
+        `INSERT INTO actions (service, action, count, errors, bytes)
+         VALUES (?, ?, 1, ?, ?)
+         ON CONFLICT(service, action) DO UPDATE SET
+           count = count + 1,
+           errors = errors + excluded.errors,
+           bytes = bytes + excluded.bytes`,
+        service,
+        action,
+        okFlag ? 0 : 1,
+        bytes,
+      );
+      sql.exec(
+        `INSERT INTO recent (ts, service, action, ok, ms, detail) VALUES (?, ?, ?, ?, ?, ?)`,
+        ts,
+        service,
+        action,
+        okFlag,
+        ms,
+        detail,
+      );
+      sql.exec(
+        `DELETE FROM recent WHERE id NOT IN (SELECT id FROM recent ORDER BY id DESC LIMIT ?)`,
+        RECENT_KEEP,
+      );
+    });
+    return json({ ok: true });
+  }
+
+  private handleSnapshot(url: URL): Response {
+    const days = clampDays(url.searchParams.get('days'));
+    const now = Date.now();
+    const today = shanghaiDay(now);
+    const start = shiftDay(today, -(days - 1));
+    const sql = this.ctx.storage.sql;
+
+    // totals 与 daily 同口径：仅统计 [start, today] 区间（前端「近 N 天」看板直接展示）。
+    const totalRow = sql
+      .exec<TotalRow>(
+        `SELECT COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors,
+                COALESCE(SUM(downloads), 0) AS downloads, COALESCE(SUM(bytes), 0) AS bytes
+           FROM daily WHERE day >= ? AND day <= ?`,
+        start,
+        today,
+      )
+      .one();
+
+    const rows = sql
+      .exec<DailyRow>(
+        `SELECT day, requests, errors, downloads, bytes, netease, bilibili, proxy
+           FROM daily WHERE day >= ? AND day <= ? ORDER BY day ASC`,
+        start,
+        today,
+      )
+      .toArray();
+    const byDay = new Map<string, DailyRow>();
+    for (const row of rows) byDay.set(String(row.day), row);
+    const daily = [] as {
+      day: string;
+      requests: number;
+      errors: number;
+      downloads: number;
+      bytes: number;
+      netease: number;
+      bilibili: number;
+      proxy: number;
+    }[];
+    for (let i = 0; i < days; i++) {
+      const day = shiftDay(start, i);
+      const row = byDay.get(day);
+      daily.push({
+        day,
+        requests: Number(row?.requests ?? 0),
+        errors: Number(row?.errors ?? 0),
+        downloads: Number(row?.downloads ?? 0),
+        bytes: Number(row?.bytes ?? 0),
+        netease: Number(row?.netease ?? 0),
+        bilibili: Number(row?.bilibili ?? 0),
+        proxy: Number(row?.proxy ?? 0),
+      });
+    }
+
+    const actions = sql
+      .exec<ActionRow>(
+        `SELECT service, action, count, errors, bytes FROM actions
+          ORDER BY count DESC, service ASC, action ASC LIMIT ?`,
+        ACTION_LIMIT,
+      )
+      .toArray()
+      .map((row) => ({
+        service: String(row.service),
+        action: String(row.action),
+        count: Number(row.count),
+        errors: Number(row.errors),
+        bytes: Number(row.bytes),
+      }));
+
+    const recent = sql
+      .exec<RecentRow>(
+        `SELECT ts, service, action, ok, ms, detail FROM recent ORDER BY ts DESC, id DESC LIMIT ?`,
+        RECENT_LIMIT,
+      )
+      .toArray()
+      .map((row) => ({
+        ts: Number(row.ts),
+        service: String(row.service),
+        action: String(row.action),
+        ok: Number(row.ok) === 1,
+        ms: Number(row.ms),
+        detail: String(row.detail ?? ''),
+      }));
+
+    return json({
+      days,
+      generatedAt: now,
+      today,
+      totals: {
+        requests: Number(totalRow?.requests ?? 0),
+        errors: Number(totalRow?.errors ?? 0),
+        downloads: Number(totalRow?.downloads ?? 0),
+        bytes: Number(totalRow?.bytes ?? 0),
+      },
+      daily,
+      actions,
+      recent,
+    });
+  }
+}

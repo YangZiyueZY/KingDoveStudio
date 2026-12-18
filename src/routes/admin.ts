@@ -1,0 +1,433 @@
+import type { Env } from '../env';
+import type { AccountMeta, AccountProfile, NeteaseLevel, Service, Settings } from '../types';
+import { NETEASE_LEVELS } from '../types';
+import type { DeepPartial } from '../store';
+import {
+  deleteAccount,
+  getAccountCookie,
+  getSettings,
+  listAccounts,
+  normalizeCookie,
+  renameAccount,
+  saveSettings,
+  setAccountEnabled,
+  setDefaultAccount,
+  updateAccountVerify,
+  upsertAccount,
+} from '../store';
+import {
+  adminConfigured,
+  clearAdminSession,
+  createAdminSession,
+  isAdmin,
+  verifyAdminPassword,
+} from '../auth';
+import { fail, HttpError, int, ok, readJson, sleep, str } from '../lib/http';
+import { renderQrSvg } from '../lib/qr';
+import {
+  createNeteaseQr,
+  getNeteaseProfile,
+  pollNeteaseQr,
+  verifyNeteaseCookie,
+} from '../services/netease';
+import { biliNav, createBiliQr, pollBiliQr } from '../services/bilibili';
+
+const PREFIX = '/api/admin';
+const MAX_DAYS = 90;
+const DEFAULT_DAYS = 14;
+
+function methodNotAllowed(): Response {
+  return fail('请求方法不允许', 405, 'method_not_allowed');
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function parseService(value: string): Service | null {
+  return value === 'netease' || value === 'bilibili' ? value : null;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isHttpsRequest(request: Request): boolean {
+  return new URL(request.url).protocol === 'https:';
+}
+
+async function handleLogin(request: Request, env: Env): Promise<Response> {
+  if (!adminConfigured(env)) return fail('尚未配置管理员密码（ADMIN_PASSWORD）', 503, 'admin_not_configured');
+  const body = await readJson<Record<string, unknown>>(request);
+  const password = str(body.password);
+  const valid = await verifyAdminPassword(env, password);
+  if (!valid) {
+    await sleep(400);
+    return fail('管理员密码错误', 401, 'bad_password');
+  }
+  const cookie = await createAdminSession(env, isHttpsRequest(request));
+  return ok({ authenticated: true }, { headers: { 'Set-Cookie': cookie } });
+}
+
+async function loadNeteaseProfile(env: Env, cookie: string): Promise<AccountProfile> {
+  try {
+    const profile = await getNeteaseProfile(env, cookie);
+    if (!profile || typeof profile !== 'object') return {};
+    return {
+      uid: profile.uid,
+      name: profile.name,
+      vipType: profile.vipType,
+      vipLabel: profile.vipLabel,
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function loadNeteaseVerify(env: Env, cookie: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const verify = await verifyNeteaseCookie(env, cookie);
+    const okFlag = Boolean(verify && verify.ok);
+    const message = String((verify && verify.message) || (okFlag ? '验证通过' : '验证失败'));
+    return { ok: okFlag, message };
+  } catch (error) {
+    return { ok: false, message: `验证失败：${errorText(error)}` };
+  }
+}
+
+async function safeBiliNav(env: Env, cookie: string): Promise<Awaited<ReturnType<typeof biliNav>>> {
+  try {
+    return await biliNav(env, cookie);
+  } catch (error) {
+    return { ok: false, isLogin: false, message: `B 站账号验证失败：${errorText(error)}` };
+  }
+}
+
+async function addNeteaseAccount(env: Env, request: Request): Promise<Response> {
+  const body = await readJson<Record<string, unknown>>(request);
+  const rawCookie = str(body.cookie);
+  const name = str(body.name);
+  if (!rawCookie) return fail('Cookie 不能为空', 400, 'bad_cookie');
+  let cookie = '';
+  try {
+    cookie = normalizeCookie('netease', rawCookie);
+  } catch (error) {
+    return fail(errorText(error), 400, 'bad_cookie');
+  }
+  const [profile, verify] = await Promise.all([loadNeteaseProfile(env, cookie), loadNeteaseVerify(env, cookie)]);
+  // 登录有效的主判据是账号资料：verifyNeteaseCookie 只用于展示当前 Cookie 的实际播放音质，
+  // 无 Cookie 时也可能返回 exhigh URL，不能单凭 verify.ok 判断 Cookie 有效。
+  const hasUid = profile.uid !== undefined && profile.uid !== null && String(profile.uid) !== '';
+  if (!hasUid) return fail(verify.ok ? '无法获取网易云账号资料，Cookie 无效或已过期' : (verify.message || 'Cookie 无效或已过期'), 400, 'bad_cookie');
+  let account = await upsertAccount(env, 'netease', cookie, profile, name);
+  // 不把 profile.name 写回 name：用户通过 name/rename 指定的名称优先，upsertAccount 已在缺省时采用资料昵称。
+  const updated = await updateAccountVerify(env, 'netease', account.id, {
+    ok: verify.ok,
+    message: verify.message,
+    vipLabel: profile.vipLabel,
+  });
+  if (updated) account = updated;
+  return ok(account);
+}
+
+async function addBilibiliAccount(env: Env, request: Request): Promise<Response> {
+  const body = await readJson<Record<string, unknown>>(request);
+  const rawCookie = str(body.cookie);
+  const name = str(body.name);
+  if (!rawCookie) return fail('Cookie 不能为空', 400, 'bad_cookie');
+  let cookie = '';
+  try {
+    cookie = normalizeCookie('bilibili', rawCookie);
+  } catch (error) {
+    return fail(errorText(error), 400, 'bad_cookie');
+  }
+  const nav = await safeBiliNav(env, cookie);
+  if (!nav.ok) return fail(nav.message || 'Cookie 无效或已过期', 400, 'bad_cookie');
+  const account = await upsertAccount(
+    env,
+    'bilibili',
+    cookie,
+    {
+      mid: nav.mid,
+      name: nav.name,
+      vipStatus: nav.vipStatus,
+      vipLabel: nav.vipLabel,
+      level: nav.level,
+    },
+    name,
+  );
+  return ok(account);
+}
+
+async function verifyAccount(env: Env, service: Service, id: string): Promise<Response> {
+  const cookie = await getAccountCookie(env, service, id);
+  if (!cookie) return fail('账号不存在', 404, 'not_found');
+  if (service === 'netease') {
+    const [profile, verify] = await Promise.all([loadNeteaseProfile(env, cookie), loadNeteaseVerify(env, cookie)]);
+    const message = verify.message || (verify.ok ? '验证通过' : '验证失败');
+    const meta = await updateAccountVerify(env, 'netease', id, {
+      ok: verify.ok,
+      message,
+      vipLabel: profile.vipLabel,
+    });
+    if (!meta) return fail('账号不存在', 404, 'not_found');
+    const data: Record<string, unknown> = { ok: verify.ok, message };
+    if (profile.vipLabel) data.vipLabel = profile.vipLabel;
+    if (meta.name) data.name = meta.name;
+    return ok(data);
+  }
+  const nav = await safeBiliNav(env, cookie);
+  const okFlag = Boolean(nav.ok);
+  const message = nav.message || (okFlag ? '验证通过' : '验证失败');
+  const meta = await updateAccountVerify(env, 'bilibili', id, {
+    ok: okFlag,
+    message,
+    vipLabel: nav.vipLabel,
+    level: nav.level,
+  });
+  if (!meta) return fail('账号不存在', 404, 'not_found');
+  const data: Record<string, unknown> = { ok: okFlag, message };
+  if (nav.vipLabel) data.vipLabel = nav.vipLabel;
+  if (nav.level !== undefined) data.level = nav.level;
+  if (meta.name) data.name = meta.name;
+  return ok(data);
+}
+
+async function createQr(env: Env, service: Service): Promise<Response> {
+  try {
+    if (service === 'netease') {
+      const qr = await createNeteaseQr(env);
+      return ok({ key: qr.key, url: qr.url, qrSvg: renderQrSvg(qr.url), expiresIn: 200 });
+    }
+    const qr = await createBiliQr(env);
+    return ok({ key: qr.key, url: qr.url, qrSvg: qr.qrSvg, expiresIn: 200 });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    return fail(`生成二维码失败：${errorText(error)}`, 502, 'qr_failed');
+  }
+}
+
+async function pollQr(env: Env, service: Service, url: URL): Promise<Response> {
+  const key = str(url.searchParams.get('key')).slice(0, 256);
+  if (!key) return fail('缺少二维码 key', 400, 'bad_key');
+  if (service === 'netease') {
+    const result = await pollNeteaseQr(env, key);
+    if (result.state !== 'success' || !result.cookie) {
+      return ok({ state: result.state, message: result.message || '' });
+    }
+    const profile = await loadNeteaseProfile(env, result.cookie);
+    const hasUid = profile.uid !== undefined && profile.uid !== null && String(profile.uid) !== '';
+    if (!hasUid) {
+      return ok({ state: 'error', message: '登录成功但获取账号资料失败，请重试或手动粘贴 Cookie' });
+    }
+    let account: AccountMeta;
+    try {
+      account = await upsertAccount(env, 'netease', result.cookie, profile);
+    } catch (error) {
+      return ok({ state: 'error', message: `登录成功但保存账号失败：${errorText(error)}` });
+    }
+    return ok({ state: 'success', message: result.message || '登录成功', account });
+  }
+  const result = await pollBiliQr(env, key);
+  if (result.state !== 'success' || !result.cookie) {
+    return ok({ state: result.state, message: result.message || '' });
+  }
+  let profile = result.profile;
+  if (!profile || (profile.mid === undefined && !profile.name)) {
+    const nav = await safeBiliNav(env, result.cookie);
+    if (nav.ok) {
+      profile = { mid: nav.mid, name: nav.name, vipStatus: nav.vipStatus, vipLabel: nav.vipLabel, level: nav.level };
+    }
+  }
+  let account: AccountMeta;
+  try {
+    account = await upsertAccount(env, 'bilibili', result.cookie, {
+      mid: profile?.mid,
+      name: profile?.name,
+      vipStatus: profile?.vipStatus,
+      vipLabel: profile?.vipLabel,
+      level: profile?.level,
+    });
+  } catch (error) {
+    return ok({ state: 'error', message: `登录成功但保存账号失败：${errorText(error)}` });
+  }
+  return ok({ state: 'success', message: result.message || '登录成功', account });
+}
+
+async function handleAccounts(request: Request, env: Env, method: string, segments: string[]): Promise<Response> {
+  if (segments.length === 1) {
+    if (method !== 'GET') return methodNotAllowed();
+    const [netease, bilibili] = await Promise.all([listAccounts(env, 'netease'), listAccounts(env, 'bilibili')]);
+    return ok({ netease, bilibili });
+  }
+  const service = parseService(segments[1] || '');
+  if (!service) return fail('不支持的服务类型', 400, 'bad_service');
+  if (segments.length === 2) {
+    if (method !== 'POST') return methodNotAllowed();
+    return service === 'netease' ? addNeteaseAccount(env, request) : addBilibiliAccount(env, request);
+  }
+  if (segments.length === 3) {
+    const id = segments[2] || '';
+    if (method !== 'DELETE') return methodNotAllowed();
+    if (!id) return fail('缺少账号 ID', 400, 'bad_id');
+    const done = await deleteAccount(env, service, id);
+    if (!done) return fail('账号不存在', 404, 'not_found');
+    return ok({ id });
+  }
+  if (segments.length === 4) {
+    const id = segments[2] || '';
+    const action = segments[3] || '';
+    if (!id) return fail('缺少账号 ID', 400, 'bad_id');
+    if (action === 'default') {
+      if (method !== 'POST') return methodNotAllowed();
+      const done = await setDefaultAccount(env, service, id);
+      if (!done) return fail('账号不存在', 404, 'not_found');
+      return ok({ id });
+    }
+    if (action === 'verify') {
+      if (method !== 'POST') return methodNotAllowed();
+      return verifyAccount(env, service, id);
+    }
+    if (action === 'toggle') {
+      if (method !== 'POST') return methodNotAllowed();
+      const body = await readJson<Record<string, unknown>>(request);
+      if (typeof body.enabled !== 'boolean') return fail('enabled 必须为布尔值', 400, 'bad_body');
+      const done = await setAccountEnabled(env, service, id, body.enabled);
+      if (!done) return fail('账号不存在', 404, 'not_found');
+      return ok({ id, enabled: body.enabled });
+    }
+    if (action === 'rename') {
+      if (method !== 'POST') return methodNotAllowed();
+      const body = await readJson<Record<string, unknown>>(request);
+      const name = str(body.name).slice(0, 40);
+      if (!name) return fail('名称不能为空', 400, 'bad_name');
+      const done = await renameAccount(env, service, id, name);
+      if (!done) return fail('账号不存在', 404, 'not_found');
+      return ok({ id, name });
+    }
+  }
+  return fail('接口不存在', 404, 'not_found');
+}
+
+async function handleQr(request: Request, env: Env, method: string, segments: string[], url: URL): Promise<Response> {
+  if (segments.length !== 3) return fail('接口不存在', 404, 'not_found');
+  const service = parseService(segments[1] || '');
+  if (!service) return fail('不支持的服务类型', 400, 'bad_service');
+  const action = segments[2] || '';
+  if (action === 'create') {
+    if (method !== 'POST') return methodNotAllowed();
+    return createQr(env, service);
+  }
+  if (action === 'poll') {
+    if (method !== 'GET') return methodNotAllowed();
+    return pollQr(env, service, url);
+  }
+  return fail('接口不存在', 404, 'not_found');
+}
+
+async function handleStats(env: Env, url: URL): Promise<Response> {
+  const days = Math.min(MAX_DAYS, Math.max(1, int(url.searchParams.get('days'), DEFAULT_DAYS)));
+  try {
+    const stub = env.STATS.get(env.STATS.idFromName('global'));
+    const response = await stub.fetch(`https://stats/snapshot?days=${days}`, { method: 'GET' });
+    if (!response.ok) {
+      await response.text().catch(() => '');
+      return fail('读取统计数据失败', 502, 'stats_error');
+    }
+    const snapshot = await response.json();
+    return ok(snapshot);
+  } catch (error) {
+    return fail(`读取统计数据失败：${errorText(error)}`, 502, 'stats_error');
+  }
+}
+
+async function handleSaveSettings(env: Env, request: Request): Promise<Response> {
+  const body = await readJson<Record<string, unknown>>(request);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return fail('请求体格式不正确', 400, 'bad_settings');
+  }
+  const patch: DeepPartial<Settings> = {};
+  if (body.netease !== undefined) {
+    const raw = body.netease;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return fail('netease 设置格式不正确', 400, 'bad_settings');
+    }
+    const input = raw as Record<string, unknown>;
+    const next: { enabled?: boolean; defaultLevel?: NeteaseLevel } = {};
+    if (input.enabled !== undefined) {
+      if (typeof input.enabled !== 'boolean') return fail('netease.enabled 必须为布尔值', 400, 'bad_settings');
+      next.enabled = input.enabled;
+    }
+    if (input.defaultLevel !== undefined) {
+      if (typeof input.defaultLevel !== 'string' || !NETEASE_LEVELS.some((item) => item.value === input.defaultLevel)) {
+        return fail('不支持的默认音质档位', 400, 'bad_level');
+      }
+      next.defaultLevel = input.defaultLevel as NeteaseLevel;
+    }
+    patch.netease = next;
+  }
+  if (body.bilibili !== undefined) {
+    const raw = body.bilibili;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return fail('bilibili 设置格式不正确', 400, 'bad_settings');
+    }
+    const input = raw as Record<string, unknown>;
+    const next: { enabled?: boolean; defaultQn?: number } = {};
+    if (input.enabled !== undefined) {
+      if (typeof input.enabled !== 'boolean') return fail('bilibili.enabled 必须为布尔值', 400, 'bad_settings');
+      next.enabled = input.enabled;
+    }
+    if (input.defaultQn !== undefined) {
+      if (typeof input.defaultQn !== 'number' || !Number.isInteger(input.defaultQn) || input.defaultQn <= 0) {
+        return fail('defaultQn 必须为正整数', 400, 'bad_qn');
+      }
+      next.defaultQn = input.defaultQn;
+    }
+    patch.bilibili = next;
+  }
+  const settings = await saveSettings(env, patch);
+  return ok(settings);
+}
+
+export async function handleAdminRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response | null> {
+  const path = url.pathname;
+  if (path !== PREFIX && !path.startsWith(PREFIX + '/')) return null;
+  void ctx;
+  const method = request.method.toUpperCase();
+  const segments = path.slice(PREFIX.length).split('/').filter(Boolean).map(decodeSegment);
+  if (segments.length === 0) return fail('接口不存在', 404, 'not_found');
+
+  // 公共接口：会话状态、登录、登出
+  if (segments.length === 1 && segments[0] === 'session') {
+    if (method !== 'GET') return methodNotAllowed();
+    return ok({ authenticated: await isAdmin(request, env), configured: adminConfigured(env) });
+  }
+  if (segments.length === 1 && segments[0] === 'login') {
+    if (method !== 'POST') return methodNotAllowed();
+    return handleLogin(request, env);
+  }
+  if (segments.length === 1 && segments[0] === 'logout') {
+    if (method !== 'POST') return methodNotAllowed();
+    return ok({ authenticated: false }, { headers: { 'Set-Cookie': clearAdminSession(isHttpsRequest(request)) } });
+  }
+
+  // 其余接口一律要求管理员会话
+  if (!(await isAdmin(request, env))) return fail('未登录管理后台', 401, 'unauthorized');
+
+  if (segments[0] === 'accounts') return handleAccounts(request, env, method, segments);
+  if (segments[0] === 'qr') return handleQr(request, env, method, segments, url);
+  if (segments.length === 1 && segments[0] === 'stats') {
+    if (method !== 'GET') return methodNotAllowed();
+    return handleStats(env, url);
+  }
+  if (segments.length === 1 && segments[0] === 'settings') {
+    if (method === 'GET') return ok(await getSettings(env));
+    if (method === 'POST') return handleSaveSettings(env, request);
+    return methodNotAllowed();
+  }
+  return fail('接口不存在', 404, 'not_found');
+}

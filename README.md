@@ -1,0 +1,154 @@
+# BetterStudio
+
+整合**网易云音乐解析**与**哔哩哔哩解析**的 Cloudflare Worker 单页应用：浏览器直接解析、试听/预览、下载；不再把文件保存到服务端，合集由浏览器流式打包成 ZIP。附带一个终末地风格的管理后台，用来维护账号 Cookie 与查看用量统计。
+
+> 仅供个人学习与备份自己有权访问的内容使用。请遵守网易云音乐、哔哩哔哩的用户协议与当地法律，不要用于分发或商业用途。
+
+## 功能
+
+- **网易云音乐**：歌曲 / 歌单 / 专辑链接或 ID 解析、关键词搜索、音质切换（标准 / 极高 / 无损 / Hi-Res / 环绕 / 沉浸 / 母带 / 杜比）、歌词、试听、单曲下载、歌单/专辑批量下载。
+- **哔哩哔哩**：BV / av / 短链 / 番剧 ep·ss / 合集 / 收藏夹 / UP 主投稿解析，清晰度档位、视频/番剧搜索、MP4 单文件（含音轨）与 DASH 高清流、字幕、弹幕。
+- **下载不落服务端**：每条流既返回上游直链，也返回带 HMAC 签名的 `/api/proxy` 转发链接；界面上的「直链」按钮可复制/打开上游 CDN 地址，「转发下载」走 Worker 流式转发（支持 Range），用户自行选择。
+- **浏览器 ZIP**：歌单、专辑、合集、多 P 批量下载在浏览器内用 `fflate` 流式打包，优先 File System Access API 边下边写盘，不支持时回退为 Blob 下载；有进度、速度与取消。
+- **管理后台 `/admin`**：密码登录、今日/近 14 天用量看板（请求、失败、下载、流量、动作分布、最近活动）、多账号 Cookie 管理（添加、扫码登录、验证、设为默认、启用/停用、重命名、删除）、服务开关与默认音质/清晰度。
+- **多账号**：网易云、B 站各自独立账号库；Cookie 只存在 Cloudflare KV，浏览器只拿到脱敏预览，永不回显完整值。
+- **视觉**：沿用终末地（endfield）主题——纸色/墨色 + 唯一强调黄 `#FFFA00`、切角按钮、宽体英文 + 黑体中文、真实数字、细线分区、深浅双主题、移动端底部标签栏。
+
+## 技术栈
+
+- Cloudflare Workers（TypeScript，无构建步骤，Wrangler 负责打包）
+- Workers Assets（静态前端，原生 ES Module，无 jQuery / Bootstrap / CDN）
+- Workers KV（账号库、设置）
+- Durable Object（SQLite 后端，用量统计 `Stats`）
+- 前端 ZIP：`fflate`（已本地化到 `public/assets/vendor/fflate.js`）
+- 二维码：`qrcode-generator`（服务端生成 SVG）
+- 加密：WebCrypto + `js-md5`（网易云 eapi AES-ECB / 签名、管理员会话 HMAC）
+
+## 部署到 Cloudflare（推荐流程）
+
+```bash
+cd BetterStudio
+npm install
+
+# 1. 登录 Cloudflare
+npx wrangler login
+
+# 2. 创建 KV 命名空间（记下返回的 id）
+npx wrangler kv namespace create BS_KV
+# 把返回的 id 填进 wrangler.jsonc 的 kv_namespaces[0].id（preview_id 可填同一个）
+
+# 3. 设置密钥（三个都建议配置）
+npx wrangler secret put ADMIN_PASSWORD      # 管理后台登录密码
+npx wrangler secret put SESSION_SECRET      # 会话/代理签名密钥，≥32 位随机串
+npx wrangler secret put PROXY_SECRET        # 可选；不设则回退到 SESSION_SECRET
+
+# 4. 部署
+npx wrangler deploy
+```
+
+- Durable Object 迁移 `v1` 会自动创建 SQLite 类 `Stats`，无需手工建表。**Workers 免费计划即可使用 SQLite-backed Durable Objects**；免费计划每次调用有 50 个子请求上限，批量操作请按前端提示分批。
+- `wrangler.jsonc` 里的 KV id 是占位值（32 个 0）。**部署前必须替换**，否则 `wrangler deploy` 会失败。
+- 部署后打开 `https://<你的 worker 域名>/` 是工作台，`/admin` 是管理后台。工作台界面**不展示管理后台入口，也不展示账号/登录状态**；需要进入后台时请直接访问 `/admin`。
+- 第一次使用：进入管理后台登录 → 「账号」里粘贴 Cookie 或扫码登录（网易云 / B 站各一块）→ 回到工作台。
+
+### 本地开发
+
+```bash
+cp .dev.vars.example .dev.vars   # 修改里面的密码与密钥
+npm run dev                       # http://127.0.0.1:8787
+npm run typecheck
+```
+
+> 若本地机器内存紧张导致 `workerd` 启动失败（`tcmalloc MmapAligned ... failed`），属于运行环境问题，与项目代码无关；可改用内存充足的机器或直接 `wrangler deploy` 到 Cloudflare 验证。
+>
+> 本机应急预览可用 `SEED=1 PORT=8792 npm run dev:node`（即 `node tools/local-runner.mjs`）：它用 esbuild 打包同一份 `src/index.ts`，在 Node 上模拟 KV 与用量统计（内存，不持久化），仅用于本地/局域网预览，**不能替代真实的 Cloudflare 运行时**。`SEED=1` 会尝试从相邻的 `WangYiMusic/accounts/*.cookie`、`BiliBiliDown/accounts/*.cookie` 读取 Cookie 放入内存（也可用 `NETEASE_COOKIE_FILE` / `BILIBILI_COOKIE_FILE` 指定），这些 Cookie 不会写入仓库。
+
+## 获取 Cookie
+
+- **管理后台扫码（推荐）**：`/admin` → 账号 → 「扫码添加」，网易云用网易云音乐 APP、B 站用哔哩哔哩 APP 扫码确认，账号自动入库并验证。
+- **手动粘贴**：
+  - 网易云：浏览器登录 music.163.com → 开发者工具 Network → 任意请求的 Cookie，整串粘贴；也支持只粘贴 `MUSIC_U` 的值。需要黑胶会员才能解析无损及以上音质。
+  - B 站：浏览器登录 bilibili.com → 复制整串 Cookie（至少包含 `SESSDATA`），或只粘贴 `SESSDATA` 的值。清晰度档位由账号权限决定。
+- 网易云 Cookie 验证曲目是 `1330348068`（《起风了》）无损音质；不要用周杰伦曲目验证（无版权，任何账号都会返回空地址）。
+
+## 下载模型（为什么没有「保存到服务器」）
+
+Cloudflare Worker 没有持久磁盘，所以本项目只保留两种交付方式：
+
+1. **直链**：接口返回上游 CDN 的原始 URL（网易云音频 CDN、B 站 CDN）。能否直接下载取决于上游的 Referer/CORS 策略与网络环境。
+2. **Worker 转发**：返回带签名与过期时间的 `/api/proxy?...` 链接。Worker 校验签名与域名白名单后，带正确的 Referer/UA 流式转发，支持 Range；下载时附 `Content-Disposition`。签名使用 `PROXY_SECRET`（或回退密钥），2 小时过期。
+
+**界面选择**：网易云歌曲卡与 B 站视频详情都有「直链」入口，列出当前音质/清晰度下可用的上游地址；「转发下载 / 转发下载 DASH」才走 Worker。ZIP 打包必须走 Worker 转发（浏览器跨域与 Referer 限制），这些说明也写在界面里。
+
+ZIP 打包全部在浏览器内完成：
+
+- 歌单 / 专辑：逐首取播放地址 → 通过代理流式读取 → 按 `序号 - 歌名 - 歌手.扩展名` 写入 ZIP；同时附带 `.lrc` 歌词（有译文时一并附上）、`covers/` 封面（400px，可选，获取失败会跳过）与 `歌单信息.txt`。
+- B 站合集 / 多 P：逐条解析并下载。默认用 `format=mp4` 的单文件 MP4（含音轨，清晰度受账号权限限制）；选择「高清 DASH」时，视频轨与音频轨会分别放入同一个文件夹（如 `001_标题/001_标题.video.m4s` + `.audio.m4a`），并在 `说明.txt` 里给出 ffmpeg 合并命令。浏览器内不做 ffmpeg 转码/混流。
+- 大文件建议优先用浏览器自带的单文件下载（直链或代理），ZIP 受浏览器内存限制。
+
+## 界面主题
+
+沿用终末地（endfield-ui）视觉规范，变体卡：**standard**（强调 yellow / 纸色 neutral / 切角 standard / 等高线 / 密度 standard / 动效 full）。页面类型：工作台为控制台，管理后台为登录页 + 控制台。主视觉：服务/任务概览 + 网易云与 B 站双解析台 + 打包清单与任务队列；管理后台为真实用量大数字 + 自绘请求/失败趋势。所有数字来自真实接口与统计，无外部字体/图表/图标 CDN。工作台不展示账号状态与后台入口；移动端底部标签栏固定为 **网易云 / B 站 / 打包 / 任务** 四项，不提供「更多」抽屉。
+
+## 管理后台与安全
+
+- 管理员会话：HMAC-SHA256 签名的 HttpOnly Cookie（7 天），密码来自 `ADMIN_PASSWORD` 密钥；未配置密码时管理接口不可用。
+- 账号 Cookie 存于 KV：`account:{service}:{id}` 为完整 Cookie，`accounts:{service}` 只是脱敏元数据（`MUSIC_U=abcd...wxyz` / `SESSDATA=...`）。所有公开接口与后台接口都不会返回完整 Cookie。
+- 扫码登录的 B 站会话 Cookie 暂存在 KV `qr:bili:<key>`，300 秒过期并删除。
+- 代理链接全部经过 HMAC 签名与域名白名单（网易云 / B 站 CDN 域名），不是开放代理；`/api/img` 仅允许图片域名且校验 `content-type: image/*`。
+- 管理后台没有默认密码；请使用强随机 `ADMIN_PASSWORD`、`SESSION_SECRET`、`PROXY_SECRET`。
+- KV 是最终一致存储：高并发下刚添加的账号/设置可能延迟数秒生效。单人使用无感。
+- 用量统计存在 Durable Object 内（单实例 `global`），按北京时间（UTC+8）切日；`recent` 只保留最近 500 条。
+- **公开部署提示**：工作台 API 默认使用账号库的默认 Cookie，任何能访问 Worker 域名的人都可以调用解析/下载接口。若只打算自己用，建议把整个站点放到 Cloudflare Access（Zero Trust）之后，或在 WAF 中限制来源；管理后台本身已有密码保护。
+
+## 目录结构
+
+```
+BetterStudio/
+├── wrangler.jsonc          # Worker / Assets / KV / Durable Object 绑定
+├── package.json
+├── src/
+│   ├── index.ts            # Worker 入口、/api/health、/api/config、路由分发
+│   ├── env.ts              # Env 绑定类型
+│   ├── types.ts            # 共享类型、音质/清晰度表、默认设置
+│   ├── store.ts            # KV 账号库与设置
+│   ├── auth.ts             # 管理员会话
+│   ├── stats.ts            # 统计写入客户端
+│   ├── lib/                # crypto、cookie、http、sign、proxy、qr、upstream
+│   ├── services/           # netease.ts / bilibili.ts 上游客户端
+│   ├── routes/             # netease / bilibili / admin / proxy 路由
+│   └── durable/stats.ts    # SQLite Durable Object
+├── public/
+│   ├── index.html          # 工作台
+│   ├── admin.html          # 管理后台
+│   └── assets/             # endfield 主题、应用样式与脚本、fflate、图标
+└── docs/API.md             # 完整接口契约（团队协作基准）
+```
+
+## API 概览
+
+完整请求/响应结构见 [`docs/API.md`](docs/API.md)。所有接口返回 `{ ok: true, data }` 或 `{ ok: false, error: { code, message } }`。
+
+| 分类 | 接口 |
+| --- | --- |
+| 公共 | `GET /api/health`、`GET /api/config` |
+| 网易云 | `POST /api/netease/search`、`POST /api/netease/parse`、`POST /api/netease/url`、`POST /api/netease/urls`、`POST /api/netease/lyrics`、`GET /api/netease/lyric` |
+| 哔哩哔哩 | `POST /api/bilibili/resolve`、`GET /api/bilibili/playinfo`、`GET /api/bilibili/search`、`GET /api/bilibili/collections`、`GET /api/bilibili/subtitles`、`GET /api/bilibili/danmaku` |
+| 代理 | `GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
+| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET/POST /api/admin/settings` |
+
+## 已知限制
+
+- 需要 Cloudflare 账号；KV 命名空间需手动创建并填 id。
+- 网易云高音质依赖会员 Cookie；无版权/无权限曲目不会伪造音源。
+- B 站 1080P+ / 4K / HDR / 杜比对账号与大会员有要求；游客通常只有 360P/480P。浏览器内不做音视频混流（见下载模型）。
+- 播放/下载受上游 CDN 策略影响；直链失败时用 Worker 转发链接。
+- Cloudflare Worker 的出口 IP 是共享的，B 站接口可能偶发 412 风控；稍后重试或降低频率即可，账号登录态通常能减少风控概率。
+- Worker 单次请求有子请求与 CPU 时间限制；歌单最多 500 首、批量歌词 200 首，超出请分批。
+- 用量统计按请求写入 Durable Object，不计 CDN 直链下载的字节数（只统计代理转发的 `Content-Length`/实际流字节）。
+## 来源与致谢
+
+- 网易云解析、eapi/扫码登录逻辑移植自同工作区的 `WangYiMusic`（原始项目 [Suxiaoqinx/Netease_url](https://github.com/Suxiaoqinx/Netease_url)，MIT）。
+- 哔哩哔哩解析、WBI 签名、扫码与下载模型移植自同工作区的 `BiliBiliDown`（MIT）。
+- 界面依据 [endfield-ui](https://github.com/hhikr/endfield-ui-skill) 规范实现，Saira 字体随仓库自托管（SIL OFL 1.1）。
+- 本项目的改造点：把两套 Flask 服务改写成 Cloudflare Worker + KV + SQLite Durable Object；移除服务器落盘/任务队列；所有 ZIP 改为浏览器流式生成；新增统一管理后台与用量统计。

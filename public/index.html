@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="standard">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>工作台 · BetterStudio</title>
+  <meta name="description" content="BetterStudio 工作台：网易云音乐与哔哩哔哩的搜索、解析、试听、下载与浏览器 ZIP 打包。" />
+  <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+  <script>
+    try {
+      var bsTheme = localStorage.getItem('theme');
+      if (bsTheme === 'light' || bsTheme === 'dark') document.documentElement.dataset.theme = bsTheme;
+    } catch (e) { /* 无存储权限时跟随系统 */ }
+  </script>
+  <!-- 变体卡（endfield-ui）：standard（yellow / neutral / standard / contours / standard / full）。
+       主视觉：顶部服务与任务总览读板 + 网易云 / B 站双控制台；页面类型：控制台。 -->
+  <script src="/assets/endfield/variant.js"></script>
+  <link rel="stylesheet" href="/assets/endfield/fonts.css" />
+  <link rel="stylesheet" href="/assets/endfield/endfield.css" />
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body class="ef ef-contours ef-has-tabbar">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="ef-cmdbar bs-cmdbar">
+    <a class="brand" href="#netease" aria-label="BetterStudio 工作台">
+      <span class="seal" aria-hidden="true">B</span>BETTER<span class="brand-sub">STUDIO</span>
+    </a>
+    <nav class="bs-nav" aria-label="工作区">
+      <a href="#netease" data-view="netease" aria-current="page">网易云<small>Music</small></a>
+      <a href="#bilibili" data-view="bilibili">B 站<small>Video</small></a>
+      <a href="#pack" data-view="pack">打包<small>Package</small><span class="count" id="nav-pack-count" hidden>0</span></a>
+      <a href="#tasks" data-view="tasks">任务<small>Tasks</small><span class="count" id="nav-task-count" hidden>0</span></a>
+    </nav>
+    <div class="util">
+      <span class="bs-util-status ef-field" id="util-status">读取服务配置…</span>
+      <button class="ef-btn small" type="button" data-theme-toggle aria-pressed="false">深浅</button>
+    </div>
+  </header>
+
+  <main class="bs-main" id="top">
+    <header class="ef-head bs-head">
+      <h1>工作台 <small>Workbench</small></h1>
+      <p>网易云音乐与哔哩哔哩的搜索、解析、试听、下载与浏览器打包。下载经本站代理转发，ZIP 在浏览器内流式生成。</p>
+    </header>
+
+    <p class="ef-notice" id="config-notice" data-flag="配置" role="status" hidden></p>
+
+    <section class="bs-overview" aria-label="服务与任务概览">
+      <div class="bs-ov">
+        <span class="ef-eyebrow slash">Netease</span>
+        <span class="bs-ov-name">网易云</span>
+        <span class="bs-ov-meta" id="ov-netease">读取中…</span>
+      </div>
+      <div class="bs-ov">
+        <span class="ef-eyebrow slash">Bilibili</span>
+        <span class="bs-ov-name">B 站</span>
+        <span class="bs-ov-meta" id="ov-bilibili">读取中…</span>
+      </div>
+      <div class="bs-ov">
+        <span class="ef-eyebrow slash">Package</span>
+        <span class="bs-ov-name">打包清单</span>
+        <span class="bs-ov-meta" id="ov-pack">空</span>
+      </div>
+      <div class="bs-ov">
+        <span class="ef-eyebrow slash">Tasks</span>
+        <span class="bs-ov-name">下载任务</span>
+        <span class="bs-ov-meta" id="ov-tasks">0 进行中 / 0 总计</span>
+      </div>
+    </section>
+
+    <!-- ================= 网易云 ================= -->
+    <div id="view-netease" class="bs-view">
+      <section class="ef-panel bs-console" aria-labelledby="ne-form-title">
+        <h2 id="ne-form-title"><span class="ef-pair"><span class="ef-eyebrow">Netease</span><span>网易云</span></span><span class="ef-field">搜索 / 解析</span></h2>
+        <form class="ef-form bs-parse" id="ne-form" autocomplete="off" novalidate>
+          <div class="bs-parse-row">
+            <label class="ef-search bs-parse-input">
+              <input id="ne-input" name="source" type="text" inputmode="search" spellcheck="false" placeholder="歌曲 / 歌单 / 专辑链接或 ID，或直接输入关键词" aria-label="网易云链接、ID 或搜索关键词" />
+            </label>
+            <button class="ef-btn go" type="submit" id="ne-parse-btn">解析</button>
+            <button class="ef-btn" type="button" id="ne-search-btn">搜索</button>
+          </div>
+          <div class="bs-parse-opts">
+            <div class="bs-opt">
+              <span class="ef-field">解析类型</span>
+              <div class="ef-seg" role="radiogroup" aria-label="解析类型">
+                <label><input type="radio" name="ne-kind" value="" checked /><span>自动</span></label>
+                <label><input type="radio" name="ne-kind" value="song" /><span>单曲</span></label>
+                <label><input type="radio" name="ne-kind" value="playlist" /><span>歌单</span></label>
+                <label><input type="radio" name="ne-kind" value="album" /><span>专辑</span></label>
+              </div>
+            </div>
+            <label class="bs-opt">
+              <span class="ef-field">音质</span>
+              <select id="ne-level" class="bs-select" aria-label="选择网易云音质"></select>
+            </label>
+          </div>
+          <p class="ef-field bs-hint">链接或纯数字 ID 点「解析」，其他关键词点「搜索」（回车会自动判断）；歌单与专辑会展开全部曲目，可勾选后下载或 ZIP 打包。</p>
+          <p class="ef-notice" id="ne-notice" data-flag="提示" role="status" hidden></p>
+        </form>
+      </section>
+
+      <div class="bs-ne-grid">
+        <div class="bs-ne-output">
+          <div class="ef-panel bs-loading" id="ne-loading" hidden>
+            <span class="ef-skeleton line" style="width: 34%"></span>
+            <span class="ef-skeleton line" style="width: 76%"></span>
+            <span class="ef-skeleton line" style="width: 58%"></span>
+            <p class="ef-field" data-loading-label>正在请求网易云…</p>
+          </div>
+          <p class="ef-empty" id="ne-empty">还没有解析结果。输入歌曲、歌单或专辑的网易云链接或 ID，或者直接输入关键词搜索。</p>
+          <div id="ne-result" class="bs-result" hidden></div>
+        </div>
+
+        <aside class="bs-preview" id="ne-preview" aria-label="试听与歌词">
+          <section class="ef-panel bs-preview-panel" aria-labelledby="ne-preview-title">
+            <h2 id="ne-preview-title"><span class="ef-pair"><span class="ef-eyebrow">Preview</span><span>试听</span></span><span class="ef-field" id="ne-preview-state">未播放</span></h2>
+            <div class="bs-now">
+              <span id="ne-now-cover" class="bs-cover bs-cover-sm is-empty" aria-hidden="true"></span>
+              <div>
+                <div class="bs-now-title" id="ne-now-title">未选择曲目</div>
+                <div class="ef-field" id="ne-now-meta">在歌曲上点「试听」开始播放</div>
+              </div>
+            </div>
+            <audio id="ne-audio" controls preload="none" aria-label="网易云试听播放器"></audio>
+            <p class="ef-notice" id="ne-audio-notice" data-flag="音源" role="status" hidden></p>
+            <details class="bs-lyrics" id="ne-lyrics-box">
+              <summary>歌词 <span class="ef-field" id="ne-lyrics-meta">未加载</span></summary>
+              <div class="bs-lyrics-text" id="ne-lyrics-text"></div>
+              <p class="ef-actions bs-lyrics-actions"><button class="ef-btn small" type="button" id="ne-trans-toggle" aria-pressed="false" hidden>显示译文</button></p>
+            </details>
+          </section>
+        </aside>
+      </div>
+    </div>
+
+    <!-- ================= B 站 ================= -->
+    <div id="view-bilibili" class="bs-view" hidden>
+      <section class="ef-panel bs-console" id="bi-parse-panel" aria-labelledby="bi-parse-title">
+        <h2 id="bi-parse-title"><span class="ef-pair"><span class="ef-eyebrow">Bilibili</span><span>哔哩哔哩</span></span><span class="ef-field" id="bi-default-qn">默认 1080P</span></h2>
+        <form class="ef-form bs-parse" id="bi-form" autocomplete="off" novalidate>
+          <div class="bs-parse-row">
+            <label class="ef-search bs-parse-input">
+              <input id="bi-input" name="source" type="text" inputmode="url" spellcheck="false" placeholder="BV 号 / av 号 / 视频、番剧、合集、收藏夹链接 / b23.tv 短链" aria-label="B 站链接或编号" />
+            </label>
+            <button class="ef-btn go" type="submit" id="bi-parse-btn">解析</button>
+          </div>
+          <p class="ef-field bs-hint">支持 BV / av、普通视频链接、b23.tv 短链、番剧 ep / ss、UP 主合集、收藏夹与 UP 投稿（space 链接）；解析后可选清晰度、本页播放、转发下载 MP4 / DASH、查看直链或加入打包。</p>
+          <p class="ef-notice" id="bi-notice" data-flag="提示" role="status" hidden></p>
+        </form>
+      </section>
+
+      <div class="bs-bi-output">
+        <div class="ef-panel bs-loading" id="bi-loading" hidden>
+          <span class="ef-skeleton line" style="width: 30%"></span>
+          <span class="ef-skeleton line" style="width: 70%"></span>
+          <span class="ef-skeleton line" style="width: 52%"></span>
+          <p class="ef-field" data-loading-label>正在解析 B 站链接…</p>
+        </div>
+        <p class="ef-empty" id="bi-empty">粘贴 B 站链接或编号后点「解析」。视频详情、清晰度档位、分 P / 剧集、合集列表和播放器会出现在这里。</p>
+        <div id="bi-result" class="bs-result" hidden></div>
+        <p class="ef-notice" id="bi-quality-note" data-flag="清晰度" role="status" hidden></p>
+      </div>
+
+      <section class="ef-panel bs-player" id="bi-player-panel" hidden aria-labelledby="bi-player-title">
+        <h2 id="bi-player-title"><span class="ef-pair"><span class="ef-eyebrow">Player</span><span>本页播放</span></span><span class="ef-field" id="bi-player-mode">未开始</span></h2>
+        <p class="ef-empty" id="bi-player-empty">点视频详情里的「本页播放」，用 Worker 转发的 MP4 在本页观看；高清档位请用「转发下载 DASH」或「加入打包」保存后在本地用 ffmpeg 合并。</p>
+        <video id="bi-video" controls playsinline preload="none" hidden></video>
+        <p class="ef-actions bs-player-bar"><span class="ef-field">播放走 /api/proxy 代理；自动播放可能被浏览器拦截，请手动点播放键</span><a class="ef-btn small" id="bi-player-link" href="#" target="_blank" rel="noopener noreferrer">B 站原页</a></p>
+      </section>
+
+      <section class="ef-panel bs-extra" id="bi-extra-panel" hidden aria-labelledby="bi-extra-title">
+        <h2 id="bi-extra-title"><span class="ef-pair"><span class="ef-eyebrow">Extras</span><span>字幕与弹幕</span></span><span class="ef-field" id="bi-extra-sub">可选</span></h2>
+        <p class="ef-field bs-hint">字幕与弹幕默认不下载；需要时在这里单独获取，或加入打包清单与视频一起打包。</p>
+        <div class="bs-extra-block">
+          <div class="bs-extra-head"><h3>字幕</h3><p class="ef-actions"><button class="ef-btn small" type="button" data-bi-extra="subtitles">查询字幕</button></p></div>
+          <p class="ef-notice" id="bi-sub-notice" data-flag="字幕" role="status" hidden></p>
+          <ul class="bs-extra-list" id="bi-sub-list"></ul>
+        </div>
+        <div class="bs-extra-block">
+          <div class="bs-extra-head"><h3>弹幕</h3><p class="ef-actions"><button class="ef-btn small" type="button" data-bi-extra="danmaku">获取弹幕</button></p></div>
+          <p class="ef-notice" id="bi-dm-notice" data-flag="弹幕" role="status" hidden></p>
+          <ul class="bs-extra-list" id="bi-dm-list"></ul>
+        </div>
+      </section>
+
+      <!-- 搜索放在解析结果之后：解析结果紧跟解析表单，搜索时再滚到结果 -->
+      <section class="ef-panel bs-console" aria-labelledby="bi-search-title">
+        <h2 id="bi-search-title"><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索</span></span><span class="ef-field">视频 / 番剧</span></h2>
+        <form class="ef-form bs-parse" id="bi-search-form" autocomplete="off" novalidate>
+          <div class="bs-parse-row">
+            <label class="ef-search bs-parse-input">
+              <input id="bi-search-input" name="keyword" type="search" spellcheck="false" placeholder="视频或番剧关键词" aria-label="B 站搜索关键词" />
+            </label>
+            <button class="ef-btn" type="submit" id="bi-search-btn">搜索</button>
+          </div>
+          <div class="bs-parse-opts">
+            <div class="bs-opt">
+              <span class="ef-field">搜索范围</span>
+              <div class="ef-seg" role="radiogroup" aria-label="搜索范围">
+                <label><input type="radio" name="bi-stype" value="video" checked /><span>视频</span></label>
+                <label><input type="radio" name="bi-stype" value="bangumi" /><span>番剧 / 影视</span></label>
+              </div>
+            </div>
+            <label class="bs-opt">
+              <span class="ef-field">视频排序</span>
+              <select id="bi-order" class="bs-select" aria-label="视频搜索排序">
+                <option value="">综合排序</option>
+                <option value="pubdate">最新发布</option>
+                <option value="click">最多播放</option>
+                <option value="dm">最多弹幕</option>
+                <option value="stow">最多收藏</option>
+              </select>
+            </label>
+          </div>
+          <p class="ef-field bs-hint">搜索结果里的「查看」会直接解析该条目，「加入打包」按当前选择的清晰度（默认取配置）解析后收入打包清单。</p>
+          <p class="ef-notice" id="bi-search-notice" data-flag="提示" role="status" hidden></p>
+        </form>
+      </section>
+
+      <section class="ef-panel bs-search-panel" id="bi-search-panel" hidden aria-labelledby="bi-search-res-title">
+        <h2 id="bi-search-res-title"><span class="ef-pair"><span class="ef-eyebrow">Results</span><span>搜索结果</span></span><span class="ef-field" id="bi-search-summary">—</span></h2>
+        <ul class="bs-vlist" id="bi-search-list"></ul>
+        <p class="ef-empty" id="bi-search-empty" hidden>没有找到相关结果。</p>
+        <p class="ef-actions bs-more-row"><button class="ef-btn small" type="button" id="bi-search-more" hidden>加载下一页</button></p>
+      </section>
+
+    </div>
+
+    <!-- ================= 打包清单 ================= -->
+    <div id="view-pack" class="bs-view" hidden>
+      <section class="ef-panel bs-pack" aria-labelledby="pack-title">
+        <h2 id="pack-title"><span class="ef-pair"><span class="ef-eyebrow">Package</span><span>打包清单</span></span><span class="ef-field" id="pack-summary">空</span></h2>
+        <p class="ef-empty" id="pack-empty">打包清单是空的。在网易云或 B 站的结果里点「加入打包」，把要保存的内容收进来，再回到这里一次打成 ZIP。</p>
+        <ul class="ef-rows bs-pack-list" id="pack-list" hidden></ul>
+        <div class="bs-pack-foot" id="pack-foot" hidden>
+          <ul class="ef-ledger" id="pack-ledger"></ul>
+          <p class="ef-actions">
+            <button class="ef-btn go" type="button" id="pack-zip">ZIP 打包下载</button>
+            <button class="ef-btn" type="button" id="pack-clear">清空清单</button>
+          </p>
+          <p class="ef-field bs-hint">打包在浏览器内完成：支持直接保存文件的浏览器（Chrome / Edge）会先让你选保存位置并边下边写入；其余浏览器先在内存中生成 ZIP 再下载，超过 1.5GB 可能失败。ZIP 内所有文件都必须经 /api/proxy（Worker 转发）读取——浏览器跨域限制使直链不能用于打包。</p>
+          <p class="ef-notice" id="pack-notice" data-flag="提示" role="status" hidden></p>
+        </div>
+      </section>
+    </div>
+
+    <!-- ================= 下载任务 ================= -->
+    <div id="view-tasks" class="bs-view" hidden>
+      <section class="ef-panel bs-tasks" aria-labelledby="tasks-title">
+        <h2 id="tasks-title"><span class="ef-pair"><span class="ef-eyebrow">Tasks</span><span>下载任务</span></span><span class="ef-field" id="tasks-summary">0 进行中 / 0 总计</span></h2>
+        <p class="ef-empty" id="tasks-empty">还没有下载或打包任务。从网易云或 B 站发起下载、ZIP 打包后，进度、速度与取消按钮会出现在这里。</p>
+        <ul class="ef-rows bs-task-list" id="task-list" hidden></ul>
+        <p class="ef-actions bs-task-actions" id="tasks-actions" hidden><button class="ef-btn small" type="button" id="tasks-clear">清除已结束任务</button><span class="ef-field">只移除列表里的记录，不会删除已经保存的文件。</span></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="bs-foot">
+    <div class="ef-field" id="foot-status">BetterStudio · 服务配置读取中…</div>
+    <div class="ef-field">下载经 /api/proxy 代理 · ZIP 打包在浏览器内完成</div>
+  </footer>
+
+  <nav class="ef-tabbar bs-tabbar" aria-label="移动端主导航">
+    <a href="#netease" data-view="netease" aria-current="page"><small>Music</small><span class="bs-tab-label">网易云</span></a>
+    <a href="#bilibili" data-view="bilibili"><small>Video</small><span class="bs-tab-label">B 站</span></a>
+    <a href="#pack" data-view="pack"><small>Package</small><span class="bs-tab-label">打包<span class="bs-tab-count" id="tab-pack-count" hidden>0</span></span></a>
+    <a href="#tasks" data-view="tasks"><small>Tasks</small><span class="bs-tab-label">任务<span class="bs-tab-count" id="tab-task-count" hidden>0</span></span></a>
+  </nav>
+
+  <dialog class="ef-dialog bs-link-dialog" id="link-dialog" aria-labelledby="link-dialog-title">
+    <div class="ef-panel cut-br">
+      <p class="ef-eyebrow slash" id="link-dialog-eyebrow">Direct link</p>
+      <h2 id="link-dialog-title">直链</h2>
+      <p id="link-dialog-desc">直链不经过本站代理，可能受上游限制而失效；失败时请改用转发下载。</p>
+      <div id="link-dialog-body"></div>
+      <p class="ef-actions"><button class="ef-btn small" type="button" data-close>关闭</button></p>
+    </div>
+  </dialog>
+
+  <script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>

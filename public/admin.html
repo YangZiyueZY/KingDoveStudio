@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>BetterStudio 管理后台</title>
+  <meta name="description" content="BetterStudio 管理后台：账号、服务设置与用量统计。">
+  <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+  <script>
+    try {
+      var savedTheme = localStorage.getItem('theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+    } catch (e) {}
+  </script>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="stylesheet" href="/assets/endfield/fonts.css">
+  <link rel="stylesheet" href="/assets/endfield/endfield.css">
+  <link rel="stylesheet" href="/assets/admin.css">
+  <script src="/assets/endfield/variant.js"></script>
+</head>
+<body class="ef ef-contours">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="ef-cmdbar" id="appbar">
+    <a class="brand" href="/" aria-label="BetterStudio 工作台">
+      <span class="seal" aria-hidden="true">B</span>BetterStudio<span class="brand-sub">Admin</span>
+    </a>
+    <nav id="cmdNav" aria-label="管理后台分区" hidden>
+      <a href="#overview" data-nav="overview">概览<small>Overview</small></a>
+      <a href="#accounts" data-nav="accounts">账号<small>Accounts</small><span class="count" id="navAccCount" hidden></span></a>
+      <a href="#settings" data-nav="settings">设置<small>Settings</small></a>
+    </nav>
+    <div class="util">
+      <a href="/">返回工作台</a>
+      <button class="ef-btn small" type="button" data-theme-toggle>深浅</button>
+      <button class="ef-btn small only-wide" type="button" data-logout hidden>退出登录</button>
+    </div>
+  </header>
+
+  <div id="bootScreen" class="boot" role="status" aria-live="polite">
+    <div class="boot-inner">
+      <div class="ef-progress is-unknown" role="progressbar" aria-label="正在检查登录状态">
+        <span class="ef-eyebrow slash">Loading</span><span class="ef-field">检查登录状态</span><i></i>
+      </div>
+      <p class="ef-empty">正在读取管理后台的登录状态。</p>
+    </div>
+  </div>
+
+  <main id="loginView" class="login" hidden>
+    <div class="login-inner">
+      <header class="login-intro">
+        <p class="ef-eyebrow slash">BetterStudio / Admin</p>
+        <h1>管理后台</h1>
+        <p class="ef-lede">登录后管理网易云与 B 站账号、默认音质和服务开关，并查看最近的请求、下载与流量。</p>
+      </header>
+      <section class="ef-panel login-panel" aria-labelledby="loginCardTitle">
+        <form id="loginForm" class="ef-form login-form" novalidate>
+          <p class="ef-pair" id="loginCardTitle"><span class="ef-eyebrow slash">Sign In</span><span>管理员登录</span></p>
+          <label class="field">
+            <span>管理员密码</span>
+            <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="输入管理密码" required>
+            <small>密码只提交给当前 Worker 校验，不会保存在浏览器里。</small>
+          </label>
+          <p class="ef-notice" id="loginNotice" data-flag="提示" role="alert" hidden></p>
+          <p class="ef-actions">
+            <button class="ef-btn go" id="loginSubmit" type="submit">登录</button>
+          </p>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <div id="consoleView" hidden>
+    <main class="admin-main">
+      <!-- 概览 -->
+      <section class="view" data-view="overview" aria-labelledby="ovTitle" hidden>
+        <header class="ef-head">
+          <h1 id="ovTitle">概览 <small>Overview</small></h1>
+          <p>下方数字来自 Worker 的用量统计，按北京时间（UTC+8）切日；趋势图用浏览器自绘。</p>
+        </header>
+        <div class="ov-toolbar">
+          <div class="ov-range">
+            <span class="ef-eyebrow" id="rangeLabel">Range / 统计区间</span>
+            <div class="ef-seg" role="radiogroup" aria-labelledby="rangeLabel">
+              <label><input type="radio" name="stats-days" value="7"><span>7 天</span></label>
+              <label><input type="radio" name="stats-days" value="14" checked><span>14 天</span></label>
+              <label><input type="radio" name="stats-days" value="30"><span>30 天</span></label>
+            </div>
+          </div>
+          <div class="ov-tools">
+            <span class="ef-field" id="ovUpdated">尚未读取</span>
+            <button class="ef-btn small" type="button" id="ovRefresh">刷新数据</button>
+          </div>
+        </div>
+        <p class="ef-notice" id="ovError" data-flag="出错" role="alert" hidden></p>
+        <div id="ovContent" class="ov-content"></div>
+      </section>
+
+      <!-- 账号 -->
+      <section class="view" data-view="accounts" aria-labelledby="accTitle" hidden>
+        <header class="ef-head">
+          <h1 id="accTitle">账号 <small>Accounts</small></h1>
+          <p>每个服务使用默认账号的 Cookie 访问上游；停用的账号不会被使用。列表只显示脱敏后的 Cookie 预览。</p>
+        </header>
+        <div class="view-error" id="accLoadErrorWrap" hidden>
+          <p class="ef-notice" id="accLoadError" data-flag="出错" role="alert"></p>
+          <button class="ef-btn small" type="button" id="accRetry">重试读取</button>
+        </div>
+        <p class="ef-notice" id="accNotice" data-flag="注意" role="alert" hidden></p>
+        <div class="acc-grid" id="accGrid">
+          <section class="ef-panel acc-panel" data-service="netease" aria-labelledby="accNeteaseTitle">
+            <h2 id="accNeteaseTitle">
+              <span class="ef-pair"><span class="ef-eyebrow slash">NetEase</span><span>网易云音乐</span></span>
+              <small id="count-netease">读取中</small>
+            </h2>
+            <div class="acc-list" id="list-netease" aria-live="polite"></div>
+            <form class="ef-form acc-add" id="form-netease" data-service="netease" novalidate>
+              <p class="ef-eyebrow slash">Add Account</p>
+              <label class="field">
+                <span>粘贴 Cookie</span>
+                <textarea name="cookie" rows="2" spellcheck="false" autocomplete="off" placeholder="MUSIC_U=…；也可以只粘贴 MUSIC_U 的值" required></textarea>
+                <small>支持完整 Cookie 或只粘贴 MUSIC_U 的值；提交后只保存在 Worker 的 KV 中，不会回显。</small>
+              </label>
+              <div class="acc-add-row">
+                <label class="field">
+                  <span>显示名称（可选）</span>
+                  <input name="name" type="text" maxlength="40" autocomplete="off" placeholder="例如：家庭会员">
+                </label>
+                <div class="acc-add-acts">
+                  <button class="ef-btn go" type="submit">添加账号</button>
+                  <button class="ef-btn" type="button" data-qr="netease">扫码添加</button>
+                </div>
+              </div>
+              <p class="ef-notice" data-flag="出错" role="alert" hidden></p>
+            </form>
+          </section>
+
+          <section class="ef-panel acc-panel" data-service="bilibili" aria-labelledby="accBiliTitle">
+            <h2 id="accBiliTitle">
+              <span class="ef-pair"><span class="ef-eyebrow slash">Bilibili</span><span>哔哩哔哩</span></span>
+              <small id="count-bilibili">读取中</small>
+            </h2>
+            <div class="acc-list" id="list-bilibili" aria-live="polite"></div>
+            <form class="ef-form acc-add" id="form-bilibili" data-service="bilibili" novalidate>
+              <p class="ef-eyebrow slash">Add Account</p>
+              <label class="field">
+                <span>粘贴 Cookie</span>
+                <textarea name="cookie" rows="2" spellcheck="false" autocomplete="off" placeholder="SESSDATA=…；也可以只粘贴 SESSDATA 的值" required></textarea>
+                <small>支持完整 Cookie 或只粘贴 SESSDATA 的值；提交后只保存在 Worker 的 KV 中，不会回显。</small>
+              </label>
+              <div class="acc-add-row">
+                <label class="field">
+                  <span>显示名称（可选）</span>
+                  <input name="name" type="text" maxlength="40" autocomplete="off" placeholder="例如：追番账号">
+                </label>
+                <div class="acc-add-acts">
+                  <button class="ef-btn go" type="submit">添加账号</button>
+                  <button class="ef-btn" type="button" data-qr="bilibili">扫码添加</button>
+                </div>
+              </div>
+              <p class="ef-notice" data-flag="出错" role="alert" hidden></p>
+            </form>
+          </section>
+        </div>
+      </section>
+
+      <!-- 设置 -->
+      <section class="view" data-view="settings" aria-labelledby="setTitle" hidden>
+        <header class="ef-head">
+          <h1 id="setTitle">设置 <small>Settings</small></h1>
+          <p>服务开关与默认音质、清晰度保存后立即生效，会影响工作台的下一次请求。</p>
+        </header>
+        <div class="view-error" id="settingsLoadErrorWrap" hidden>
+          <p class="ef-notice" id="settingsLoadError" data-flag="出错" role="alert"></p>
+          <button class="ef-btn small" type="button" id="settingsRetry">重试读取</button>
+        </div>
+        <div class="settings-grid">
+          <section class="ef-panel" aria-labelledby="settingsTitle">
+            <h2 id="settingsTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Services</span><span>服务设置</span></span><small id="settingsUpdated" hidden></small></h2>
+            <p class="ef-field settings-loading" id="settingsLoading">正在读取设置…</p>
+            <form id="settingsForm" class="ef-form settings-form" novalidate>
+              <fieldset class="sett-block" id="settingsFieldset" disabled>
+                <legend class="ef-pair"><span class="ef-eyebrow slash">NetEase</span><span>网易云音乐</span></legend>
+                <label class="ef-setting">
+                  <span><b>启用网易云服务</b><small>关闭后工作台的网易云解析与下载请求会被拒绝。</small></span>
+                  <input class="ef-switch" type="checkbox" role="switch" name="neteaseEnabled">
+                </label>
+                <label class="ef-setting">
+                  <span><b>默认音质</b><small>请求没有指定音质时使用这一档；高音质需要对应会员。</small></span>
+                  <select name="neteaseLevel" aria-label="网易云默认音质">
+                    <option value="standard">标准音质 128k</option>
+                    <option value="exhigh">极高音质 320k</option>
+                    <option value="lossless">无损音质 FLAC</option>
+                    <option value="hires">Hi-Res 音质</option>
+                    <option value="jyeffect">高清环绕声</option>
+                    <option value="sky">沉浸环绕声</option>
+                    <option value="jymaster">超清母带</option>
+                    <option value="dolby">杜比全景声</option>
+                  </select>
+                </label>
+              </fieldset>
+              <fieldset class="sett-block" id="settingsFieldsetBili" disabled>
+                <legend class="ef-pair"><span class="ef-eyebrow slash">Bilibili</span><span>哔哩哔哩</span></legend>
+                <label class="ef-setting">
+                  <span><b>启用 B 站服务</b><small>关闭后工作台的 B 站解析与下载请求会被拒绝。</small></span>
+                  <input class="ef-switch" type="checkbox" role="switch" name="bilibiliEnabled">
+                </label>
+                <label class="ef-setting">
+                  <span><b>默认清晰度</b><small>请求没有指定清晰度时使用这一档；高清晰度可能需要登录。</small></span>
+                  <select name="bilibiliQn" aria-label="B 站默认清晰度">
+                    <option value="127">8K 超高清</option>
+                    <option value="126">杜比视界</option>
+                    <option value="125">HDR 真彩</option>
+                    <option value="120">4K 超清</option>
+                    <option value="116">1080P 60帧</option>
+                    <option value="112">1080P 高码率</option>
+                    <option value="80">1080P 高清</option>
+                    <option value="74">720P 60帧</option>
+                    <option value="64">720P 高清</option>
+                    <option value="32">480P 清晰</option>
+                    <option value="16">360P 流畅</option>
+                  </select>
+                </label>
+              </fieldset>
+              <p class="ef-notice" id="settingsError" data-flag="出错" role="alert" hidden></p>
+              <p class="ef-actions">
+                <button class="ef-btn go" id="settingsSave" type="submit">保存设置</button>
+                <button class="ef-btn" id="settingsReset" type="button">还原</button>
+              </p>
+            </form>
+          </section>
+
+          <section class="ef-panel sett-side" aria-labelledby="sessionTitle">
+            <h2 id="sessionTitle">登录会话 <small>Session</small></h2>
+            <p class="sett-note">退出后需要重新输入管理员密码，才能继续管理账号与设置。</p>
+            <p class="ef-actions">
+              <button class="ef-btn small" type="button" data-logout>退出登录</button>
+            </p>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <nav class="ef-tabbar" id="tabbar" aria-label="管理后台主导航" hidden>
+    <a href="#overview" data-nav="overview"><small>Overview</small>概览</a>
+    <a href="#accounts" data-nav="accounts"><small>Accounts</small>账号</a>
+    <a href="#settings" data-nav="settings"><small>Settings</small>设置</a>
+    <a href="/"><small>Studio</small>工作台</a>
+  </nav>
+
+  <!-- 扫码登录 -->
+  <dialog class="ef-dialog qr-dialog" id="qrDialog" aria-labelledby="qrTitle">
+    <div class="ef-panel cut-br">
+      <header class="dialog-head">
+        <p class="ef-eyebrow slash">QR Login</p>
+        <h2 id="qrTitle">扫码添加账号</h2>
+      </header>
+      <div class="qr-layout">
+        <div class="qr-box" id="qrBox" aria-live="polite"></div>
+        <div class="qr-side">
+          <p class="qr-state ef-state is-draft" id="qrState" aria-live="polite">正在申请二维码…</p>
+          <p class="ef-field qr-count" id="qrCount">剩余 -- 秒</p>
+          <p class="ef-notice" id="qrNotice" data-flag="出错" role="alert" hidden></p>
+          <p class="ef-actions">
+            <button class="ef-btn small" type="button" id="qrRefresh">重新生成</button>
+            <button class="ef-btn small" type="button" data-close>关闭</button>
+          </p>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 重命名 -->
+  <dialog class="ef-dialog" id="renameDialog" aria-labelledby="renameTitle">
+    <form class="ef-panel cut-br ef-form" id="renameForm" novalidate>
+      <header class="dialog-head">
+        <p class="ef-eyebrow slash">Rename</p>
+        <h2 id="renameTitle">重命名账号</h2>
+      </header>
+      <label class="field">
+        <span>显示名称</span>
+        <input id="renameInput" name="name" type="text" maxlength="40" autocomplete="off" required>
+        <small>最多 40 个字符，只改显示名称，不影响 Cookie 与账号数据。</small>
+      </label>
+      <p class="ef-notice" id="renameNotice" data-flag="出错" role="alert" hidden></p>
+      <p class="ef-actions">
+        <button class="ef-btn small" type="button" data-close>取消</button>
+        <button class="ef-btn small go" type="submit">保存</button>
+      </p>
+    </form>
+  </dialog>
+
+  <!-- 删除确认 -->
+  <dialog class="ef-dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+    <div class="ef-panel cut-br">
+      <header class="dialog-head">
+        <p class="ef-eyebrow slash">Delete</p>
+        <h2 id="confirmTitle">删除这个账号？</h2>
+      </header>
+      <p id="confirmText">删除后，账号的 Cookie 会从 Worker 的 KV 中移除，不能恢复。</p>
+      <p class="ef-notice" id="confirmNotice" data-flag="出错" role="alert" hidden></p>
+      <p class="ef-actions">
+        <button class="ef-btn small" type="button" data-close>取消</button>
+        <button class="ef-btn small danger" type="button" id="confirmDelete">删除</button>
+      </p>
+    </div>
+  </dialog>
+
+  <noscript><p class="noscript">管理后台需要启用 JavaScript 才能登录和读取数据。</p></noscript>
+  <script type="module" src="/assets/js/admin.js"></script>
+</body>
+</html>

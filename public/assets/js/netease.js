@@ -1,0 +1,788 @@
+// 网易云台：解析（单曲 / 歌单 / 专辑 / 自动）、搜索、音质选择、试听与歌词、下载与 ZIP 打包。
+import {
+  $, $$, esc, apiJSON, toast, safeName, fmtCount, fmtMs, fmtSize, fmtDate, fmtDateTime,
+  coverHtml, bindCovers, filenameFromProxy, proxyImg, setNotice, setBusy,
+  neteaseLevelMeta, NETEASE_LEVELS, scrollToEl, openLinkDialog,
+} from './common.js';
+import { startFileTask, startFilesTask, startZipTask } from './downloads.js';
+import { addPackItem } from './pack.js';
+
+function abortError() {
+  try {
+    return new DOMException('已取消', 'AbortError');
+  } catch (error) {
+    const err = new Error('已取消');
+    err.name = 'AbortError';
+    return err;
+  }
+}
+
+function parseLrc(raw) {
+  const out = [];
+  if (!raw) return out;
+  for (const line of String(raw).split(/\r?\n/)) {
+    const tags = [...line.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!tags.length) continue;
+    const content = line.replace(/\[[^\]]*\]/g, '').trim();
+    if (!content) continue;
+    for (const tag of tags) {
+      const minutes = Number(tag[1]);
+      const seconds = Number(tag[2]);
+      let frac = tag[3] ? Number(tag[3]) : 0;
+      if (tag[3]) {
+        if (tag[3].length === 2) frac *= 10;
+        else if (tag[3].length === 1) frac *= 100;
+      }
+      out.push({ time: minutes * 60 + seconds + frac / 1000, text: content });
+    }
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+
+function mergeLyrics(origin, trans) {
+  const exact = new Map();
+  for (const line of trans) {
+    const key = Math.round(line.time * 100);
+    if (!exact.has(key)) exact.set(key, line.text);
+  }
+  return origin.map((line) => {
+    let matched = exact.get(Math.round(line.time * 100)) || '';
+    if (!matched && trans.length) {
+      let best = '';
+      let diff = 0.35;
+      for (const item of trans) {
+        const delta = Math.abs(item.time - line.time);
+        if (delta < diff) { diff = delta; best = item.text; }
+      }
+      matched = best;
+    }
+    return { time: line.time, text: line.text, trans: matched };
+  });
+}
+
+function looksLikeSource(text) {
+  const value = String(text || '').trim();
+  if (/^\d+$/.test(value)) return true;
+  if (/^(https?:)?\/\//i.test(value)) return true;
+  if (/(music\.163\.com|163cn\.tv|y\.music\.163\.com)/i.test(value)) return true;
+  if (/(song\?id=|playlist\?id=|album\?id=)/i.test(value)) return true;
+  return false;
+}
+
+export function initNetease() {
+  const root = document.getElementById('view-netease');
+  if (!root) return { applyConfig() {} };
+
+  const form = document.getElementById('ne-form');
+  const input = document.getElementById('ne-input');
+  const parseBtn = document.getElementById('ne-parse-btn');
+  const searchBtn = document.getElementById('ne-search-btn');
+  const levelSelect = document.getElementById('ne-level');
+  const notice = document.getElementById('ne-notice');
+  const loading = document.getElementById('ne-loading');
+  const empty = document.getElementById('ne-empty');
+  const result = document.getElementById('ne-result');
+  const previewPanel = document.getElementById('ne-preview');
+  const audio = document.getElementById('ne-audio');
+  const previewState = document.getElementById('ne-preview-state');
+  const nowCover = document.getElementById('ne-now-cover');
+  const nowTitle = document.getElementById('ne-now-title');
+  const nowMeta = document.getElementById('ne-now-meta');
+  const audioNotice = document.getElementById('ne-audio-notice');
+  const lyricsBox = document.getElementById('ne-lyrics-box');
+  const lyricsMeta = document.getElementById('ne-lyrics-meta');
+  const lyricsText = document.getElementById('ne-lyrics-text');
+  const transBtn = document.getElementById('ne-trans-toggle');
+
+  const state = {
+    mode: 'idle',
+    song: null,
+    playlist: null,
+    album: null,
+    tracks: [],
+    selected: new Set(),
+    songsById: new Map(),
+    level: 'lossless',
+    seq: 0,
+    playSeq: 0,
+    lyricSeq: 0,
+    currentSongId: 0,
+    lyrics: [],
+    lyricIndex: -1,
+    urlCache: new Map(),
+  };
+
+  function initLevels(defaultLevel) {
+    levelSelect.innerHTML = NETEASE_LEVELS.map((item) => {
+      const suffix = item.tier === 'vip' ? '（VIP）' : (item.tier === 'svip' ? '（SVIP）' : '');
+      return '<option value="' + item.value + '">' + esc(item.label + suffix) + '</option>';
+    }).join('');
+    let saved = '';
+    try { saved = localStorage.getItem('bs-ne-level') || ''; } catch (error) { /* 无存储权限 */ }
+    const wanted = NETEASE_LEVELS.some((item) => item.value === saved)
+      ? saved
+      : (NETEASE_LEVELS.some((item) => item.value === defaultLevel) ? defaultLevel : 'lossless');
+    levelSelect.value = wanted;
+    state.level = levelSelect.value;
+  }
+
+  function getKind() {
+    const checked = form.querySelector('input[name="ne-kind"]:checked');
+    return checked ? checked.value : '';
+  }
+
+  function showLoading(label) {
+    setNotice(notice, '');
+    loading.hidden = false;
+    const labelEl = loading.querySelector('[data-loading-label]');
+    if (labelEl) labelEl.textContent = label;
+    empty.hidden = true;
+    result.hidden = true;
+    result.innerHTML = '';
+    root.setAttribute('aria-busy', 'true');
+  }
+
+  function showResult(html) {
+    loading.hidden = true;
+    empty.hidden = true;
+    result.innerHTML = html;
+    result.hidden = false;
+    bindCovers(result);
+    root.setAttribute('aria-busy', 'false');
+    const rect = result.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    if (rect.top > vh - 200) scrollToEl(result, 'start');
+  }
+
+  function showFailure(message) {
+    loading.hidden = true;
+    result.hidden = true;
+    result.innerHTML = '';
+    empty.textContent = message;
+    empty.hidden = false;
+    root.setAttribute('aria-busy', 'false');
+  }
+
+  function trackRow(song, index, checkable) {
+    const no = String(index + 1).padStart(2, '0');
+    const artist = song.artists || '未知歌手';
+    return '<li class="bs-track' + (checkable ? ' is-checkable' : '') + '">' +
+      (checkable ? '<label class="bs-check-wrap"><input class="bs-check" type="checkbox" data-ne-check="' + esc(song.id) + '" aria-label="选择 ' + esc(song.name) + '" /></label>' : '') +
+      '<span class="bs-track-no ef-field">' + no + '</span>' +
+      '<div class="bs-track-main"><span class="bs-track-name">' + esc(song.name) + '</span><span class="bs-track-sub ef-field">' + esc(artist) + (song.album ? ' / ' + esc(song.album) : '') + '</span></div>' +
+      '<span class="bs-track-dur ef-field">' + esc(fmtMs(song.duration)) + '</span>' +
+      '<div class="bs-track-acts">' +
+        '<button class="ef-btn small" type="button" data-ne-action="play" data-id="' + esc(song.id) + '">试听</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载">转发下载</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
+      '</div>' +
+    '</li>';
+  }
+
+  function updateSelectionUi() {
+    const countEl = document.getElementById('ne-selected-count');
+    if (!countEl) return;
+    const total = state.tracks.length;
+    countEl.textContent = '已选 ' + state.selected.size + ' / ' + total + ' 首';
+    const disabled = state.selected.size === 0;
+    $$('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled; });
+    const allBtn = $('[data-ne-bulk="select-all"]', result);
+    if (allBtn) allBtn.textContent = total > 0 && state.selected.size === total ? '取消全选' : '全选';
+  }
+
+  function renderSong(song) {
+    state.mode = 'song';
+    state.song = song;
+    state.playlist = null;
+    state.album = null;
+    state.tracks = [song];
+    state.selected = new Set();
+    state.songsById = new Map([[Number(song.id), song]]);
+    const meta = neteaseLevelMeta(state.level);
+    const html = '<section class="ef-panel bs-song-panel" aria-labelledby="ne-song-title">' +
+      '<h2 id="ne-song-title"><span class="ef-pair"><span class="ef-eyebrow">Track</span><span>单曲</span></span><span class="ef-field">ID ' + esc(song.id) + '</span></h2>' +
+      '<div class="bs-song">' +
+        coverHtml(song.picUrl, 'bs-cover-song') +
+        '<div class="bs-song-info">' +
+          '<h3 class="bs-song-name">' + esc(song.name) + '</h3>' +
+          '<ul class="ef-facts ef-field"><li>' + esc(song.artists || '未知歌手') + '</li><li>' + esc(song.album || '未知专辑') + '</li><li>' + esc(fmtMs(song.duration)) + '</li><li>所选音质 ' + esc(meta.label) + '</li></ul>' +
+          '<p class="ef-actions">' +
+            '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '">试听</button>' +
+            '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载">转发下载</button>' +
+            '<button class="ef-btn" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
+            '<button class="ef-btn" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
+            '<a class="ef-btn small" href="https://music.163.com/song?id=' + encodeURIComponent(song.id) + '" target="_blank" rel="noopener noreferrer">网易云原页</a>' +
+          '</p>' +
+        '</div>' +
+      '</div>' +
+    '</section>';
+    showResult(html);
+  }
+
+  function renderCollection(kind, data) {
+    const isPlaylist = kind === 'playlist';
+    const tracks = (isPlaylist ? data.tracks : data.songs) || [];
+    state.mode = kind;
+    state.song = null;
+    state.playlist = isPlaylist ? data : null;
+    state.album = isPlaylist ? null : data;
+    state.tracks = tracks;
+    state.selected = new Set();
+    state.songsById = new Map(tracks.map((song) => [Number(song.id), song]));
+    const name = data.name || (isPlaylist ? '未命名歌单' : '未命名专辑');
+    const desc = String(data.description || '').trim();
+    const facts = [];
+    facts.push(isPlaylist ? '创建者 ' + (data.creator || '—') : '歌手 ' + (data.artist || '—'));
+    facts.push(isPlaylist
+      ? '歌单标注 ' + fmtCount(data.trackCount || tracks.length) + ' 首 / 实际返回 ' + tracks.length + ' 首'
+      : '专辑曲目 ' + tracks.length + ' 首');
+    if (!isPlaylist && data.publishTime) facts.push('发行 ' + fmtDate(data.publishTime));
+    let descHtml = '';
+    if (desc) {
+      descHtml = desc.length > 110
+        ? '<details class="bs-desc-box"><summary>简介（' + desc.length + ' 字）</summary><p class="bs-desc">' + esc(desc) + '</p></details>'
+        : '<p class="bs-desc">' + esc(desc) + '</p>';
+    }
+    const html = '<section class="ef-panel bs-coll" aria-labelledby="ne-coll-title">' +
+      '<h2 id="ne-coll-title"><span class="ef-pair"><span class="ef-eyebrow">' + (isPlaylist ? 'Playlist' : 'Album') + '</span><span>' + (isPlaylist ? '歌单' : '专辑') + '</span></span><span class="ef-field">ID ' + esc(data.id) + '</span></h2>' +
+      '<div class="bs-coll-head">' +
+        coverHtml(data.cover, 'bs-cover-lg') +
+        '<div class="bs-coll-info">' +
+          '<h3 class="bs-coll-name">' + esc(name) + '</h3>' +
+          '<ul class="ef-facts ef-field">' + facts.map((fact) => '<li>' + esc(fact) + '</li>').join('') + '</ul>' +
+          descHtml +
+          '<p class="ef-actions">' +
+            '<button class="ef-btn go" type="button" data-ne-bulk="zip" disabled>ZIP 打包选中</button>' +
+            '<button class="ef-btn" type="button" data-ne-bulk="download" disabled title="通过本站 /api/proxy 转发下载，逐个保存">转发下载选中</button>' +
+            '<button class="ef-btn small" type="button" data-ne-bulk="select-all">全选</button>' +
+            '<span class="ef-field bs-selected" id="ne-selected-count" role="status">已选 0 / ' + tracks.length + ' 首</span>' +
+          '</p>' +
+        '</div>' +
+      '</div>' +
+      (tracks.length
+        ? '<ul class="bs-track-list">' + tracks.map((song, index) => trackRow(song, index, true)).join('') + '</ul>'
+        : '<p class="ef-empty">这个' + (isPlaylist ? '歌单' : '专辑') + '没有返回可解析的曲目，可能全部无版权或需要会员。</p>') +
+    '</section>';
+    showResult(html);
+    updateSelectionUi();
+  }
+
+  function renderSearch(keyword, songs) {
+    state.mode = 'search';
+    state.song = null;
+    state.playlist = null;
+    state.album = null;
+    state.tracks = songs;
+    state.selected = new Set();
+    state.songsById = new Map(songs.map((song) => [Number(song.id), song]));
+    if (!songs.length) {
+      showResult('<section class="ef-panel"><h2><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索结果</span></span><span class="ef-field">0 首</span></h2><p class="ef-empty">没有找到与「' + esc(keyword) + '」相关的歌曲。换个关键词，或直接粘贴歌曲 / 歌单链接解析。</p></section>');
+      return;
+    }
+    showResult('<section class="ef-panel"><h2><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索结果</span></span><span class="ef-field">' + esc(keyword) + ' / ' + songs.length + ' 首</span></h2>' +
+      '<ul class="bs-track-list">' + songs.map((song, index) => trackRow(song, index, false)).join('') + '</ul></section>');
+  }
+
+  async function runParse(source, kind) {
+    const seq = ++state.seq;
+    setNotice(notice, '');
+    setBusy(parseBtn, true, '解析中…');
+    showLoading('正在解析网易云链接…');
+    try {
+      const body = { source };
+      if (kind) body.kind = kind;
+      const data = await apiJSON('/api/netease/parse', { method: 'POST', body });
+      if (seq !== state.seq) return;
+      loading.hidden = true;
+      root.setAttribute('aria-busy', 'false');
+      if (data && data.kind === 'song' && data.song) renderSong(data.song);
+      else if (data && data.kind === 'playlist' && data.playlist) renderCollection('playlist', data.playlist);
+      else if (data && data.kind === 'album' && data.album) renderCollection('album', data.album);
+      else throw new Error('接口没有返回可显示的解析结果');
+    } catch (error) {
+      if (seq !== state.seq) return;
+      const message = error && error.message ? error.message : String(error);
+      setNotice(notice, message, '解析失败');
+      showFailure('解析失败：' + message);
+    } finally {
+      if (seq === state.seq) {
+        setBusy(parseBtn, false);
+        loading.hidden = true;
+        root.setAttribute('aria-busy', 'false');
+      }
+    }
+  }
+
+  async function runSearch(keyword) {
+    const seq = ++state.seq;
+    setNotice(notice, '');
+    setBusy(searchBtn, true, '搜索中…');
+    showLoading('正在搜索歌曲…');
+    try {
+      const data = await apiJSON('/api/netease/search', { method: 'POST', body: { keywords: keyword, limit: 20 } });
+      if (seq !== state.seq) return;
+      loading.hidden = true;
+      root.setAttribute('aria-busy', 'false');
+      renderSearch(keyword, Array.isArray(data && data.songs) ? data.songs : []);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      const message = error && error.message ? error.message : String(error);
+      setNotice(notice, message, '搜索失败');
+      showFailure('搜索失败：' + message);
+    } finally {
+      if (seq === state.seq) {
+        setBusy(searchBtn, false);
+        loading.hidden = true;
+        root.setAttribute('aria-busy', 'false');
+      }
+    }
+  }
+
+  // 歌曲播放地址缓存（同一首歌 + 同一音质 5 分钟内复用，避免重复请求上游）。
+  async function fetchSongUrl(song) {
+    const key = Number(song.id) + ':' + state.level;
+    const cached = state.urlCache.get(key);
+    if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.data;
+    const data = await apiJSON('/api/netease/url', { method: 'POST', body: { id: song.id, level: state.level, filename: song.name + ' - ' + song.artists } });
+    if (data) state.urlCache.set(key, { at: Date.now(), data });
+    return data;
+  }
+
+  // 「直链」：把上游地址（data.url）与 Worker 转发地址一起摆出来，让用户自己选。
+  async function openSongDirect(song, button) {
+    if (!song) return;
+    setBusy(button, true, '获取中…');
+    try {
+      const data = await fetchSongUrl(song);
+      if (!data || !data.url) throw new Error('该歌曲暂无可用直链（可能无版权或当前音质需要会员）');
+      const links = [{
+        label: '上游直链 · ' + (data.qualityLabel || neteaseLevelMeta(state.level).label) + (data.type ? ' · ' + String(data.type).toUpperCase() : ''),
+        url: data.url,
+        note: data.size ? fmtSize(data.size) : '',
+      }];
+      if (data.proxyUrl) {
+        links.push({ label: 'Worker 转发（推荐）', url: new URL(data.proxyUrl, location.origin).href, note: '走 /api/proxy，支持进度、取消与保存位置' });
+      }
+      openLinkDialog({
+        eyebrow: 'Direct link',
+        title: song.name + ' - ' + (song.artists || '未知歌手'),
+        desc: '直链是网易云上游地址，不经过本站代理，可能受 Referer / IP / 时效限制而失效；失败时请关闭本窗口改用「转发下载」。ZIP 打包仍必须走 Worker 转发。',
+        links,
+      });
+    } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+      setNotice(notice, message, '直链');
+      toast('获取直链失败：' + message, 2800);
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function addSongToPack(song, button) {
+    if (!song) return;
+    setBusy(button, true, '加入中…');
+    try {
+      const data = await fetchSongUrl(song);
+      if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+      const fileName = filenameFromProxy(data.proxyUrl) || (safeName(song.name, 'song') + ' - ' + safeName(song.artists, 'artist') + '.' + (data.type || 'mp3'));
+      addPackItem({
+        key: 'ne:' + song.id,
+        service: 'netease',
+        title: song.name + ' - ' + (song.artists || '未知歌手'),
+        entries: [{ name: '网易云音乐/' + fileName, url: data.proxyUrl, size: Number(data.size) || 0 }],
+        note: [
+          '来源：https://music.163.com/song?id=' + song.id,
+          '歌手：' + (song.artists || '未知') + ' / 专辑：' + (song.album || '未知'),
+          '音质：' + (data.qualityLabel || neteaseLevelMeta(state.level).label),
+          '添加时间：' + fmtDateTime(new Date()),
+        ].join('\n'),
+      });
+    } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+      setNotice(notice, message, '加入失败');
+      toast('加入打包失败：' + message, 2800);
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function downloadSong(song, button) {
+    if (!song) return;
+    setBusy(button, true, '获取中…');
+    try {
+      const data = await fetchSongUrl(song);
+      if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+      const filename = filenameFromProxy(data.proxyUrl) || (safeName(song.name, 'song') + ' - ' + safeName(song.artists, 'artist') + '.' + (data.type || 'mp3'));
+      setNotice(notice, '');
+      await startFileTask({ title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'), filename, url: data.proxyUrl, size: Number(data.size) || 0 });
+    } catch (error) {
+      setNotice(notice, error && error.message ? error.message : String(error), '下载失败');
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  // /api/netease/urls 单次最多 500 个 id；这里按 100 个一批请求并合并 items。
+  async function fetchNeteaseUrls(ids, level, signal) {
+    const unique = [...new Set(ids.map(Number))];
+    if (unique.length > 500) throw new Error('一次最多解析 500 首歌曲，请减少选择后再试。');
+    const items = [];
+    let actualLevel = level;
+    for (let i = 0; i < unique.length; i += 100) {
+      const chunk = unique.slice(i, i + 100);
+      const data = await apiJSON('/api/netease/urls', { method: 'POST', body: { ids: chunk, level }, signal });
+      if (data && data.level) actualLevel = data.level;
+      if (data && Array.isArray(data.items)) items.push(...data.items);
+    }
+    return { level: actualLevel, items };
+  }
+
+  async function downloadSelected() {
+    const songs = state.tracks.filter((song) => state.selected.has(Number(song.id)));
+    if (!songs.length) return;
+    if (songs.length > 500) {
+      setNotice(notice, '一次最多下载 500 首，请减少勾选后再试。', '数量过多');
+      return;
+    }
+    const collName = state.mode === 'playlist' ? (state.playlist && state.playlist.name) : (state.album && state.album.name);
+    const ids = songs.map((song) => song.id);
+    const level = state.level;
+    setNotice(notice, '');
+    await startFilesTask({
+      title: '网易云 · ' + (collName || '批量下载') + '（' + songs.length + ' 首）',
+      prepare: async ({ signal }) => {
+        const data = await fetchNeteaseUrls(ids, level, signal);
+        const byId = new Map((data.items || []).map((item) => [Number(item.id), item]));
+        const files = [];
+        const failed = [];
+        for (const song of songs) {
+          const item = byId.get(Number(song.id));
+          if (!item || !item.proxyUrl || item.error) { failed.push(song.name); continue; }
+          const name = filenameFromProxy(item.proxyUrl) || (safeName(song.name, 'song') + ' - ' + safeName(song.artists, 'artist') + '.' + (item.type || 'mp3'));
+          files.push({ name, url: item.proxyUrl, size: Number(item.size) || 0 });
+        }
+        if (failed.length) toast(failed.length + ' 首暂无可用音源，已跳过：' + failed.slice(0, 3).join('、') + (failed.length > 3 ? ' 等' : ''), 3600);
+        if (!files.length) throw new Error('选中的歌曲都没有可用音源（可能无版权或当前音质需要会员）');
+        return { files };
+      },
+    });
+  }
+
+  async function zipSelected() {
+    const songs = state.tracks.filter((song) => state.selected.has(Number(song.id)));
+    if (!songs.length) return;
+    if (songs.length > 500) {
+      setNotice(notice, '一次最多打包 500 首，请减少勾选后再试。', '数量过多');
+      return;
+    }
+    const isPlaylist = state.mode === 'playlist';
+    const collName = (isPlaylist ? (state.playlist && state.playlist.name) : (state.album && state.album.name)) || '网易云歌单';
+    const collId = isPlaylist ? (state.playlist && state.playlist.id) : (state.album && state.album.id);
+    const folder = safeName(collName, '网易云歌单');
+    const level = state.level;
+    const ids = songs.map((song) => song.id);
+    setNotice(notice, '');
+    await startZipTask({
+      title: '网易云 ZIP · ' + collName + '（' + songs.length + ' 首）',
+      filename: folder + '.zip',
+      prepare: async ({ signal }) => {
+        const data = await fetchNeteaseUrls(ids, level, signal);
+        const byId = new Map((data.items || []).map((item) => [Number(item.id), item]));
+        // 附加歌词：/api/netease/lyrics 单次最多 200 首，按 20 首一组请求（避免 Worker 单次子请求上限）。
+        // 歌词是附加内容：某一组失败或某首没有歌词都跳过，不影响音频打包。
+        const lyrics = new Map();
+        for (let i = 0; i < ids.length; i += 20) {
+          if (signal && signal.aborted) throw abortError();
+          try {
+            const chunk = ids.slice(i, i + 20);
+            const res = await apiJSON('/api/netease/lyrics', { method: 'POST', body: { ids: chunk }, signal });
+            for (const item of (res && res.items) || []) {
+              if (!item || !item.lrc || !String(item.lrc).trim()) continue;
+              lyrics.set(Number(item.id), { lrc: String(item.lrc), tlyric: item.tlyric ? String(item.tlyric) : '' });
+            }
+          } catch (error) {
+            if (error && error.name === 'AbortError') throw error;
+            /* 这一组歌词拿不到就跳过 */
+          }
+        }
+        const audioEntries = [];
+        const lyricEntries = [];
+        const coverEntries = [];
+        const failed = [];
+        let missingLyrics = 0;
+        let missingCovers = 0;
+        let index = 0;
+        for (const song of songs) {
+          index += 1;
+          const no = String(index).padStart(2, '0');
+          const item = byId.get(Number(song.id));
+          if (!item || !item.proxyUrl || item.error) { failed.push(song.name); continue; }
+          const baseName = no + ' - ' + safeName(song.name, 'song') + ' - ' + safeName(song.artists, 'artist');
+          audioEntries.push({ name: folder + '/' + baseName + '.' + (item.type || 'mp3'), url: item.proxyUrl, size: Number(item.size) || 0 });
+          const lyric = lyrics.get(Number(song.id));
+          if (lyric) {
+            const text = lyric.lrc.trim() + (lyric.tlyric.trim() ? '\n\n' + lyric.tlyric.trim() : '');
+            lyricEntries.push({ name: folder + '/' + baseName + '.lrc', text: text + '\n' });
+          } else {
+            missingLyrics += 1;
+          }
+          if (song.picUrl) {
+            // 封面走 /api/img（已带 param=400y400），是可选条目：失败会在打包时跳过，不拖垮整个 ZIP。
+            coverEntries.push({ name: folder + '/covers/' + baseName + '.jpg', url: proxyImg(song.picUrl), size: 0, optional: true });
+          } else {
+            missingCovers += 1;
+          }
+        }
+        const entries = [...audioEntries, ...lyricEntries, ...coverEntries];
+        if (!audioEntries.length) throw new Error('选中的歌曲都没有可用音源（可能无版权或当前音质需要会员）');
+        if (failed.length) toast(failed.length + ' 首暂无可用音源，已跳过：' + failed.slice(0, 3).join('、') + (failed.length > 3 ? ' 等' : ''), 3600);
+        const listing = songs.map((song, i) => {
+          const item = byId.get(Number(song.id));
+          const missing = !item || !item.proxyUrl || item.error;
+          return String(i + 1).padStart(2, '0') + '. ' + song.name + ' - ' + (song.artists || '未知') + (missing ? '（无可用音源）' : '');
+        }).join('\n');
+        const note = [
+          '网易云' + (isPlaylist ? '歌单' : '专辑') + '：' + collName,
+          '来源：https://music.163.com/' + (isPlaylist ? 'playlist' : 'album') + '?id=' + (collId || ''),
+          '抓取时间：' + fmtDateTime(new Date()),
+          '请求音质：' + neteaseLevelMeta(level).label + '（每首实际音质以接口返回为准）',
+          '音频：成功 ' + audioEntries.length + ' 首，无可用音源跳过 ' + failed.length + ' 首',
+          '附带歌词：' + lyricEntries.length + ' 首（无歌词或获取失败 ' + missingLyrics + ' 首，已跳过）',
+          '附带封面：' + coverEntries.length + ' 张（可选条目，获取失败的会在打包时跳过；无封面 ' + missingCovers + ' 首）',
+          '文件合计：音频 ' + audioEntries.length + ' + 歌词 ' + lyricEntries.length + ' + 封面 ' + coverEntries.length + ' + 本说明 1',
+          '打包读取方式：所有条目由浏览器通过本站 /api/proxy（Worker 转发）读取；直链受跨域与 Referer 限制，不用于打包。',
+          '',
+          listing,
+        ].join('\n');
+        entries.push({ name: folder + '/歌单信息.txt', text: note });
+        return { entries };
+      },
+    });
+  }
+
+  function toggleSelectAll() {
+    const total = state.tracks.length;
+    const all = total > 0 && state.selected.size === total;
+    if (all) state.selected.clear();
+    else for (const song of state.tracks) state.selected.add(Number(song.id));
+    $$('input[data-ne-check]', result).forEach((box) => { box.checked = state.selected.has(Number(box.dataset.neCheck)); });
+    updateSelectionUi();
+  }
+
+  // ---------- 试听与歌词 ----------
+
+  function setNowCover(url) {
+    nowCover.classList.remove('is-empty');
+    nowCover.innerHTML = url ? '<img src="' + esc(proxyImg(url)) + '" alt="" referrerpolicy="no-referrer" data-cover />' : '';
+    bindCovers(nowCover);
+  }
+
+  function revealPreview() {
+    const rect = previewPanel.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    if (rect.top >= vh - 60 || rect.bottom <= 60) scrollToEl(previewPanel, 'nearest');
+  }
+
+  function highlightLyric(current) {
+    const lines = state.lyrics;
+    if (!lines || !lines.length) return;
+    const now = Number.isFinite(current) ? current : audio.currentTime;
+    let index = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].time <= now + 0.15) index = i; else break;
+    }
+    if (index === state.lyricIndex) return;
+    state.lyricIndex = index;
+    const nodes = $$('.bs-lyric', lyricsText);
+    nodes.forEach((node, i) => {
+      const on = i === index;
+      node.classList.toggle('is-now', on);
+      if (on) node.setAttribute('aria-current', 'true'); else node.removeAttribute('aria-current');
+    });
+    if (index >= 0 && lyricsBox.open && !audio.paused && nodes[index]) {
+      nodes[index].scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  async function loadLyrics(song) {
+    const seq = ++state.lyricSeq;
+    state.lyrics = [];
+    state.lyricIndex = -1;
+    lyricsMeta.textContent = '加载中…';
+    lyricsText.innerHTML = '';
+    transBtn.hidden = true;
+    try {
+      const data = await apiJSON('/api/netease/lyric?id=' + encodeURIComponent(song.id));
+      if (seq !== state.lyricSeq) return;
+      const merged = mergeLyrics(parseLrc(data && data.lrc), parseLrc(data && data.tlyric));
+      state.lyrics = merged;
+      if (!merged.length) {
+        lyricsText.innerHTML = '<p class="ef-empty">这首歌没有返回歌词。</p>';
+        lyricsMeta.textContent = '无歌词';
+        return;
+      }
+      lyricsText.innerHTML = merged.map((line) =>
+        '<p class="bs-lyric" data-time="' + line.time.toFixed(2) + '"><span class="bs-lyric-text">' + esc(line.text) + '</span>' +
+        (line.trans ? '<span class="bs-lyric-trans">' + esc(line.trans) + '</span>' : '') + '</p>'
+      ).join('');
+      const hasTrans = merged.some((line) => line.trans);
+      transBtn.hidden = !hasTrans;
+      lyricsText.classList.toggle('show-trans', hasTrans);
+      transBtn.setAttribute('aria-pressed', String(hasTrans));
+      lyricsMeta.textContent = merged.length + ' 行' + (hasTrans ? ' / 含译文' : '');
+      state.lyricIndex = -1;
+      highlightLyric(audio.currentTime || 0);
+    } catch (error) {
+      if (seq !== state.lyricSeq) return;
+      lyricsText.innerHTML = '<p class="ef-notice" data-flag="歌词">' + esc(error && error.message ? error.message : '歌词获取失败') + '</p>';
+      lyricsMeta.textContent = '获取失败';
+    }
+  }
+
+  async function playSong(song) {
+    if (!song) return;
+    if (state.currentSongId === Number(song.id) && audio.getAttribute('src')) {
+      if (audio.paused) {
+        try { await audio.play(); } catch (error) { setNotice(audioNotice, '浏览器阻止了播放，请点击播放器上的播放键。', '试听'); }
+      } else {
+        audio.pause();
+      }
+      revealPreview();
+      return;
+    }
+    const seq = ++state.playSeq;
+    setNotice(audioNotice, '');
+    previewState.textContent = '获取音源…';
+    try {
+      const data = await fetchSongUrl(song);
+      if (seq !== state.playSeq) return;
+      if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+      state.currentSongId = Number(song.id);
+      nowTitle.textContent = song.name + ' - ' + (song.artists || '未知歌手');
+      nowMeta.textContent = (song.album || '未知专辑') + ' / ' + (data.qualityLabel || neteaseLevelMeta(data.level || state.level).label) + (data.size ? ' / ' + fmtSize(data.size) : '');
+      setNowCover(song.picUrl);
+      audio.src = data.proxyUrl;
+      audio.load();
+      previewState.textContent = '已就绪';
+      const lyricsJob = loadLyrics(song);
+      try {
+        await audio.play();
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+        previewState.textContent = '已就绪';
+        setNotice(audioNotice, '浏览器阻止了自动播放，请点击播放器上的播放键开始试听。', '试听');
+      }
+      await lyricsJob;
+      revealPreview();
+    } catch (error) {
+      if (seq !== state.playSeq) return;
+      previewState.textContent = '未播放';
+      setNotice(audioNotice, error && error.message ? error.message : String(error), '音源');
+      revealPreview();
+    }
+  }
+
+  // ---------- 事件 ----------
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (!value) {
+      setNotice(notice, '请输入网易云链接、ID 或搜索关键词。', '提示');
+      input.focus();
+      return;
+    }
+    const kind = getKind();
+    if (kind || looksLikeSource(value)) runParse(value, kind);
+    else runSearch(value);
+  });
+
+  if (searchBtn) {
+    searchBtn.addEventListener('click', () => {
+      const value = input.value.trim();
+      if (!value) {
+        setNotice(notice, '请输入搜索关键词。', '提示');
+        input.focus();
+        return;
+      }
+      runSearch(value);
+    });
+  }
+
+  levelSelect.addEventListener('change', () => {
+    state.level = levelSelect.value;
+    try { localStorage.setItem('bs-ne-level', state.level); } catch (error) { /* 忽略 */ }
+  });
+
+  result.addEventListener('click', (event) => {
+    const bulk = event.target.closest('[data-ne-bulk]');
+    if (bulk) {
+      const action = bulk.dataset.neBulk;
+      if (action === 'select-all') { toggleSelectAll(); return; }
+      if (bulk.disabled) return;
+      bulk.disabled = true;
+      const job = action === 'zip' ? zipSelected() : downloadSelected();
+      job.catch((error) => setNotice(notice, error && error.message ? error.message : String(error), '任务失败'))
+        .finally(() => { bulk.disabled = state.selected.size === 0; });
+      return;
+    }
+    const button = event.target.closest('[data-ne-action]');
+    if (!button) return;
+    const song = state.songsById.get(Number(button.dataset.id));
+    if (!song) return;
+    if (button.dataset.neAction === 'play') playSong(song);
+    else if (button.dataset.neAction === 'download') downloadSong(song, button);
+    else if (button.dataset.neAction === 'direct') openSongDirect(song, button);
+    else if (button.dataset.neAction === 'pack') addSongToPack(song, button);
+  });
+
+  result.addEventListener('change', (event) => {
+    const box = event.target.closest('input[data-ne-check]');
+    if (!box) return;
+    const id = Number(box.dataset.neCheck);
+    if (box.checked) state.selected.add(id); else state.selected.delete(id);
+    updateSelectionUi();
+  });
+
+  audio.addEventListener('play', () => {
+    previewState.textContent = '正在播放';
+    setNotice(audioNotice, '');
+  });
+  audio.addEventListener('pause', () => {
+    if (!audio.ended) previewState.textContent = '已暂停';
+  });
+  audio.addEventListener('ended', () => {
+    previewState.textContent = '播放结束';
+    highlightLyric(-1);
+  });
+  audio.addEventListener('error', () => {
+    if (!audio.getAttribute('src')) return;
+    previewState.textContent = '播放失败';
+    setNotice(audioNotice, '音频加载失败：代理链接可能已过期，或上游拒绝请求。请重新点「试听」获取新的代理链接。', '音源');
+  });
+  audio.addEventListener('timeupdate', () => highlightLyric(audio.currentTime));
+
+  transBtn.addEventListener('click', () => {
+    const on = !lyricsText.classList.contains('show-trans');
+    lyricsText.classList.toggle('show-trans', on);
+    transBtn.setAttribute('aria-pressed', String(on));
+  });
+
+  initLevels('lossless');
+  empty.hidden = false;
+  result.hidden = true;
+  loading.hidden = true;
+
+  function applyConfig(config) {
+    const info = config && config.services ? config.services.netease : null;
+    if (!info) return;
+    initLevels(info.defaultLevel);
+    if (info.enabled === false) {
+      setNotice(notice, '网易云服务已停用，搜索与解析不可用。', '已停用');
+    }
+  }
+
+  return { applyConfig };
+}

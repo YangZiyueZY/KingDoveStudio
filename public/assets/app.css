@@ -1,0 +1,1042 @@
+/* BetterStudio 主工作台版式。
+   颜色、字体、按钮、面板、进度、提示等部件全部来自 /assets/endfield/endfield.css 与 --ef-* 变量；
+   这里只写网格、间距与响应式，不新增第二种强调色，不用圆角 / 投影 / 渐变装饰。 */
+
+:root {
+  --bs-max: 88rem;
+  --bs-gap: 1.25rem;
+}
+
+[hidden] { display: none !important; }
+
+.bs-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+body { min-height: 100dvh; }
+
+/* ---------- 命令栏 ---------- */
+
+.ef-cmdbar .brand-sub {
+  margin-left: 0.45rem;
+  font-size: 0.62rem;
+  font-stretch: var(--ef-wider);
+  letter-spacing: 0.14em;
+  opacity: 0.55;
+}
+
+.ef-cmdbar .bs-nav { margin-right: auto; }
+
+.ef-cmdbar .util { flex: none; }
+
+.bs-util-status {
+  max-width: 17rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #b8b8b8;
+}
+
+/* ---------- 页面骨架 ---------- */
+
+.bs-main {
+  display: grid;
+  align-content: start;
+  gap: var(--bs-gap);
+  width: 100%;
+  max-width: var(--bs-max);
+  margin-inline: auto;
+  padding: clamp(1.25rem, 3vw, 2rem) var(--ef-pad) 2.25rem;
+}
+
+.bs-head { margin-bottom: 0; }
+
+.bs-head p {
+  max-width: 52rem;
+  line-height: 1.7;
+}
+
+.bs-view {
+  display: grid;
+  gap: var(--bs-gap);
+  align-content: start;
+  min-width: 0;
+}
+
+/* ---------- 总览读板 ---------- */
+
+.bs-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--ef-ink);
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.bs-ov {
+  display: grid;
+  gap: 0.12rem;
+  align-content: start;
+  min-width: 0;
+  padding: 0.75rem 1rem 0.8rem;
+  border-left: 1px solid var(--ef-rule);
+}
+
+.bs-ov:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+
+.bs-ov-name {
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.bs-ov-meta {
+  color: var(--ef-ink-2);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 控制台表单 ---------- */
+
+.bs-console { display: grid; gap: 0.75rem; }
+
+.bs-parse { display: grid; gap: 0.65rem; }
+
+.bs-parse-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.6rem;
+}
+
+.bs-parse-row .ef-search {
+  flex: 1 1 17rem;
+  min-width: 0;
+  min-height: 3rem;
+}
+
+.ef-search input {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ef-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.bs-parse-row .ef-btn {
+  flex: none;
+  min-width: 5.5rem;
+  min-height: 3rem;
+  justify-content: center;
+}
+
+.bs-parse-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+}
+
+.bs-opt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bs-opt > .ef-field { flex: none; font-weight: 600; }
+
+.bs-opt .ef-seg { min-width: 0; max-width: 100%; }
+
+.bs-opt .ef-seg label { padding-inline: 0.75rem; white-space: nowrap; font-size: 0.9rem; }
+
+.ef-form select.bs-select {
+  width: auto;
+  min-width: 9.5rem;
+  max-width: 100%;
+  min-height: 2.75rem;
+  font-size: 1rem;
+  text-overflow: ellipsis;
+}
+
+.bs-hint {
+  margin: 0;
+  color: var(--ef-ink-2);
+  font-size: 0.82rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+/* 提示里的富文本统一包在一层 span 里，避免 flex 把整段文字和链接拆成多列。 */
+.ef-notice > span { flex: 1; min-width: 0; }
+
+.bs-link {
+  color: var(--ef-ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--ef-trace);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+/* ---------- 加载与封面 ---------- */
+
+.bs-loading { display: grid; gap: 0.4rem; }
+
+.bs-loading .ef-field { margin: 0.35rem 0 0; }
+
+.bs-ne-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 21rem;
+  align-items: start;
+  gap: var(--bs-gap);
+}
+
+.bs-ne-output {
+  display: grid;
+  gap: var(--bs-gap);
+  align-content: start;
+  min-width: 0;
+}
+
+.bs-bi-output {
+  display: grid;
+  gap: 0.75rem;
+  align-content: start;
+  min-width: 0;
+}
+
+.bs-bi-output > .ef-empty { margin-top: 0.25rem; }
+
+.bs-result { min-width: 0; }
+
+.bs-cover {
+  position: relative;
+  display: block;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-chip);
+}
+
+.bs-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bs-cover.is-empty::after {
+  content: 'NO COVER';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 0.62rem;
+  font-stretch: var(--ef-wider);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+.bs-cover-song { width: 9.5rem; height: 9.5rem; }
+.bs-cover-lg { width: 10.5rem; height: 10.5rem; }
+.bs-cover-sm { width: 3.25rem; height: 3.25rem; }
+.bs-cover-thumb { width: 4.5rem; height: 3.2rem; }
+
+/* ---------- 单曲 ---------- */
+
+.bs-song {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1.1rem;
+  align-items: start;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-song-info {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+  min-width: 0;
+}
+
+.bs-song-name {
+  margin: 0;
+  font-size: clamp(1.25rem, 2.2vw, 1.65rem);
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 歌单 / 专辑 / 视频详情头部 ---------- */
+
+.bs-coll-head,
+.bs-detail-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1.1rem;
+  align-items: start;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-coll-info,
+.bs-detail-info {
+  display: grid;
+  gap: 0.55rem;
+  justify-items: start;
+  min-width: 0;
+}
+
+.bs-coll-name,
+.bs-detail-title {
+  margin: 0;
+  font-size: clamp(1.2rem, 2.2vw, 1.6rem);
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.bs-desc {
+  margin: 0;
+  max-width: 46rem;
+  color: var(--ef-ink-2);
+  font-size: 0.85rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bs-desc-box summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.bs-desc-box p { margin: 0.2rem 0 0; }
+
+/* ---------- 曲目列表 ---------- */
+
+.bs-track-list {
+  margin: 0.85rem -1.15rem 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-track {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 0.2rem 0.8rem;
+  align-items: center;
+  padding: 0.3rem 1.15rem;
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.bs-track.is-checkable {
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+}
+
+.bs-track:last-child { border-bottom: 0; }
+
+.bs-track-no {
+  color: var(--ef-ink-2);
+  min-width: 1.5rem;
+}
+
+.bs-track-main {
+  display: grid;
+  gap: 0.05rem;
+  min-width: 0;
+}
+
+.bs-track-name {
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bs-track-sub { overflow-wrap: anywhere; }
+
+.bs-track-dur { white-space: nowrap; }
+
+.bs-track-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.bs-track-acts .ef-btn { padding-inline: 0.65rem 1.05rem; }
+
+.bs-selected {
+  align-self: center;
+  color: var(--ef-ink-2);
+}
+
+/* 方形勾选框：选中是墨块加反白勾，不占强调色。触控区域 44px。 */
+
+.bs-check-wrap {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.bs-check {
+  -webkit-appearance: none;
+  appearance: none;
+  display: grid;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.bs-check::before {
+  content: '';
+  width: 12px;
+  height: 7px;
+  border-left: 2px solid var(--ef-panel);
+  border-bottom: 2px solid var(--ef-panel);
+  transform: translateY(-1px) rotate(-45deg) scale(0);
+  transition: transform 0.12s var(--ef-snap);
+}
+
+.bs-check:checked { background: var(--ef-ink); }
+.bs-check:checked::before { transform: translateY(-1px) rotate(-45deg) scale(1); }
+.bs-check:focus-visible { outline: 2px solid var(--ef-trace); outline-offset: 2px; }
+
+/* ---------- 试听与歌词 ---------- */
+
+.bs-preview {
+  position: sticky;
+  top: 1rem;
+  min-width: 0;
+}
+
+.bs-preview-panel { display: grid; gap: 0.7rem; }
+
+.bs-now {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-now > div {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.bs-now-title {
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bs-now .ef-field { overflow-wrap: anywhere; }
+
+.bs-preview-panel audio { display: block; width: 100%; min-width: 0; }
+
+.bs-lyrics {
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-lyrics summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 700;
+}
+
+.bs-lyrics summary::-webkit-details-marker { display: none; }
+.bs-lyrics summary::before { content: '\25B8'; color: var(--ef-ink-2); font-size: 0.8rem; }
+.bs-lyrics[open] summary::before { content: '\25BE'; }
+.bs-lyrics summary .ef-field { margin-left: auto; }
+
+.bs-lyrics-text {
+  max-height: 22rem;
+  overflow-y: auto;
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--ef-rule);
+  scrollbar-width: thin;
+}
+
+.bs-lyric {
+  margin: 0;
+  padding: 0.22rem 0.5rem 0.22rem 0.65rem;
+  border-left: 3px solid transparent;
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-text);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.bs-lyric.is-now {
+  border-left-color: var(--ef-trace);
+  color: var(--ef-ink);
+  font-weight: 700;
+}
+
+.bs-lyric-trans {
+  display: none;
+  color: var(--ef-ink-2);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.bs-lyrics-text.show-trans .bs-lyric-trans { display: block; }
+.bs-lyrics-text .ef-empty, .bs-lyrics-text .ef-notice { margin: 0.4rem 0; }
+.bs-lyrics-actions { margin-top: 0.4rem; }
+
+/* ---------- 分 P / 剧集 ---------- */
+
+.bs-section {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-subhead {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.bs-subhead .ef-field { margin-left: auto; }
+
+.bs-part-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-part {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.4rem 0.55rem;
+  border: 0;
+  border-bottom: 1px solid var(--ef-rule);
+  border-left: 3px solid transparent;
+  background: none;
+  color: var(--ef-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bs-part:hover { background: var(--ef-paper); }
+
+.bs-part[aria-current='true'] {
+  border-left-color: var(--ef-trace);
+  font-weight: 700;
+}
+
+.bs-part-name { overflow-wrap: anywhere; line-height: 1.45; }
+.bs-part .ef-state { vertical-align: 0; }
+
+/* ---------- 清晰度档位 ---------- */
+
+.bs-quality-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.25rem 0 0.35rem;
+}
+
+.bs-quality-grid[aria-busy='true'] { opacity: 0.65; }
+
+.ef-chip.bs-qchip {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  min-height: 44px;
+  padding: 0.35rem calc(0.6rem + var(--ef-cut)) 0.35rem 0.6rem;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: left;
+}
+
+.bs-qchip-short { font-weight: 700; }
+.bs-qchip-sub { font-size: 0.68rem; font-weight: 500; opacity: 0.78; }
+
+.ef-chip.bs-qchip:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+button.bs-qchip:disabled:hover {
+  --fill: var(--ef-chip);
+  color: var(--ef-ink-2);
+}
+
+/* ---------- 播放器 ---------- */
+
+.bs-player { display: grid; gap: 0.6rem; }
+
+.bs-player video {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  background: #000000;
+}
+
+.bs-player-bar {
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.bs-player-bar .ef-field { overflow-wrap: anywhere; }
+
+.bs-player .ef-empty { margin: 0; }
+
+/* ---------- 合集 / 收藏夹 / UP 投稿 / 搜索结果 ---------- */
+
+.bs-vlist {
+  margin: 0.7rem -1.15rem 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-vrow {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 0.35rem 0.75rem;
+  align-items: center;
+  padding: 0.4rem 1.15rem;
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.bs-vrow.is-plain { grid-template-columns: auto minmax(0, 1fr) auto; }
+.bs-vrow:last-child { border-bottom: 0; }
+
+.bs-vrow-main {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.bs-vrow-title {
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bs-vrow-main .ef-field { overflow-wrap: anywhere; }
+
+.bs-vrow-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.bs-more-row { margin-top: 0.7rem; }
+.bs-search-panel .ef-empty { margin-top: 0.75rem; }
+
+/* ---------- 字幕与弹幕 ---------- */
+
+.bs-extra { display: grid; gap: 0.45rem; }
+
+.bs-extra-block {
+  margin-top: 0.35rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-extra-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+
+.bs-extra-head h3 { margin: 0; font-size: 0.95rem; font-weight: 800; }
+
+.bs-extra-list {
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bs-extra-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-extra-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.bs-extra-name .ef-field { font-weight: 400; }
+.bs-extra-acts { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+/* ---------- 打包清单 ---------- */
+
+.bs-pack-list, .bs-task-list { margin-top: 0.75rem; }
+
+.bs-pack-main {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.bs-pack-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  line-height: 1.4;
+}
+
+.bs-pack-title b { font-weight: 700; overflow-wrap: anywhere; }
+.bs-pack-no { color: var(--ef-ink-2); }
+
+.bs-pack-foot {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.bs-pack-foot .ef-ledger { border-top: 1px solid var(--ef-rule); }
+.bs-pack-foot .ef-ledger > li > :last-child { overflow-wrap: anywhere; text-align: right; }
+
+/* ---------- 下载任务 ---------- */
+
+.bs-task-body {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.bs-task-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.bs-task-title b { font-weight: 700; overflow-wrap: anywhere; }
+.bs-task-body .ef-progress { margin-top: 0.1rem; }
+
+.bs-task-body .ef-progress .ef-eyebrow {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bs-task-body .ef-notice { margin-top: 0.15rem; overflow-wrap: anywhere; }
+
+.bs-task-entries {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bs-task-details summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ef-ink-2);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.bs-task-details summary::-webkit-details-marker { display: none; }
+.bs-task-details summary::before { content: '\25B8'; font-size: 0.75rem; }
+.bs-task-details[open] summary::before { content: '\25BE'; }
+.bs-task-details summary .ef-field { margin-left: auto; }
+
+.bs-task-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 0.6rem;
+  align-items: baseline;
+}
+
+.bs-entry-name {
+  color: var(--ef-ink-2);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.bs-entry-meta { white-space: nowrap; }
+
+.bs-entry-bar {
+  grid-column: 1 / -1;
+  display: block;
+  height: 3px;
+  background: var(--ef-chip);
+}
+
+.bs-entry-bar::before {
+  content: '';
+  display: block;
+  height: 100%;
+  width: calc(var(--p, 0) * 100%);
+  background: var(--ef-signal);
+}
+
+.bs-task-actions {
+  margin-top: 1rem;
+  align-items: center;
+}
+
+.bs-task-actions .ef-field { overflow-wrap: anywhere; }
+
+/* ---------- 直链对话框 ---------- */
+
+.bs-link-dialog {
+  width: min(42rem, calc(100% - 2 * var(--ef-pad)));
+  max-height: 88dvh;
+}
+
+.bs-link-dialog > .ef-panel {
+  max-height: 88dvh;
+  overflow-y: auto;
+  padding: 1.25rem 1.25rem 1.1rem;
+}
+
+.bs-link-dialog h2 { overflow-wrap: anywhere; }
+
+#link-dialog-desc {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.bs-link-row {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.bs-link-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.75rem;
+}
+
+.bs-link-head .ef-field { color: var(--ef-ink); font-weight: 600; }
+.bs-link-head .bs-link-note { color: var(--ef-ink-2); font-weight: 400; }
+
+.bs-link-url {
+  width: 100%;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--ef-rule);
+  border-radius: 0;
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.bs-link-url:focus-visible {
+  outline: 2px solid var(--ef-trace);
+  outline-offset: 1px;
+}
+
+.bs-link-row .ef-actions {
+  margin: 0.1rem 0 0;
+}
+
+.bs-link-dialog > .ef-panel > .ef-actions {
+  margin-top: 0.75rem;
+  margin-bottom: 0;
+}
+
+/* ---------- 页脚 ---------- */
+
+.bs-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 1.5rem;
+  max-width: var(--bs-max);
+  margin: 0 auto;
+  padding: 1.05rem var(--ef-pad) 2rem;
+  border-top: 1px solid var(--ef-rule);
+  color: var(--ef-ink-2);
+}
+
+.bs-foot .ef-field { overflow-wrap: anywhere; }
+
+/* ---------- 移动端底部标签栏与抽屉 ---------- */
+
+.bs-tabbar { display: none; }
+
+.bs-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+}
+
+.bs-tab-count {
+  display: inline-block;
+  padding: 0 0.28em;
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.ef-tabbar [aria-current='page'] .bs-tab-count {
+  background: var(--ef-on-signal);
+  color: var(--ef-signal);
+}
+
+/* ---------- 响应式 ---------- */
+
+@media (min-width: 721px) {
+  .ef-has-tabbar { padding-bottom: 0; }
+  .bs-tabbar { display: none !important; }
+}
+
+@media (max-width: 1023px) {
+  .bs-ne-grid { grid-template-columns: minmax(0, 1fr); }
+  .bs-preview { position: static; }
+}
+
+@media (max-width: 900px) {
+  .bs-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bs-ov:nth-child(3) { border-left: 0; padding-left: 0; }
+  .bs-ov:nth-child(n + 3) { border-top: 1px solid var(--ef-rule); }
+  .bs-util-status { display: none; }
+}
+
+@media (max-width: 720px) {
+  .bs-cmdbar { gap: 0 0.75rem; }
+  .bs-cmdbar .bs-nav { display: none; }
+  .bs-cmdbar .util { margin-left: auto; gap: 0.75rem; }
+  .bs-cmdbar .brand { font-size: 0.92rem; padding-block: 0.5rem; }
+  .bs-cmdbar .seal { width: 2rem; height: 2rem; font-size: 1.1rem; }
+
+  .ef-has-tabbar { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+  .bs-tabbar { display: grid; }
+  .bs-tabbar a { min-width: 0; padding-inline: 2px; }
+  .bs-tabbar small { white-space: nowrap; }
+
+  .bs-main { padding-bottom: 1.25rem; }
+  .bs-foot { padding-bottom: 1.5rem; }
+
+  .ef-btn { min-height: 44px; }
+  .ef-btn.small { min-height: 44px; min-width: 44px; }
+  .ef-chip { min-height: 44px; }
+  .ef-seg label { min-height: 44px; }
+  .ef-setting { min-height: 44px; }
+
+  .bs-parse-row .ef-btn { min-height: 44px; }
+  .ef-form select.bs-select { min-height: 44px; }
+
+  .bs-track {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 0.3rem;
+    padding: 0.45rem 1.15rem 0.5rem;
+  }
+  .bs-track.is-checkable { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .bs-track-acts {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  .bs-track-dur { justify-self: end; }
+
+  .bs-vrow {
+    grid-template-columns: auto auto minmax(0, 1fr);
+    row-gap: 0.3rem;
+    padding: 0.5rem 1.15rem;
+  }
+  .bs-vrow.is-plain { grid-template-columns: auto minmax(0, 1fr); }
+  .bs-vrow-acts {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .bs-cover-thumb { width: 4rem; height: 2.85rem; }
+  .bs-cover-song { width: 8rem; height: 8rem; }
+  .bs-cover-lg { width: 8.5rem; height: 8.5rem; }
+
+  .bs-parse-row .bs-parse-input { flex: 1 1 100%; }
+  .bs-parse-row .ef-btn { flex: 1 1 auto; }
+
+  .bs-opt > .ef-field { flex: none; }
+  .bs-opt { flex: 1 1 100%; }
+  .bs-opt .ef-seg { flex: 1 1 auto; }
+  .ef-form select.bs-select { width: 100%; min-width: 0; }
+  .bs-opt label.bs-opt, label.bs-opt { flex: 1 1 100%; }
+
+  .bs-quality-grid { gap: 0.4rem; }
+  .ef-chip.bs-qchip { flex: 1 1 calc(50% - 0.4rem); }
+}
+
+@media (max-width: 560px) {
+  .bs-song, .bs-coll-head, .bs-detail-head { grid-template-columns: minmax(0, 1fr); }
+  .bs-cover-song { width: 7.5rem; height: 7.5rem; }
+  .bs-coll-info .ef-actions, .bs-detail-info .ef-actions { width: 100%; }
+  .bs-pack-title, .bs-task-title { align-items: flex-start; }
+}
+
+@media (max-width: 380px) {
+  .bs-cmdbar .brand-sub { display: none; }
+  .bs-cmdbar .util { gap: 0.5rem; }
+}

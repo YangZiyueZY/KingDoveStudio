@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "betterstudio",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": ["/api/*", "/admin", "/admin/"]
+  },
+  // 先执行：wrangler kv namespace create BS_KV
+  // 把返回的两个 id 填到下面（本地 wrangler dev 可用占位值）。
+  "kv_namespaces": [
+    { "binding": "KV", "id": "00000000000000000000000000000000", "preview_id": "00000000000000000000000000000000" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "STATS", "class_name": "Stats" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Stats"] }],
+  "observability": { "enabled": true }
+}

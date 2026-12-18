@@ -1,0 +1,186 @@
+import type { Env } from '../env';
+import { fail } from './http';
+import { recordStat } from '../stats';
+import { fetchUpstream, UA_PC } from './upstream';
+
+function hostMatches(host: string, suffixes: string[]): boolean {
+  return suffixes.some((suffix) => host === suffix || host.endsWith('.' + suffix));
+}
+
+export function isAllowedProxyHost(host: string, service: string): boolean {
+  const h = host.toLowerCase();
+  if (service === 'netease') return hostMatches(h, ['music.126.net', '126.net', 'music.163.com', '163.com']);
+  if (service === 'bilibili') {
+    return hostMatches(h, [
+      'bilivideo.com', 'bilivideo.cn', 'hdslb.com', 'biliimg.com', 'akamaized.net',
+      'bilibili.com', 'biliapi.net', 'biliapi.com', 'szbdyd.com', 'b23.tv',
+      'mountaintoys.cn', 'acgvideo.com',
+    ]);
+  }
+  return false;
+}
+
+export function isAllowedImageHost(host: string): boolean {
+  return hostMatches(host.toLowerCase(), ['hdslb.com', '126.net', 'biliimg.com', 'bilivideo.com', 'bilivideo.cn']);
+}
+
+function contentDisposition(filename: string): string {
+  const safe = filename || 'download';
+  const ascii = safe.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'download';
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+}
+
+export interface ProxyFetchTarget {
+  url: string;
+  service: string;
+  kind?: string;
+  filename?: string;
+  download?: boolean;
+  backups?: string[];
+}
+
+export async function proxyFetch(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  target: ProxyFetchTarget,
+): Promise<Response> {
+  const started = Date.now();
+  const action = target.download ? 'download' : 'stream';
+  const headers = new Headers();
+  headers.set('user-agent', UA_PC);
+  headers.set('referer', target.service === 'netease' ? 'https://music.163.com/' : 'https://www.bilibili.com/');
+  headers.set('accept', '*/*');
+  const range = request.headers.get('range');
+  if (range) headers.set('range', range);
+  const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
+
+  // 主地址 + backupUrls 依次尝试：B 站会把一部分视频分到 PCDN 节点（如 *.edge.mountaintoys.cn），
+  // 这些节点在部分网络/Cloudflare 出口可能不可用；同一个文件的 backupUrls 通常在 bilivideo.com。
+  const candidates = [target.url, ...(target.backups || [])].filter((item) => typeof item === 'string' && item);
+  let upstream: Response | null = null;
+  let lastErrorText = '';
+  let lastHost = '';
+  for (const candidate of candidates) {
+    let candidateUrl: URL;
+    try {
+      candidateUrl = new URL(candidate);
+    } catch {
+      continue;
+    }
+    if (candidateUrl.protocol !== 'https:' && candidateUrl.protocol !== 'http:') continue;
+    if (!isAllowedProxyHost(candidateUrl.hostname, target.service)) {
+      lastErrorText = `host_not_allowed:${candidateUrl.hostname}`;
+      continue;
+    }
+    try {
+      const response = await fetchUpstream(candidateUrl.toString(), { method, headers, redirect: 'follow' }, 30000);
+      if (!response.ok && response.status !== 206) {
+        const text = await response.text().catch(() => '');
+        lastErrorText = `upstream_http_${response.status}:${candidateUrl.hostname}${text ? ':' + text.slice(0, 80) : ''}`;
+        lastHost = candidateUrl.hostname;
+        continue;
+      }
+      upstream = response;
+      lastHost = candidateUrl.hostname;
+      break;
+    } catch {
+      lastErrorText = `network:${candidateUrl.hostname}`;
+      lastHost = candidateUrl.hostname;
+      continue;
+    }
+  }
+  if (!upstream) {
+    recordStat(env, ctx, {
+      service: target.service,
+      action,
+      ok: false,
+      ms: Date.now() - started,
+      detail: lastErrorText || 'no_upstream',
+    });
+    console.warn('proxy upstream failed', lastErrorText || 'no_upstream');
+    let message = '上游直链不可用，请稍后重试或改用其他清晰度';
+    const hostNotAllowed = /^host_not_allowed:(.+)$/.exec(lastErrorText);
+    const httpFailed = /^upstream_http_(\d+):([^:]+)/.exec(lastErrorText);
+    const networkFailed = /^network:(.+)$/.exec(lastErrorText);
+    if (hostNotAllowed) message = `上游 CDN 域名不在允许列表（${hostNotAllowed[1]}）`;
+    else if (httpFailed) message = `上游 CDN 拒绝访问（HTTP ${httpFailed[1]}，${httpFailed[2]}）`;
+    else if (networkFailed) message = `上游 CDN 连接失败（${networkFailed[1]}）`;
+    return fail(message, 502, 'upstream_error');
+  }
+  const out = new Headers();
+  for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+    const value = upstream.headers.get(name);
+    if (value) out.set(name, value);
+  }
+  if (upstream.headers.get('content-encoding')) out.delete('content-length');
+  if (target.download) out.set('content-disposition', contentDisposition(target.filename || 'download'));
+  out.set('cache-control', target.download ? 'private, max-age=0, no-store' : 'private, max-age=300');
+  out.set('x-content-type-options', 'nosniff');
+
+  if (method === 'HEAD') {
+    return new Response(null, { status: upstream.status, headers: out });
+  }
+
+  const contentLength = Number(upstream.headers.get('content-length') || 0);
+  if (upstream.body && contentLength <= 0) {
+    let total = 0;
+    const counter = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        recordStat(env, ctx, {
+          service: target.service,
+          action,
+          ok: true,
+          ms: Date.now() - started,
+          bytes: total,
+          detail: `${target.kind || 'file'}:${lastHost}`,
+        });
+      },
+    });
+    return new Response(upstream.body.pipeThrough(counter), { status: upstream.status, headers: out });
+  }
+  recordStat(env, ctx, {
+    service: target.service,
+    action,
+    ok: true,
+    ms: Date.now() - started,
+    bytes: contentLength,
+    detail: `${target.kind || 'file'}:${lastHost}`,
+  });
+  return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
+export async function imageFetch(request: Request, env: Env, ctx: ExecutionContext | undefined, rawUrl: string): Promise<Response> {
+  let target: URL;
+  try {
+    target = new URL(rawUrl);
+  } catch {
+    return fail('缺少合法的 url 参数', 400, 'bad_url');
+  }
+  if ((target.protocol !== 'https:' && target.protocol !== 'http:') || !isAllowedImageHost(target.hostname)) {
+    return fail('图片域名不在允许列表内', 403, 'host_not_allowed');
+  }
+  const headers = new Headers({
+    'user-agent': UA_PC,
+    'accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    'referer': target.hostname.endsWith('126.net') ? 'https://music.163.com/' : 'https://www.bilibili.com/',
+  });
+  const upstream = await fetchUpstream(target.toString(), { method: 'GET', headers, redirect: 'follow' }, 15000);
+  const type = upstream.headers.get('content-type') || '';
+  if (!upstream.ok || !type.startsWith('image/')) {
+    if (upstream.body) await upstream.body.cancel().catch(() => undefined);
+    return fail('图片获取失败', 502, 'image_failed');
+  }
+  const out = new Headers({
+    'content-type': type,
+    'cache-control': 'public, max-age=86400',
+    'x-content-type-options': 'nosniff',
+  });
+  const length = upstream.headers.get('content-length');
+  if (length) out.set('content-length', length);
+  return new Response(upstream.body, { status: 200, headers: out });
+}

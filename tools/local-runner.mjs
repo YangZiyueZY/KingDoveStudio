@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+// 本机预览备用运行器：当本机 workerd 因内存限制无法启动时使用。
+// 用 esbuild 打包同一份 src/index.ts Worker 代码，在 Node HTTP 服务器上模拟 Workers 运行时；
+// KV 与用量统计使用内存模拟（不持久化），仅用于本机 / 局域网预览，不是真实 Cloudflare 运行时。
+// 用法：SEED=1 PORT=8792 node tools/local-runner.mjs
+import { build } from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import os from 'node:os';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.PORT || 8792);
+const HOST = process.env.HOST || '0.0.0.0';
+const OUT = path.join(ROOT, '.local-runner', 'worker.mjs');
+fs.mkdirSync(path.dirname(OUT), { recursive: true });
+
+await build({
+  entryPoints: [path.join(ROOT, 'src/index.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: OUT,
+  logLevel: 'error',
+});
+const worker = (await import('file://' + OUT + '?t=' + Date.now())).default;
+
+function readVars(file) {
+  const out = {};
+  if (!fs.existsSync(file)) return out;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const i = line.indexOf('=');
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+const vars = readVars(path.join(ROOT, '.dev.vars'));
+
+class MemoryKV {
+  constructor() { this.map = new Map(); }
+  async get(key, options) {
+    const value = this.map.get(key);
+    if (value === undefined) return null;
+    const type = typeof options === 'string' ? options : options?.type;
+    if (type === 'json') return JSON.parse(value);
+    return value;
+  }
+  async put(key, value) { this.map.set(key, typeof value === 'string' ? value : String(value)); }
+  async delete(key) { this.map.delete(key); }
+  async list() { return { keys: [...this.map.keys()].map((name) => ({ name })), list_complete: true }; }
+}
+
+function makeStats() {
+  const rows = [];
+  const dayOf = (ts) => new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const stub = {
+    async fetch(url, init = {}) {
+      const u = new URL(typeof url === 'string' ? url : url.url);
+      if (u.pathname === '/inc') {
+        const e = JSON.parse(init.body);
+        rows.push({ ts: Date.now(), service: e.service, action: e.action, ok: e.ok !== false, ms: e.ms || 0, bytes: e.bytes || 0, detail: e.detail || '' });
+        if (rows.length > 500) rows.splice(0, rows.length - 500);
+        return Response.json({ ok: true });
+      }
+      if (u.pathname === '/snapshot') {
+        const days = Math.max(1, Math.min(90, Number(u.searchParams.get('days') || 14)));
+        const now = Date.now();
+        const today = dayOf(now);
+        const dayList = [];
+        for (let i = days - 1; i >= 0; i--) {
+          const d = new Date(Date.parse(today + 'T00:00:00Z') - i * 86400000).toISOString().slice(0, 10);
+          dayList.push({ day: d, requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 });
+        }
+        const byDay = new Map(dayList.map((d) => [d.day, d]));
+        const actions = new Map();
+        for (const r of rows) {
+          const d = byDay.get(dayOf(r.ts));
+          if (d) {
+            d.requests++; if (!r.ok) d.errors++; if (r.action === 'download') d.downloads++; d.bytes += r.bytes;
+            if (r.service === 'netease') d.netease++; if (r.service === 'bilibili') d.bilibili++; if (r.service === 'proxy') d.proxy++;
+          }
+          const key = r.service + '|' + r.action;
+          const a = actions.get(key) || { service: r.service, action: r.action, count: 0, errors: 0, bytes: 0 };
+          a.count++; if (!r.ok) a.errors++; a.bytes += r.bytes;
+          actions.set(key, a);
+        }
+        const rangeTotals = {
+          requests: dayList.reduce((sum, d) => sum + d.requests, 0),
+          errors: dayList.reduce((sum, d) => sum + d.errors, 0),
+          downloads: dayList.reduce((sum, d) => sum + d.downloads, 0),
+          bytes: dayList.reduce((sum, d) => sum + d.bytes, 0),
+        };
+        return Response.json({
+          days, generatedAt: now, today, totals: rangeTotals, daily: dayList,
+          actions: [...actions.values()].sort((a, b) => b.count - a.count).slice(0, 30),
+          recent: rows.slice(-50).reverse(),
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  };
+  return { idFromName: (n) => n, get: () => stub };
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
+};
+const PUBLIC = path.join(ROOT, 'public');
+const assets = {
+  async fetch(request) {
+    const url = new URL(request.url);
+    let p = decodeURIComponent(url.pathname);
+    if (p === '/' || p === '') p = '/index.html';
+    const file = path.join(PUBLIC, p);
+    if (!file.startsWith(PUBLIC)) return new Response('forbidden', { status: 403 });
+    try {
+      const data = await fs.promises.readFile(file);
+      return new Response(data, { headers: { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' } });
+    } catch {
+      return new Response('not found', { status: 404 });
+    }
+  },
+};
+
+function previewCookie(service, cookie) {
+  const map = {};
+  for (const part of cookie.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) map[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  const v = service === 'netease' ? (map.MUSIC_U || '') : (map.SESSDATA || '');
+  const masked = v.length > 12 ? v.slice(0, 6) + '...' + v.slice(-4) : (v ? v.slice(0, 2) + '***' : '');
+  return (service === 'netease' ? 'MUSIC_U=' : 'SESSDATA=') + masked;
+}
+const kv = new MemoryKV();
+function firstCookieFile(dir) {
+  try {
+    const name = fs.readdirSync(dir).find((item) => item.endsWith('.cookie'));
+    return name ? path.join(dir, name) : '';
+  } catch {
+    return '';
+  }
+}
+if (process.env.SEED === '1') {
+  const now = Date.now();
+  // 可选：从相邻旧项目的 accounts/ 或环境变量指定的文件读取 Cookie；仓库不包含任何 Cookie。
+  const neFile = process.env.NETEASE_COOKIE_FILE || firstCookieFile(path.join(ROOT, '..', 'WangYiMusic', 'accounts'));
+  const blFile = process.env.BILIBILI_COOKIE_FILE || firstCookieFile(path.join(ROOT, '..', 'BiliBiliDown', 'accounts'));
+  if (neFile && fs.existsSync(neFile)) {
+    const neCookie = fs.readFileSync(neFile, 'utf8').trim();
+    await kv.put('account:netease:ne_test', neCookie);
+    await kv.put('accounts:netease', JSON.stringify([{ id: 'ne_test', service: 'netease', name: '网易云账号', enabled: true, cookiePreview: previewCookie('netease', neCookie), createdAt: now, verifyOk: true, verifyMessage: 'Cookie 可用', lastVerifiedAt: now }]));
+    await kv.put('default:netease', 'ne_test');
+  }
+  if (blFile && fs.existsSync(blFile)) {
+    const blCookie = fs.readFileSync(blFile, 'utf8').trim();
+    await kv.put('account:bilibili:bl_test', blCookie);
+    await kv.put('accounts:bilibili', JSON.stringify([{ id: 'bl_test', service: 'bilibili', name: 'B 站账号', enabled: true, cookiePreview: previewCookie('bilibili', blCookie), createdAt: now, verifyOk: true, verifyMessage: '验证通过', lastVerifiedAt: now }]));
+    await kv.put('default:bilibili', 'bl_test');
+  }
+}
+const env = { ASSETS: assets, KV: kv, STATS: makeStats(), ADMIN_PASSWORD: vars.ADMIN_PASSWORD, SESSION_SECRET: vars.SESSION_SECRET, PROXY_SECRET: vars.PROXY_SECRET };
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks);
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (Array.isArray(v)) v.forEach((x) => headers.append(k, x));
+      else if (v !== undefined) headers.set(k, v);
+    }
+    const request = new Request(`http://${req.headers.host || ('127.0.0.1:' + PORT)}${req.url}`, { method: req.method, headers, body });
+    const pending = [];
+    const ctx = { waitUntil(p) { pending.push(Promise.resolve(p).catch(() => {})); }, passThroughOnException() {} };
+    const response = await worker.fetch(request, env, ctx);
+    res.statusCode = response.status;
+    for (const [k, v] of response.headers) { if (k.toLowerCase() !== 'set-cookie') res.setHeader(k, v); }
+    const cookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
+    if (cookies.length) res.setHeader('set-cookie', cookies);
+    if (response.body) {
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!res.write(Buffer.from(value))) await once(res, 'drain');
+      }
+    }
+    res.end();
+    await Promise.all(pending);
+  } catch (error) {
+    console.error(error);
+    if (!res.headersSent) res.statusCode = 500;
+    res.end(String(error));
+  }
+});
+server.listen(PORT, HOST, () => {
+  const addresses = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const info of list || []) {
+      if (info.family === 'IPv4' && !info.internal) addresses.push(info.address);
+    }
+  }
+  console.log('BetterStudio local runner listening on port ' + PORT);
+  console.log('  http://127.0.0.1:' + PORT + '/');
+  for (const addr of addresses) console.log('  http://' + addr + ':' + PORT + '/');
+  if (!vars.ADMIN_PASSWORD) console.warn('  ADMIN_PASSWORD 未设置，管理后台不可登录');
+});

@@ -1,0 +1,215 @@
+# BetterStudio 接口契约（团队协作基准）
+
+BetterStudio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`），合集由浏览器打包 ZIP。
+
+## 目录与分工（写作用域）
+
+| 范围 | 文件 |
+| --- | --- |
+| 负责人（lead） | `src/index.ts` `src/env.ts` `src/types.ts` `src/store.ts` `src/auth.ts` `src/stats.ts` `src/lib/*` `src/routes/proxy.ts` `docs/*` `README.md` `wrangler.jsonc` `package.json` |
+| NetEase 后端 | `src/services/netease.ts` `src/routes/netease.ts` |
+| Bilibili 后端 | `src/services/bilibili.ts` `src/routes/bilibili.ts` |
+| 管理后端 | `src/durable/stats.ts` `src/routes/admin.ts` |
+| 主工作台前端 | `public/index.html` `public/assets/app.css` `public/assets/js/*`（不动 `admin*` 与 `vendor/`） |
+| 管理后台前端 | `public/admin.html` `public/assets/admin.css` `public/assets/js/admin.js` |
+
+不要改动别人作用域内的文件；发现契约需要变更，先通知 lead。
+
+## 公共约定
+
+- 响应统一信封：成功 `{ ok: true, data: ... }`，失败 `{ ok: false, error: { code, message } }`。
+- 使用 `src/lib/http.ts` 的 `ok(data)` / `fail(message, status, code)` / `readJson<T>(request)` / `HttpError` / `int` / `str` / `sanitizeFilename`。路由抛出的错误由 `src/index.ts` 统一转成失败信封。
+- 路由模块导出：
+  ```ts
+  export async function handleNeteaseRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response | null>
+  ```
+  `handleBilibiliRoutes`、`handleAdminRoutes` 同理。不匹配自己的前缀就返回 `null`；匹配但方法不对返回 `fail('请求方法不允许', 405, 'method_not_allowed')`。
+- 出站请求统一使用 `src/lib/upstream.ts` 的 `fetchUpstream(url, init, timeoutMs)`、`UA_PC`、`readJsonResponse`、`getSetCookies`、`applySetCookies`。
+- 密钥从 `env` 读取，绝不硬编码、绝不写入日志或返回给浏览器。
+- 每个公开 API 处理完成后调用 `recordStat(env, ctx, { service, action, ok, ms, bytes?, detail? })`（`src/stats.ts`）。`service` 取 `'netease'` / `'bilibili'`；失败也算一次，`ok:false`。`ms` 用 `Date.now() - started`。
+- 下载/流代理由 `src/routes/proxy.ts` 统计（`action: 'download' | 'stream'`），业务路由不用重复记 bytes。
+- 公开业务路由始终使用「默认启用账号」的 Cookie：`const cookie = await getDefaultCookie(env, 'netease')`（`src/store.ts`）。没有账号也要返回清晰错误（例如 `fail('尚未配置网易云账号，请到管理后台添加', 503, 'no_account')`），游客可用的接口（B 站搜索/解析/低清）无 Cookie 也能继续。
+- 编解码用 `src/lib/crypto.ts`：`md5Hex`、`aesEcbEncrypt`、`toHex`、`hmacSha256Hex`、`base64UrlEncode/Decode`。
+- 代理链接（下载）必须用 `signProxyUrl`（`src/lib/sign.ts`）。不要把未签名的上游 URL 暴露成下载入口。
+- 类型可用 `src/types.ts` 的 `NeteaseLevel`、`NETEASE_LEVELS`、`BILI_QUALITY_LABELS`、`BILI_QUALITY_SHORT`。
+
+## NetEase 后端（`src/services/netease.ts` + `src/routes/netease.ts`）
+
+参考实现：`../WangYiMusic/music_api.py`、`../WangYiMusic/qr_login_web.py`、`../WangYiMusic/account_store.py`。
+关键点：
+- 请求 `https://interface3.music.163.com/eapi/...` 的 `params` 用 AES-ECB（key `e82ckenh8dichen8`，PKCS#7，hex 输出）。加密原文：`urlPath.replace('/eapi/', '/api/') + '-36cd479b6b5-' + JSON.stringify(payload) + '-36cd479b6b5-' + md5hex('nobody' + apiPath + 'use' + JSON.stringify(payload) + 'md5forencrypt')`。
+- eapi 请求头：`User-Agent`（原项目 UA 或 `UA_PC` 均可）、`Referer: https://music.163.com/`、`Cookie`（账号 cookie 合并 `os=pc; appver=8.9.70; deviceId=pyncm!`），`Content-Type: application/x-www-form-urlencoded`，body `params=<hex>`。
+- 公开接口（可直接普通 POST 表单）：搜索 `https://music.163.com/api/cloudsearch/pc`（`s,type=1,limit`）；歌单 `https://music.163.com/api/v6/playlist/detail`（`id`）；歌曲详情 `https://interface3.music.163.com/api/v3/song/detail`（`c=[{"id":ID,"v":0}]`）；专辑 `https://music.163.com/api/v1/album/{id}`；歌词 `https://interface3.music.163.com/api/song/lyric`（`id,cp=false,tv=0,lv=0,rv=0,kv=0,yv=0,ytv=0,yrv=0`）；账号资料 `https://music.163.com/api/nuser/account/get`（带 Cookie）。
+- 歌曲详情/搜索的歌曲对象：`{ id:number, name:string, artists:string /* 'A/B' */, album:string, picUrl:string, duration:number /* 毫秒 */ }`。封面直接取 `al.picUrl` / `album.picUrl`，没有再走加密图片 ID。
+- 歌单需要先用 `trackIds` 拿全部 id，再按 100 个一批调用歌曲详情。歌单返回 `{ id,name,cover,creator,trackCount,description,tracks }`；专辑返回 `{ id,name,cover,artist,publishTime,description,songs }`。`trackCount` 用接口给的数，tracks 数量可能少于它（无版权），以实际返回为准。
+- 音质列表：`standard, exhigh, lossless, hires, jyeffect, sky, jymaster, dolby`。`dolby` 时 eapi payload `encodeType:'mp4'`，其它 `'flac'`；payload 另有 `ids:[id]`、`level`、`header: JSON.stringify({os:'pc',appver:'',osver:'',deviceId:'pyncm!',requestId:'2xxxxxxx'})`；`sky` 加 `immerseType:'c51'`。歌曲播放地址接口：`https://interface3.music.163.com/eapi/song/enhance/player/url/v1`。
+- 网易云返回的 code 可能是 200 但 `data[].url` 为 null（无版权/无会员）：返回 `url:''`，不要编造。`code` 字段是 HTTP 层；业务失败用 `code` 或 message。
+
+### 服务导出（管理后台也会调用，名字固定）
+```ts
+export interface NeteaseSong { id:number; name:string; artists:string; album:string; picUrl:string; duration:number; }
+export async function searchNeteaseSongs(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseSong[]>;
+export async function getNeteaseSong(env: Env, cookie: string, id: number): Promise<NeteaseSong>;
+export async function getNeteasePlaylist(env: Env, cookie: string, id: number): Promise<{ id:number; name:string; cover:string; creator:string; trackCount:number; description:string; tracks:NeteaseSong[] }>;
+export async function getNeteaseAlbum(env: Env, cookie: string, id: number): Promise<{ id:number; name:string; cover:string; artist:string; publishTime:number; description:string; songs:NeteaseSong[] }>;
+export async function getNeteaseUrls(env: Env, cookie: string, ids: number[], level: string): Promise<{ id:number; url:string; size:number; br:number; type:string; level:string; md5?:string }[]>;
+export async function getNeteaseLyric(env: Env, cookie: string, id: number): Promise<{ lrc:string; tlyric:string }>;
+export async function getNeteaseProfile(env: Env, cookie: string): Promise<{ uid?:number|string; name?:string; vipType?:number; vipLabel?:string }>;
+export async function verifyNeteaseCookie(env: Env, cookie: string): Promise<{ ok:boolean; message:string; level?:string; bitrate?:number; size?:number; fileType?:string }>;
+export async function createNeteaseQr(env: Env): Promise<{ key:string; url:string }>; // url = https://music.163.com/login?codekey=<key>
+export async function pollNeteaseQr(env: Env, key: string): Promise<{ state:'waiting'|'scanned'|'success'|'expired'|'error'; message:string; cookie?:string }>;
+export function parseNeteaseSource(source: string, kind?: 'song'|'playlist'|'album'): { kind:'song'|'playlist'|'album'; id:number };
+```
+
+- `verifyNeteaseCookie` 用测试曲目 `1330348068`、`lossless` 请求播放地址：拿到 url 则 `ok:true, message:'Cookie 可用，已成功解析无损音质'`；否则 `ok:false` 并说明（不要用周杰伦曲目做验证）。
+- `getNeteaseProfile`：请求 `/api/nuser/account/get`，取 `profile.nickname`、`profile.userId`、`account.vipType`；`vipType===11` → `黑胶VIP`，`0` → `非会员`，其它 → `会员(vipType=N)`。网络失败返回 `{}`，不抛错。
+- `createNeteaseQr` 走 eapi `https://interface3.music.163.com/eapi/login/qrcode/unikey`（payload `{type:1,header}`）；`pollNeteaseQr` 走 `https://interface3.music.163.com/eapi/login/qrcode/client/login`（payload `{key,type:1,header}`）；`code 801` waiting、`802` scanned、`803` success 并从该响应头 `Set-Cookie` 取 `MUSIC_U`，拼出 `MUSIC_U=<value>;os=pc;appver=8.9.70;` 作为 `cookie` 返回。`800`/其它 → expired/error。
+- 二维码 unikey 约 200 秒有效；`pollNeteaseQr` 不需要服务端保存会话。
+- `parseNeteaseSource`：从输入（纯数字 ID、`music.163.com/song?id=`、`/#/playlist/`、`album?id=`、`163cn.tv` 短链）提取；短链要 fetch 跟随跳转到最终地址再解析。`kind` 明确传入时以它为准（纯数字默认 song）。无法识别抛 `HttpError('无法识别的网易云链接或 ID', 400, 'bad_source')`。
+
+### 路由
+| 方法 | 路径 | 请求 | 成功 `data` |
+| --- | --- | --- | --- |
+| POST | `/api/netease/search` | `{ keywords:string, limit?:number }`（limit 1–30，默认 10） | `{ songs: NeteaseSong[] }` |
+| POST | `/api/netease/parse` | `{ source:string, kind?:'song'|'playlist'|'album' }` | `{ kind, song?, playlist?, album? }` |
+| POST | `/api/netease/url` | `{ id:number, level?:string, filename?:string }` | `{ id, level, url, proxyUrl, size, br, type, md5?, qualityLabel }`；无 url 时 404 `no_url` |
+| POST | `/api/netease/urls` | `{ ids:number[], level?:string }`（最多 500 个） | `{ level, items: [{id,url,proxyUrl,size,br,type,level,error?}] }`；单曲无源不整体失败 |
+| POST | `/api/netease/lyrics` | `{ ids:number[] }`（最多 200） | `{ items: [{id,lrc,tlyric,error?}] }` |
+| GET | `/api/netease/lyric?id=` | — | `{ lrc, tlyric }` |
+
+- `level` 缺省用 `getSettings(env).netease.defaultLevel`；校验在 `NETEASE_LEVELS` 中，非法则 400。
+- `filename` 仅用于签名的 `Content-Disposition`；扩展名按返回 `type`（如 `mp3`/`flac`/`m4a`）追加。`proxyUrl` 用 `signProxyUrl(env, { url, service:'netease', kind:'audio', filename: safeName, download:true })`。
+- 路由要确保 `url` 是 `https://` 才签代理；否则 proxyUrl 给空字符串。
+
+## Bilibili 后端（`src/services/bilibili.ts` + `src/routes/bilibili.ts`）
+
+参考实现：`../BiliBiliDown/bili_api.py`、`../BiliBiliDown/qr_login.py`、`../BiliBiliDown/account_store.py`。完整移植其中的归一化字段与链接规则（BV/av/b23.tv 短链/ep/ss/合集 `collectiondetail?sid=&mid`/收藏夹 `favlist?fid=`）。
+
+关键点：
+- WBI 签名：`https://api.bilibili.com/x/web-interface/nav` 取 `data.wbi_img.img_url/sub_url` 文件名（在 module 内按 30 分钟缓存）；`mixin = (img+sub)` 按 `MIXIN_KEY_TAB` 重排取前 32 位；参与签名的参数加 `wts`，过滤值中的 `! ' ( ) *`，按 key 排序后用 `encodeURIComponent` 拼 `k=v&...`，`w_rid = md5(query + mixin)`。**不要用 `URLSearchParams` 做签名串**（空格编码不同）；发给接口的 query 也用同一编码。TS 实现可自己写 `encodeRfc3986` 或 `encodeURIComponent`（B 站 JS 用 `encodeURIComponent`）。
+- 所有请求带 `User-Agent: UA_PC`、`Referer: https://www.bilibili.com/`、`Origin: https://www.bilibili.com`；账号 Cookie 拼到 `Cookie` 头。游客也可用（除非接口需要登录）。
+- buvid：若 cookie 里没有 `buvid3`，可调用 `https://api.bilibili.com/x/frontend/finger/spi` 拿 `data.b_3/data.b_4` 加入本次客户端的 Cookie；不要在响应里返回它们。可简单起见每次需要时获取或模块缓存 10 分钟。
+- 请求失败重试 2 次（间隔 500ms/1000ms）；HTTP 412 返回可读错误 `请求被 B 站风控拦截，请稍后重试`。`code !== 0` 抛出 `HttpError(message, 502, 'bilibili_error')`（保留 `-403` 特殊分支：playurl 收到 -403 时改用无 wbi 的 `https://api.bilibili.com/x/player/playurl`）。
+
+### 服务导出（管理后台也会调用，名字固定）
+```ts
+export async function biliResolve(env: Env, cookie: string, source: string): Promise<any>; // 归一化详情，含 kind: 'video'|'bangumi'|'season'|'fav'
+export async function biliPlayinfo(env: Env, cookie: string, params: { bvid?:string; cid?:number; qn?:number; kind?:string; ep_id?:number; format?:'dash'|'mp4'; title?:string }): Promise<any>;
+export async function biliSearch(env: Env, cookie: string, params: { keyword:string; type?:string; page?:number; order?:string; duration?:string }): Promise<any>;
+export async function biliCollection(env: Env, cookie: string, query: Record<string,string|number|undefined>): Promise<any>;
+export async function biliSubtitles(env: Env, cookie: string, params: { aid:number; cid:number; bvid?:string }): Promise<any>;
+export async function biliDanmaku(env: Env, cid: number): Promise<string>;
+export async function biliNav(env: Env, cookie: string): Promise<{ ok:boolean; isLogin:boolean; message?:string; name?:string; mid?:number|string; face?:string; vipStatus?:number; vipLabel?:string; level?:number }>;
+export async function createBiliQr(env: Env): Promise<{ key:string; url:string; qrSvg:string }>;
+export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waiting'|'scanned'|'success'|'expired'|'error'; message:string; cookie?:string; profile?:{mid?:number|string; name?:string; vipStatus?:number; vipLabel?:string; level?:number} }>;
+```
+
+- 归一化字段与 `BiliBiliDown/bili_api.py` 保持一致（`video_detail/bangumi_detail/season_archives/series_archives/fav_items/fav_folders/space_videos/search/playinfo` 的返回结构）。
+- `biliPlayinfo`：`format==='mp4'` 时 `fnval=1`，否则 `fnval=4048`。返回 `{ qn, qualityLabel, qualities:[{qn,label,short,available,vip}], dash:{video,audio,dolby,flac}, durl:[{order,url,backupUrls,length,size}], loggedIn, format }`；stream 字段：`{id,baseUrl,backupUrls,bandwidth,codecs,width,height,frameRate,mimeType}`。`qualityLabel` 用 `BILI_QUALITY_LABELS`，`short` 用 `BILI_QUALITY_SHORT`。番剧用 PGC playurl。
+- `biliCollection` 支持的 `kind`：`season`（`season_id,mid,page,page_size`）、`series`（`series_id,mid`）、`fav`（`media_id,page`）、`fav_folders`（`mid?`，缺省从 cookie 对应账号或 nav 取 mid）、`space`（`mid,page,keyword?`）、`bangumi`（`season_id` 或 `ep_id`）。返回结构与参考实现一致（season: `{kind:'season',title,cover,description,total,page,page_size,items}`；fav: `{kind:'fav',title,total,page,items}`；fav_folders: `{folders:[...]}`；space: `{kind:'space',title,total,page,items}`；bangumi: `bangumi_detail` 结构）。
+- 多个出站请求尽量并行（`Promise.all`），注意 Worker 单次调用子请求上限（免费版 50）。歌单/合集分页不要递归无限循环。
+- `biliDanmaku` 请求 `https://comment.bilibili.com/{cid}.xml`（带 Referer），若返回非 XML 尝试 `DecompressionStream('deflate')` 或直接按文本返回。
+- 扫码登录：`createBiliQr` 调 `https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-header`，把**该响应头里的 Set-Cookie** 和创建时间存 KV：key `qr:bili:<key>`，TTL 300s；`url` 用 `renderQrSvg(url)`（`src/lib/qr.ts`）生成 `qrSvg`。`pollBiliQr` 从 KV 读回 cookie，带 Cookie 调 `.../qrcode/poll?qrcode_key=<key>&source=main-fe-header`；`data.code===0` 时从响应 Set-Cookie 提取全部 Cookie（至少 SESSDATA），再调用 SPI 补 buvid3/4，再 `biliNav` 取资料，返回 `{state:'success', message, cookie:'k=v; ...', profile:{...}}`；`86090` → scanned，`86101` → waiting，`86038` → expired；其他 → error。成功后 KV.delete。
+
+### 路由
+| 方法 | 路径 | 参数 | 成功 `data` |
+| --- | --- | --- | --- |
+| POST | `/api/bilibili/resolve` | body `{ source }` | 归一化详情（`kind` 区分） |
+| GET | `/api/bilibili/playinfo` | query `bvid,cid,qn,kind,ep_id,format=dash|mp4,title?` | playinfo 结构 + 每个 stream 的 `proxyUrl` 与 `qualityShort`；durl 每项也有 `proxyUrl` |
+| GET | `/api/bilibili/search` | query `keyword,type=video|bangumi|pgc,page,order?,duration?` | `{page,pages,total,items}` |
+| GET | `/api/bilibili/collections` | query `kind=...` 及其参数 | 对应归一化结果 |
+| GET | `/api/bilibili/subtitles` | query `aid,cid,bvid?` | `{needLogin,loggedIn,items:[{id,lan,lanDoc,type,aiStatus,url,proxyUrl}]}`；`proxyUrl` 用 `signProxyUrl(..., kind:'file', filename:<lan>.json)` |
+| GET | `/api/bilibili/danmaku` | query `cid` | `{ xml:string }` |
+
+- `playinfo` 的 `proxyUrl` 文件名：视频 `<title或bvid>_<qualityShort>.m4s`，音频 `<title或bvid>_audio.m4a`，durl `<title或bvid>_<qualityLabel>.mp4`；`signProxyUrl(env, {url, service:'bilibili', kind:'video'|'audio', filename, download:true})`。
+- `title` query 只用于文件名，必须 `sanitizeFilename`。`qn` 默认取 `getSettings(env).bilibili.defaultQn`（缺省 80）。
+- 注意：B 站 `search` 返回的 `type` 映射（`video`→`video`，`bangumi`→`media_bangumi`，`pgc`→`media_ft`）与原项目一致。
+
+## 管理后端（`src/durable/stats.ts` + `src/routes/admin.ts`）
+
+`src/durable/stats.ts` 导出 `export class Stats implements DurableObject`，由 `wrangler.jsonc` 以 `new_sqlite_classes: ['Stats']` 绑定为 `STATS`，入口 `src/index.ts` 已 `export { Stats }`。
+
+### DO 契约
+- `POST https://stats/inc` body `{ service:string, action:string, ok:boolean, ms:number, bytes:number, detail:string }` → 写入并 `{ok:true}`。
+- `GET https://stats/snapshot?days=14` → 返回（不要包 `ok`）：
+  ```ts
+  { days, generatedAt, today: 'YYYY-MM-DD',
+    totals: { requests, errors, downloads, bytes },
+    daily: [{ day:'YYYY-MM-DD', requests, errors, downloads, bytes, netease, bilibili, proxy }],
+    actions: [{ service, action, count, errors, bytes }],
+    recent: [{ ts, service, action, ok, ms, detail }] }
+  }
+  }
+- `requests` = 所有 inc 的次数；`errors` = ok=false 的次数；`downloads` = action==='download' 的次数；`bytes` = 字节总数（直接由 inc 的 bytes 累加，不要重复算）。`netease`/`bilibili`/`proxy` 为该服务请求数。
+- 日期按 `Asia/Shanghai`（UTC+8）切日；`daily` 必须补齐最近 `days` 天的空格子（从 `today-(days-1)` 到 today），按日期升序。`days` 限制 1–90。
+- `actions` 按 count 倒序，最多 30 行。`recent` 为最近 50 条，时间倒序。`recent` 表只保留最近 500 行。
+- 用 `this.ctx.storage.sql.exec(...)`（SQLite DO）建表（`CREATE TABLE IF NOT EXISTS ...`），`state.blockConcurrencyWhile` 里初始化表。
+
+### 路由（`src/routes/admin.ts`，前缀 `/api/admin`）
+公共（无需登录）：
+- `GET /api/admin/session` → `{ authenticated:boolean, configured:boolean }`（`isAdmin(request, env)`、`adminConfigured(env)`）。
+- `POST /api/admin/login` body `{ password }` → 校验 `verifyAdminPassword`；成功 `Set-Cookie: await createAdminSession(env, isHttps)`（`isHttps = new URL(request.url).protocol === 'https:'`），返回 `ok({authenticated:true})`；失败 delay 400ms 后 401 `bad_password`；未配置 `ADMIN_PASSWORD` 时 503 `admin_not_configured`。
+- `POST /api/admin/logout` → 清除 Cookie（`clearAdminSession(isHttps)`），返回 `ok({authenticated:false})`。
+其余全部要求 `await isAdmin(request, env)`，否则 `fail('未登录管理后台', 401, 'unauthorized')`。
+
+账号（`service` 只允许 `netease`/`bilibili`）：
+- `GET /api/admin/accounts` → `{ netease: AccountMeta[], bilibili: AccountMeta[] }`（`listAccounts`，永不返回 Cookie 原文）。
+- `POST /api/admin/accounts/netease` body `{ cookie, name? }` → `normalizeCookie` → `getNeteaseProfile` + `verifyNeteaseCookie`；两者都失败则 400；否则 `upsertAccount(env,'netease', cookie, profile, name)` 并 `updateAccountVerify`；返回 `ok(account)`。
+- `POST /api/admin/accounts/bilibili` body `{ cookie, name? }` → `biliNav`；`!nav.ok` 则 400 返回原因；否则 `upsertAccount(env,'bilibili', cookie, {mid:nav.mid,name:nav.name,vipStatus:nav.vipStatus,vipLabel:nav.vipLabel,level:nav.level}, name)`；返回 `ok(account)`。
+- `POST /api/admin/accounts/:service/:id/default` → `setDefaultAccount`；返回 `ok({id})` 或 404。
+- `POST /api/admin/accounts/:service/:id/verify` → 取 `getAccountCookie`；网易云调 `getNeteaseProfile`+`verifyNeteaseCookie`，B 站调 `biliNav`；`updateAccountVerify`；返回 `ok({ ok, message, vipLabel?, level?, name? })`。
+- `POST /api/admin/accounts/:service/:id/toggle` body `{ enabled:boolean }` → `setAccountEnabled`；`ok({id,enabled})`。
+- `POST /api/admin/accounts/:service/:id/rename` body `{ name }` → `renameAccount`；`ok({id,name})`。
+- `DELETE /api/admin/accounts/:service/:id` → `deleteAccount`；`ok({id})` 或 404。
+
+扫码登录：
+- `POST /api/admin/qr/:service/create` → 网易云：`createNeteaseQr(env)` + `renderQrSvg(url)`；B 站：`createBiliQr(env)`（已带 `qrSvg`）。返回 `ok({ key, url, qrSvg, expiresIn: 200 })`。
+- `GET /api/admin/qr/:service/poll?key=` → 调对应 `pollNeteaseQr` / `pollBiliQr`。成功时（网易云拿到 `cookie`；B 站拿到 `cookie` + `profile`）保存账号：网易云用 `getNeteaseProfile` 拿资料 + `upsertAccount`；B 站直接 `upsertAccount(..., profile)`；随后返回 `ok({ state:'success', message, account })`。未成功返回 `ok({ state, message })`。**绝不返回 cookie**。
+
+用量与设置：
+- `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`。
+- `GET /api/admin/settings` → `ok(await getSettings(env))`。
+- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string }, bilibili?: { enabled?:boolean, defaultQn?:number } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`defaultQn` 必须为正整数），`saveSettings` 后返回 `ok(settings)`。
+
+## 前端约定（主工作台 + 管理后台）
+
+- 视觉：必须加载 `endfield-ui` skill，并沿用已拷贝的 `public/assets/endfield/`（`endfield.css`、`fonts.css`、`fx.js`、字体、等高线）。主色 `#FFFA00` 只做填充（当前项/可点击/醒目提醒）；红色只给删除；切角只给可点击元素；正文与容器直角；无阴影/发光/渐变/圆角。中英成对 `//` 眉标、宽体英文、真实数字。
+- 字体引用：`/assets/endfield/fonts.css`、`/assets/endfield/endfield.css`；页面用 `<script type="module">`，主题用 `fx.js` 的 `wireTheme` / `wireDialogs` / `toast`；主题切换按钮 `[data-theme-toggle]`。`fx.js` 的 `wireTheme` 会自动处理 `[data-theme-toggle]` 和 `localStorage.theme`。
+- 不要引入 jQuery、Bootstrap、任何 CDN 资源；所有 JS/CSS 本地化。客户端不需要构建步骤（原生 ES module）。
+- 静态资源路径以 `/assets/...` 开头（不是 `/static/...`）。
+- API 调用统一 `fetch('/api/...', { headers: { 'content-type': 'application/json' }, body: JSON.stringify(...) })`，解析 `{ok,data|error}`；把 `error.message` 用 `toast` 或不抢眼的提示展示。
+- 移动端 ≤720px 用底部标签栏（`.ef-tabbar`），处理 `viewport-fit=cover` 与 safe-area；360/390/430 宽不能横向滚动，触控目标 ≥44px，输入框字号 ≥16px。
+- 主工作台（`public/index.html`）需要覆盖：
+  1. 顶栏：BetterStudio 字标、服务切换（网易云/B 站）、下载任务入口（显示进行中数量）、管理后台链接、深浅切换；移动端底部标签栏。
+  2. 网易云台：输入框 + 类型选择（自动/单曲/歌单/专辑）+ 解析；没有协议/ID 时可当搜索用（搜索框单独或复用均可）；音质选择（来自 `NETEASE_LEVELS`）；结果区：单曲卡片（封面、歌名、歌手、专辑、时长、音质、试听、下载、加入打包），歌单/专辑列表（封面头图、歌曲复选列表、全选、下载选中/ZIP 打包）；搜索列表。
+  3. 试听：原生 `<audio>` 用代理音频 URL；可选歌词（`/api/netease/lyric`），逐行高亮不做强制。注意浏览器 autoplay 限制。
+  4. B 站台：输入框（链接/BV/av/短链/ep/ss/合集/收藏夹）+ 解析；视频详情（封面、标题、UP、播放/点赞/弹幕数、分P 选择、清晰度档位）；操作：播放（`format=mp4` 的 durl proxyUrl 给 `<video>`；没有 durl 时用最高可用档位就提示）、下载 MP4（durl，单文件）、下载高清（DASH：把视频+音频流加入打包或分别下载）、加入打包；番剧/合集/收藏夹/UP 主投稿：列表可勾选、打包下载；搜索：视频/番剧切换、结果列表可直接解析或加入打包。
+  5. 浏览器 ZIP 打包：`public/assets/vendor/fflate.js` 已拷贝（ESM，`import { Zip, ZipPassThrough, ZipDeflate } from '/assets/vendor/fflate.js'`）。用 fflate 流式 `Zip` + `ZipPassThrough` 把多个文件按目录/文件名打包（音视频本身已压缩，用 store 不压缩），逐块写入；支持 File System Access API（`showSaveFilePicker`）时边下边写文件，不支持时回退到 Blob 下载（>1.5GB 时提示可能失败）。显示每个条目的进度、总进度、速度、取消。**所有 ZIP 下载都先通过 `/api/proxy?...`（后端返回的 `proxyUrl`）用 fetch 读取**，不能依赖上游 CORS。ZIP 内的元数据文本（如 `歌单名.txt` 或 `合集.txt`，含来源链接/抓取时间/音质）可选但推荐。
+  6. 下载任务面板：每个浏览器下载/打包任务一条，状态（等待/下载中/打包中/完成/失败/取消）、进度条（用 `ef-progress` 或自绘 1px 细线 + 黄色填充）、速度、大小、取消按钮；完成后 `toast`。B 站 DASH 高清视频会把「视频轨 + 音频轨」作为两个文件放在同一 ZIP 目录里，并在 ZIP 的 `说明.txt` 里给出 ffmpeg 合并命令（`ffmpeg -i video.m4s -i audio.m4a -c copy out.mp4`）；单文件 MP4 用 `format=mp4`。
+  7. 账号状态提示：工作台不展示账号/登录状态；`/api/config` 只返回服务开关与默认音质/清晰度（不再返回 `hasAccount`）。
+  8. 空状态/加载/错误都要有可读文案。
+- 管理后台（`public/admin.html`）需要覆盖：
+  1. 登录页：密码输入 + 提交；未配置管理员时显示配置提示（不要暴露任何密钥）；已登录后进入控制台。
+  2. 概览：今日/近 N 日看板（请求数、失败数、下载数、流量），最近 14 天趋势（自绘 SVG 柱/线，不要用外部图表库），动作分布表，最近活动表，服务启用状态。所有数字来自 `/api/admin/stats`。
+  3. 账号：网易云与 B 站两块；每块显示账号行（名称、会员标签、等级、Cookie 脱敏预览、默认/禁用/验证状态、上次验证时间），操作：设为默认、验证、启用/停用、重命名、删除（红色仅用于删除）。添加表单：粘贴 Cookie（网易云可只贴 MUSIC_U 值，B 站可只贴 SESSDATA 值）+ 可选名称；「扫码添加」按钮弹出对话框：显示 `qrSvg`、轮询 `/api/admin/qr/:service/poll?key=`（2 秒），等待/已扫码/成功/过期状态，成功后关闭并刷新账号列表。
+  4. 设置：网易云启用开关 + 默认音质；B 站启用开关 + 默认清晰度；保存后 toast。
+  5. 顶部有「返回工作台」链接；遵循同一套终末地主题与响应式要求。
+- 验收：headless Chromium 1440 与 390 宽、浅色/深色截图不得横向滚动，控制台无报错；真实接口（wrangler dev）跑通至少「网易云搜索 → 歌曲 → 取 URL」「B 站解析 → 清晰度」「管理后台登录 → 添加账号/统计」。
+---
+
+## 实现完成后的口径修订（2026.12.17，以此为准）
+
+以下内容为实际实现相较上文初稿的差异，均已在代码与联调中验证：
+
+1. **网易云验证**：`verifyNeteaseCookie` 只有实际返回 `level === 'lossless'` 才 `ok:true`（无 Cookie 时上游会给 exhigh 320k 的 URL，不能据此判定账号有效）。管理后台添加网易云账号以 `getNeteaseProfile` 返回 `uid` 为主判据，`verify` 结果只写入 `verifyOk/verifyMessage`。
+2. **网易云短链**：新增异步 `resolveNeteaseSource(env, source, kind?)` 支持 `163cn.tv` 跟随跳转；同步的 `parseNeteaseSource` 对短链抛 `bad_source`。`/api/netease/parse` 使用异步版。
+3. **网易云批量地址**：服务层每 100 个 id 合并一次 eapi 请求（上游原生支持多 id），路由 `/api/netease/urls` 对外仍最多 500 个 id；`/api/netease/url` 与批量项的 `level/qualityLabel` 是上游实际音质（可能低于请求档位）。上游 URL 统一升级为 `https://` 后再返回/签名。
+4. **网易云歌单/专辑**：`tracks` / `songs` 以实际返回为准，可能少于 `trackCount`（无版权曲目缺失）。
+5. **网易云歌词**：批量接口 `/api/netease/lyrics` 每个 id 一次上游请求，服务层并发 6；在 Workers 免费版 50 子请求/次限制下，建议前端每批 ≤20 首。
+6. **B 站**：`favlist?fid=` 若链接带 `space.bilibili.com/<mid>`，先从收藏夹列表解析出真实 `media_id` 再取内容；`space` 投稿的 `duration` 统一为秒；路线 `/api/bilibili/playinfo` 的 `format=mp4` 返回 durl 单文件，`dash` 返回分离流，同档位有 avc1/hvc1/av01 多个视频流时前端需自行选一个（优先 avc1）。
+7. **B 站扫码**：`createBiliQr` 返回 `{key,url,qrSvg}`；生成响应的 Set-Cookie 暂存 KV `qr:bili:<key>`（TTL 300s），poll 成功合并响应 Cookie 并补 buvid、取 nav 资料后返回 `cookie` 与 `profile`（仅管理路由使用，绝不回传浏览器）。
+8. **管理统计**：`/snapshot` 的 `totals` 仅统计请求区间 `[start, today]`，与前端「近 N 天 · 区间合计」一致；`actions` 与 `recent` 为全量聚合（actions 最多 30 行，recent 返回最近 50 条、保留 500 条）。日期按 Asia/Shanghai（UTC+8）切分，`daily` 补齐最近 `days` 天。
+9. **管理账号**：添加 B 站账号以 `biliNav` 的 `ok` 为判据；验证不会覆盖自定义显示名。`GET /api/admin/accounts` 返回 `AccountMeta`（含脱敏 `cookiePreview`），任何接口都不回显完整 Cookie。
+10. **限额**：网易云歌单/专辑前端一次最多选择 500 首（超出会提示）；B 站合集前端按所选条数逐个解析，未设固定上限；`/api/proxy` 与 `/api/img` 都只允许白名单域名。
+11. **前端直链**：歌曲卡与 B 站详情提供「直链」入口（打开/复制上游 CDN URL）；ZIP 打包与页面播放统一走 Worker 代理，避免跨域与 Referer 问题。
+12. **工作台界面（2026.12.17 调整）**：主工作台不展示管理后台入口、账号或登录状态；页头只保留版本与深浅切换，概览只显示服务启用状态与默认音质/清晰度，页脚只显示版本。移动端底部标签栏只保留 网易云 / B 站 / 打包 / 任务 四项，移除「更多」抽屉。`/api/config` 不再返回 `admin` 与 `hasAccount`；管理后台页面仍可通过 `/admin` 直接访问。

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="BetterStudio">
+  <path d="M0 0h52l12 12v52H0z" fill="#161616"/>
+  <rect x="13" y="14" width="7" height="36" fill="#FFFA00"/>
+  <path d="M25 14h18c8 0 12 4 12 10 0 5-3 8-7 9 5 1 8 5 8 10 0 7-5 11-13 11H25z" fill="#F4F4F2"/>
+  <path d="M33 20h10c3 0 5 2 5 5s-2 5-5 5H33zm0 16h11c3 0 5 2 5 5s-2 5-5 5H33z" fill="#161616"/>
+</svg>

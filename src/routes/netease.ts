@@ -1,0 +1,295 @@
+import type { Env } from '../env';
+import { NETEASE_LEVELS, type NeteaseLevel } from '../types';
+import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
+import { signProxyUrl } from '../lib/sign';
+import { recordStat } from '../stats';
+import { getDefaultCookie, getSettings } from '../store';
+import {
+  getNeteaseAlbum,
+  getNeteaseLyric,
+  getNeteasePlaylist,
+  getNeteaseSong,
+  getNeteaseUrls,
+  resolveNeteaseSource,
+  searchNeteaseSongs,
+  type NeteaseSourceKind,
+  type NeteaseUrlItem,
+} from '../services/netease';
+
+const SERVICE = 'netease';
+const DEFAULT_LEVEL: NeteaseLevel = 'lossless';
+const MAX_URL_IDS = 500;
+const MAX_LYRIC_IDS = 200;
+const LYRIC_CONCURRENCY = 6;
+const AUDIO_EXT_RE = /\.(mp3|flac|m4a|mp4|aac|ogg|wav)$/i;
+const SOURCE_KINDS: NeteaseSourceKind[] = ['song', 'playlist', 'album'];
+
+interface HandlerResult {
+  data: unknown;
+  detail?: string;
+}
+
+type RouteHandler = () => Promise<HandlerResult>;
+
+/**
+ * 统一处理一个公开接口：方法校验 → 执行 → 记录用量（成功/失败都记）→ 统一信封。
+ * 失败时直接返回 fail 信封，不把异常抛给 index.ts，便于单测直接调用本模块。
+ */
+async function dispatch(
+  action: string,
+  methods: string[],
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  handler: RouteHandler,
+): Promise<Response> {
+  const started = Date.now();
+  if (!methods.includes(request.method.toUpperCase())) {
+    recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: 'method_not_allowed' });
+    return fail('请求方法不允许', 405, 'method_not_allowed');
+  }
+  try {
+    const result = await handler();
+    recordStat(env, ctx, { service: SERVICE, action, ok: true, ms: Date.now() - started, detail: result.detail || '' });
+    return ok(result.data);
+  } catch (error) {
+    const code = error instanceof HttpError ? error.code : 'internal_error';
+    recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: code });
+    if (!(error instanceof HttpError)) {
+      console.error('Netease route error', action, error instanceof Error ? error.message : String(error));
+    }
+    return errorResponse(error);
+  }
+}
+
+// ===== 参数解析与校验 ===== //
+
+function parsePositiveId(value: unknown, label: string): number {
+  let id: number;
+  if (typeof value === 'number') id = value;
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) id = Number(value.trim());
+  else throw new HttpError(`${label} 不合法`, 400, 'bad_request');
+  if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(`${label} 不合法`, 400, 'bad_request');
+  return id;
+}
+
+function parseIdList(value: unknown, max: number, label: string): number[] {
+  if (!Array.isArray(value)) throw new HttpError(`${label} 必须是歌曲 ID 数组`, 400, 'bad_request');
+  if (value.length > max) throw new HttpError(`${label} 最多 ${max} 个`, 400, 'bad_request');
+  const ids: number[] = [];
+  for (const item of value) ids.push(parsePositiveId(item, '歌曲 ID'));
+  return Array.from(new Set(ids));
+}
+
+function parseLimit(value: unknown, fallback: number, min: number, max: number): number {
+  if (value === undefined || value === null || value === '') return fallback;
+  let n = Number.NaN;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) n = Number(value.trim());
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new HttpError(`limit 必须是 ${min} 到 ${max} 之间的整数`, 400, 'bad_request');
+  }
+  return n;
+}
+
+/** 校验服务开关与默认账号 Cookie；没有可用账号时给出清晰的 503。 */
+async function requireNeteaseCookie(env: Env): Promise<string> {
+  const [settings, cookie] = await Promise.all([getSettings(env), getDefaultCookie(env, SERVICE)]);
+  if (!settings.netease.enabled) {
+    throw new HttpError('网易云服务已停用', 503, 'service_disabled');
+  }
+  if (!cookie) {
+    throw new HttpError('网易云服务暂不可用', 503, 'no_account');
+  }
+  return cookie;
+}
+
+/** level 缺省取管理后台默认音质；非法值 400。 */
+async function resolveLevel(env: Env, raw: unknown): Promise<NeteaseLevel> {
+  if (raw === undefined || raw === null || str(raw) === '') {
+    const settings = await getSettings(env);
+    const configured = settings.netease.defaultLevel;
+    return NETEASE_LEVELS.some((item) => item.value === configured) ? configured : DEFAULT_LEVEL;
+  }
+  const level = str(raw);
+  if (!NETEASE_LEVELS.some((item) => item.value === level)) {
+    throw new HttpError('不支持的音质等级', 400, 'bad_level');
+  }
+  return level as NeteaseLevel;
+}
+
+function qualityLabelOf(level: string): string {
+  return NETEASE_LEVELS.find((item) => item.value === level)?.label || level;
+}
+
+/** 下载文件名：基础名做安全清洗，扩展名按上游返回的 type 追加。 */
+function buildAudioFilename(requestedName: string, id: number, type: string): string {
+  const ext = /^[a-z0-9]+$/i.test(type) ? type.toLowerCase() : 'mp3';
+  let base = sanitizeFilename(requestedName || `netease_${id}`, `netease_${id}`)
+    .replace(AUDIO_EXT_RE, '')
+    .trim();
+  if (!base) base = `netease_${id}`;
+  return `${base}.${ext}`;
+}
+
+/** 只有 https:// 地址才签代理；否则返回空字符串。 */
+async function signAudioProxy(env: Env, url: string, filename: string): Promise<string> {
+  if (!/^https:\/\//i.test(url)) return '';
+  return signProxyUrl(env, { url, service: SERVICE, kind: 'audio', filename, download: true });
+}
+
+async function mapLimit<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await fn(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+// ===== 接口实现 ===== //
+
+async function handleSearch(request: Request, env: Env): Promise<HandlerResult> {
+  const cookie = await requireNeteaseCookie(env);
+  const body = await readJson<Record<string, unknown>>(request);
+  const keywords = str(body.keywords).slice(0, 100);
+  if (!keywords) throw new HttpError('请输入搜索关键词', 400, 'bad_request');
+  const limit = parseLimit(body.limit, 10, 1, 30);
+  const songs = await searchNeteaseSongs(env, cookie, keywords, limit);
+  return { data: { songs }, detail: `limit:${limit}` };
+}
+
+async function handleParse(request: Request, env: Env): Promise<HandlerResult> {
+  const cookie = await requireNeteaseCookie(env);
+  const body = await readJson<Record<string, unknown>>(request);
+  const source = str(body.source).slice(0, 2000);
+  if (!source) throw new HttpError('请输入网易云链接或 ID', 400, 'bad_source');
+  const kindRaw = str(body.kind);
+  if (kindRaw && !SOURCE_KINDS.includes(kindRaw as NeteaseSourceKind)) {
+    throw new HttpError('不支持的解析类型（可选 song / playlist / album）', 400, 'bad_request');
+  }
+  const parsed = await resolveNeteaseSource(env, source, kindRaw ? (kindRaw as NeteaseSourceKind) : undefined);
+  if (parsed.kind === 'playlist') {
+    const playlist = await getNeteasePlaylist(env, cookie, parsed.id);
+    return { data: { kind: 'playlist', playlist }, detail: `playlist:${parsed.id}` };
+  }
+  if (parsed.kind === 'album') {
+    const album = await getNeteaseAlbum(env, cookie, parsed.id);
+    return { data: { kind: 'album', album }, detail: `album:${parsed.id}` };
+  }
+  const song = await getNeteaseSong(env, cookie, parsed.id);
+  return { data: { kind: 'song', song }, detail: `song:${parsed.id}` };
+}
+
+async function handleUrl(request: Request, env: Env): Promise<HandlerResult> {
+  const cookie = await requireNeteaseCookie(env);
+  const body = await readJson<Record<string, unknown>>(request);
+  const id = parsePositiveId(body.id, '歌曲 ID');
+  const level = await resolveLevel(env, body.level);
+  const requestedName = str(body.filename).slice(0, 120);
+  const items = await getNeteaseUrls(env, cookie, [id], level);
+  const item = items[0];
+  if (!item || !item.url) {
+    throw new HttpError('该歌曲暂无可用音源（可能无版权，或当前音质需要会员）', 404, 'no_url');
+  }
+  const type = item.type || '';
+  // level / qualityLabel 取上游实际返回的音质（例如请求 lossless 但账号无会员时实际为 exhigh）。
+  const actualLevel = item.level || level;
+  const filename = buildAudioFilename(requestedName, id, type);
+  const proxyUrl = await signAudioProxy(env, item.url, filename);
+  const data: Record<string, unknown> = {
+    id,
+    level: actualLevel,
+    url: item.url,
+    proxyUrl,
+    size: item.size,
+    br: item.br,
+    type,
+  };
+  if (item.md5) data.md5 = item.md5;
+  data.qualityLabel = qualityLabelOf(actualLevel);
+  return { data, detail: actualLevel };
+}
+
+async function handleUrls(request: Request, env: Env): Promise<HandlerResult> {
+  const cookie = await requireNeteaseCookie(env);
+  const body = await readJson<Record<string, unknown>>(request);
+  const ids = parseIdList(body.ids, MAX_URL_IDS, 'ids');
+  const level = await resolveLevel(env, body.level);
+  if (ids.length === 0) return { data: { level, items: [] }, detail: `0首 ${level}` };
+  const results = await getNeteaseUrls(env, cookie, ids, level);
+  const items = await Promise.all(
+    results.map(async (item: NeteaseUrlItem) => {
+      const type = item.type || '';
+      const url = item.url || '';
+      const proxyUrl = url ? await signAudioProxy(env, url, buildAudioFilename('', item.id, type)) : '';
+      const entry: Record<string, unknown> = {
+        id: item.id,
+        url,
+        proxyUrl,
+        size: item.size,
+        br: item.br,
+        type,
+        level: item.level || level,
+      };
+      // 单曲无源不整体失败：保留条目并标记 error。
+      if (!url) entry.error = '暂无可用音源（可能无版权，或当前音质需要会员）';
+      return entry;
+    }),
+  );
+  return { data: { level, items }, detail: `${ids.length}首 ${level}` };
+}
+
+async function handleLyrics(request: Request, env: Env): Promise<HandlerResult> {
+  const cookie = await requireNeteaseCookie(env);
+  const body = await readJson<Record<string, unknown>>(request);
+  const ids = parseIdList(body.ids, MAX_LYRIC_IDS, 'ids');
+  const items = await mapLimit(ids, LYRIC_CONCURRENCY, async (id) => {
+    try {
+      const lyric = await getNeteaseLyric(env, cookie, id);
+      return { id, lrc: lyric.lrc, tlyric: lyric.tlyric };
+    } catch (error) {
+      const message = error instanceof HttpError ? error.message : '歌词获取失败';
+      return { id, lrc: '', tlyric: '', error: message };
+    }
+  });
+  return { data: { items }, detail: `${ids.length}首` };
+}
+
+async function handleLyric(request: Request, env: Env, url: URL): Promise<HandlerResult> {
+  void request;
+  const cookie = await requireNeteaseCookie(env);
+  const id = parsePositiveId(url.searchParams.get('id'), '歌曲 ID');
+  const lyric = await getNeteaseLyric(env, cookie, id);
+  return { data: { lrc: lyric.lrc, tlyric: lyric.tlyric }, detail: `id:${id}` };
+}
+
+export async function handleNeteaseRoutes(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  url: URL,
+): Promise<Response | null> {
+  const path = url.pathname;
+  if (path !== '/api/netease' && !path.startsWith('/api/netease/')) return null;
+  switch (path) {
+    case '/api/netease/search':
+      return dispatch('search', ['POST'], request, env, ctx, () => handleSearch(request, env));
+    case '/api/netease/parse':
+      return dispatch('parse', ['POST'], request, env, ctx, () => handleParse(request, env));
+    case '/api/netease/url':
+      return dispatch('url', ['POST'], request, env, ctx, () => handleUrl(request, env));
+    case '/api/netease/urls':
+      return dispatch('urls', ['POST'], request, env, ctx, () => handleUrls(request, env));
+    case '/api/netease/lyrics':
+      return dispatch('lyrics', ['POST'], request, env, ctx, () => handleLyrics(request, env));
+    case '/api/netease/lyric':
+      return dispatch('lyric', ['GET'], request, env, ctx, () => handleLyric(request, env, url));
+    default:
+      return null;
+  }
+}

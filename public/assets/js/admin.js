@@ -1,0 +1,1713 @@
+// BetterStudio 管理后台：登录与会话恢复、概览统计、账号管理、服务设置。
+// 只用原生 ES module 与 endfield 套件（fx.js），不依赖任何外部库。
+import { wireTheme, wireReadouts, wireDialogs, toast, closeDialog, flashDone } from '/assets/endfield/fx.js';
+
+const NETEASE_LEVEL_LABEL = {
+  standard: '标准音质 128k',
+  exhigh: '极高音质 320k',
+  lossless: '无损音质 FLAC',
+  hires: 'Hi-Res 音质',
+  jyeffect: '高清环绕声',
+  sky: '沉浸环绕声',
+  jymaster: '超清母带',
+  dolby: '杜比全景声'
+};
+const BILI_QN_LABEL = {
+  127: '8K 超高清',
+  126: '杜比视界',
+  125: 'HDR 真彩',
+  120: '4K 超清',
+  116: '1080P 60帧',
+  112: '1080P 高码率',
+  80: '1080P 高清',
+  74: '720P 60帧',
+  64: '720P 高清',
+  32: '480P 清晰',
+  16: '360P 流畅'
+};
+const SERVICE_LABEL = { netease: '网易云', bilibili: 'B 站', proxy: '代理' };
+const ACCOUNT_LABEL = { netease: '网易云', bilibili: 'B 站' };
+const ACCOUNT_SP = { netease: '网易云', bilibili: ' B 站' };
+const DIALOG_IDS = ['qrDialog', 'renameDialog', 'confirmDialog'];
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+function $(selector, root) {
+  return (root || document).querySelector(selector);
+}
+function $$(selector, root) {
+  return Array.prototype.slice.call((root || document).querySelectorAll(selector));
+}
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) { return ESC_MAP[ch]; });
+}
+function num(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+function pad2(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+function toMs(ts) {
+  let n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n < 1000000000000) n = n * 1000;
+  return n;
+}
+function fmtTs(ts) {
+  const ms = toMs(ts);
+  if (!ms) return '—';
+  const d = new Date(ms + 8 * 3600 * 1000);
+  return d.getUTCFullYear() + '.' + pad2(d.getUTCMonth() + 1) + '.' + pad2(d.getUTCDate()) + ' ' +
+    pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
+}
+function fmtDateTime(ts) {
+  const text = fmtTs(ts);
+  return text === '—' ? text : text.slice(0, 16);
+}
+function fmtDay(day) {
+  return String(day == null ? '' : day).replace(/-/g, '.');
+}
+function fmtShortDay(day) {
+  const parts = String(day == null ? '' : day).split('-');
+  return parts.length === 3 ? parts[1] + '.' + parts[2] : String(day == null ? '' : day);
+}
+function fmtNum(value) {
+  return num(value).toLocaleString('en-US');
+}
+function formatBytes(value) {
+  let v = Math.max(0, num(value));
+  if (v < 1024) return Math.round(v) + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
+  let i = -1;
+  do {
+    v = v / 1024;
+    i += 1;
+  } while (v >= 1024 && i < units.length - 1);
+  const digits = v >= 100 ? 0 : (v >= 10 ? 1 : 2);
+  return v.toFixed(digits) + ' ' + units[i];
+}
+function fmtMs(value) {
+  const v = num(value);
+  if (v < 0) return '—';
+  if (v < 1000) return Math.round(v) + ' ms';
+  return (v / 1000).toFixed(2) + ' s';
+}
+function rate(requests, errors) {
+  const req = num(requests);
+  const err = num(errors);
+  if (req <= 0) return '—';
+  return (Math.max(0, req - err) / req * 100).toFixed(1) + '%';
+}
+function compactNum(value) {
+  const v = num(value);
+  function trim(n) {
+    return String(Math.round(n * 10) / 10);
+  }
+  if (v >= 1000000000) return trim(v / 1000000000) + 'B';
+  if (v >= 1000000) return trim(v / 1000000) + 'M';
+  if (v >= 1000) return trim(v / 1000) + 'k';
+  return trim(v);
+}
+
+function showNotice(el, text, flag) {
+  if (!el) return;
+  el.dataset.flag = flag || '注意';
+  el.textContent = text;
+  el.hidden = false;
+}
+function hideNotice(el) {
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = '';
+}
+
+class ApiError extends Error {
+  constructor(message, status, code) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const state = {
+  authenticated: false,
+  configured: true,
+  view: 'overview',
+  stats: null,
+  statsDays: 14,
+  statsLoading: false,
+  statsError: '',
+  accounts: null,
+  accountsLoading: false,
+  accountsError: '',
+  settings: null,
+  settingsLoading: false,
+  settingsError: '',
+  busy: new Set(),
+  trendActive: -1,
+  trendGeom: null,
+  trendRO: null
+};
+let authGen = 0;
+let seqStats = 0;
+let seqAccounts = 0;
+let seqSettings = 0;
+let pendingRename = null;
+let pendingDelete = null;
+let qr = null;
+
+/* ---------- 请求与登录状态 ---------- */
+
+async function api(path, options) {
+  const opts = options || {};
+  const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
+  if (opts.body !== undefined) {
+    init.headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(opts.body);
+  }
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (err) {
+    throw new ApiError('无法连接服务，请检查网络或 Worker 是否正在运行。', 0, 'network_error');
+  }
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch (err) {
+    payload = null;
+  }
+  if (!res.ok || !payload || payload.ok !== true) {
+    const info = payload && payload.error ? payload.error : null;
+    const code = info && info.code ? info.code : 'http_' + res.status;
+    const message = info && info.message ? info.message : '请求失败（HTTP ' + res.status + '）';
+    const error = new ApiError(message, res.status, code);
+    if (opts.handleAuth !== false && res.status === 401 && code === 'unauthorized') {
+      onUnauthorized();
+    }
+    throw error;
+  }
+  return payload.data;
+}
+
+function resetData() {
+  state.stats = null;
+  state.accounts = null;
+  state.settings = null;
+  state.statsError = '';
+  state.accountsError = '';
+  state.settingsError = '';
+  state.statsLoading = false;
+  state.accountsLoading = false;
+  state.settingsLoading = false;
+  state.statsDays = 14;
+  state.trendActive = -1;
+  state.trendGeom = null;
+  state.busy = new Set();
+  if (state.trendRO) {
+    state.trendRO.disconnect();
+    state.trendRO = null;
+  }
+  seqStats += 1;
+  seqAccounts += 1;
+  seqSettings += 1;
+}
+
+function closeAllDialogs() {
+  DIALOG_IDS.forEach(function (id) {
+    const dialog = document.getElementById(id);
+    if (dialog && dialog.open) {
+      try {
+        dialog.close();
+      } catch (err) {
+        /* 已经关闭 */
+      }
+    }
+  });
+  pendingRename = null;
+  pendingDelete = null;
+}
+
+function clearAccountForms() {
+  ['netease', 'bilibili'].forEach(function (service) {
+    const form = document.getElementById('form-' + service);
+    if (!form) return;
+    const cookieEl = form.querySelector('[name="cookie"]');
+    const nameEl = form.querySelector('[name="name"]');
+    const submit = form.querySelector('button[type="submit"]');
+    if (cookieEl) cookieEl.value = '';
+    if (nameEl) nameEl.value = '';
+    if (submit) submit.removeAttribute('aria-busy');
+    hideNotice(form.querySelector('.ef-notice'));
+  });
+}
+
+function setNav(view) {
+  $$('[data-nav]').forEach(function (link) {
+    if (view && link.dataset.nav === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+}
+
+function viewFromHash() {
+  const raw = String(location.hash || '').replace('#', '');
+  if (raw === 'accounts' || raw === 'settings' || raw === 'overview') return raw;
+  return 'overview';
+}
+
+function onUnauthorized() {
+  if (!state.authenticated) return;
+  authGen += 1;
+  state.authenticated = false;
+  resetData();
+  stopQr();
+  closeAllDialogs();
+  clearAccountForms();
+  showLogin('登录已过期，请重新登录。');
+}
+
+function showLogin(message) {
+  const boot = $('#bootScreen');
+  if (boot) boot.hidden = true;
+  $('#consoleView').hidden = true;
+  $('#loginView').hidden = false;
+  $('#cmdNav').hidden = true;
+  $('#tabbar').hidden = true;
+  document.body.classList.remove('ef-has-tabbar');
+  $$('[data-logout]').forEach(function (btn) {
+    btn.hidden = true;
+    btn.removeAttribute('aria-busy');
+  });
+  closeAllDialogs();
+  stopQr();
+  clearAccountForms();
+  const notice = $('#loginNotice');
+  if (state.configured === false) {
+    showNotice(notice, '尚未配置管理员密码：请在 Worker 的环境变量或密钥中设置 ADMIN_PASSWORD，然后重新加载此页。', '配置');
+  } else if (message) {
+    showNotice(notice, message, '提示');
+  } else {
+    hideNotice(notice);
+  }
+  const password = $('#loginPassword');
+  if (password) {
+    password.value = '';
+    setTimeout(function () {
+      try {
+        password.focus();
+      } catch (err) {
+        /* 忽略 */
+      }
+    }, 40);
+  }
+  setNav('');
+}
+
+function enterConsole() {
+  $('#bootScreen').hidden = true;
+  $('#loginView').hidden = true;
+  $('#consoleView').hidden = false;
+  $('#cmdNav').hidden = false;
+  $('#tabbar').hidden = false;
+  document.body.classList.add('ef-has-tabbar');
+  $$('[data-logout]').forEach(function (btn) {
+    btn.hidden = false;
+  });
+  hideNotice($('#loginNotice'));
+  hideNotice($('#ovError'));
+  hideNotice($('#accNotice'));
+  hideAccLoadError();
+  hideNotice($('#settingsError'));
+  hideSettingsLoadError();
+  clearAccountForms();
+  const initialView = viewFromHash();
+  if (location.hash !== '#' + initialView) {
+    try {
+      history.replaceState(null, '', location.pathname + location.search + '#' + initialView);
+    } catch (err) {
+      /* 忽略 */
+    }
+  }
+  applyView(initialView);
+}
+
+async function logout() {
+  if (state.busy.has('logout')) return;
+  state.busy.add('logout');
+  $$('[data-logout]').forEach(function (btn) { btn.setAttribute('aria-busy', 'true'); });
+  try {
+    await api('/api/admin/logout', { method: 'POST', handleAuth: false });
+  } catch (err) {
+    /* 网络失败或会话已失效都回到登录页 */
+  }
+  state.busy.delete('logout');
+  authGen += 1;
+  state.authenticated = false;
+  resetData();
+  stopQr();
+  closeAllDialogs();
+  clearAccountForms();
+  try {
+    history.replaceState(null, '', location.pathname + location.search + '#overview');
+  } catch (err) {
+    /* 忽略 */
+  }
+  showLogin('');
+  toast('已退出登录');
+}
+
+function applyView(view) {
+  if (!state.authenticated) return;
+  const target = (view === 'accounts' || view === 'settings') ? view : 'overview';
+  state.view = target;
+  $$('.view').forEach(function (section) {
+    section.hidden = section.dataset.view !== target;
+  });
+  setNav(target);
+  try {
+    window.scrollTo(0, 0);
+  } catch (err) {
+    /* 忽略 */
+  }
+  if (target === 'overview') {
+    loadStats();
+    loadAccounts();
+    loadSettings();
+  } else if (target === 'accounts') {
+    loadAccounts();
+  } else {
+    loadSettings();
+  }
+}
+
+/* ---------- 登录表单 ---------- */
+
+async function onLoginSubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const input = $('#loginPassword');
+  const button = $('#loginSubmit');
+  const notice = $('#loginNotice');
+  const password = input ? input.value : '';
+  if (!password) {
+    showNotice(notice, '请输入管理员密码。', '提示');
+    if (input) input.focus();
+    return;
+  }
+  if (button.getAttribute('aria-busy') === 'true') return;
+  button.setAttribute('aria-busy', 'true');
+  hideNotice(notice);
+  try {
+    await api('/api/admin/login', { method: 'POST', body: { password: password }, handleAuth: false });
+    state.configured = true;
+    state.authenticated = true;
+    authGen += 1;
+    resetData();
+    if (input) input.value = '';
+    hideNotice(notice);
+    enterConsole();
+  } catch (err) {
+    if (err && err.status === 503) {
+      state.configured = false;
+      showNotice(notice, (err && err.message) || '服务端尚未配置管理员密码。', '配置');
+    } else {
+      showNotice(notice, (err && err.message) || '登录失败，请重试。', '出错');
+    }
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  } finally {
+    button.removeAttribute('aria-busy');
+  }
+}
+
+/* ---------- 概览 ---------- */
+
+function loadingPanel(label) {
+  return '<div class="ef-panel load-panel"><div class="ef-progress is-unknown" role="progressbar" aria-label="' + esc(label) + '">' +
+    '<span class="ef-eyebrow slash">Loading</span><span class="ef-field">' + esc(label) + '</span><i></i></div></div>';
+}
+
+function sumDaily(daily) {
+  const sums = { requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 };
+  (Array.isArray(daily) ? daily : []).forEach(function (d) {
+    if (!d) return;
+    sums.requests += num(d.requests);
+    sums.errors += num(d.errors);
+    sums.downloads += num(d.downloads);
+    sums.bytes += num(d.bytes);
+    sums.netease += num(d.netease);
+    sums.bilibili += num(d.bilibili);
+    sums.proxy += num(d.proxy);
+  });
+  return sums;
+}
+
+function figureHtml(label, value, alert) {
+  return '<div' + (alert ? ' class="is-alert"' : '') + '><b data-fx-load>' + esc(value) + '</b><span>' + esc(label) + '</span></div>';
+}
+
+function serviceSplitHtml(d) {
+  const row = d || {};
+  return '网易云 ' + fmtNum(row.netease) + ' │ B 站 ' + fmtNum(row.bilibili) + ' │ 代理 ' + fmtNum(row.proxy);
+}
+
+function updateOverviewToolbar() {
+  const updated = $('#ovUpdated');
+  if (updated) {
+    if (state.stats && state.stats.generatedAt) updated.textContent = '数据更新于 ' + fmtTs(state.stats.generatedAt);
+    else if (state.statsLoading) updated.textContent = '正在读取…';
+    else updated.textContent = '尚未读取';
+  }
+  const refresh = $('#ovRefresh');
+  if (refresh) {
+    if (state.statsLoading) refresh.setAttribute('aria-busy', 'true');
+    else refresh.removeAttribute('aria-busy');
+  }
+  $$('input[name="stats-days"]').forEach(function (radio) {
+    radio.checked = Number(radio.value) === state.statsDays;
+  });
+}
+
+async function loadStats() {
+  if (!state.authenticated) return;
+  const gen = authGen;
+  const seq = ++seqStats;
+  state.statsLoading = true;
+  state.statsError = '';
+  updateOverviewToolbar();
+  if (!state.stats) renderOverview();
+  try {
+    const data = await api('/api/admin/stats?days=' + encodeURIComponent(String(state.statsDays)));
+    if (seq !== seqStats || gen !== authGen) return;
+    state.stats = data && typeof data === 'object' ? data : { days: state.statsDays, daily: [], totals: {}, actions: [], recent: [] };
+  } catch (err) {
+    if (seq !== seqStats || gen !== authGen) return;
+    state.statsError = (err && err.message) || '读取统计失败。';
+  } finally {
+    if (seq === seqStats && gen === authGen) {
+      state.statsLoading = false;
+      updateOverviewToolbar();
+      if (state.view === 'overview') renderOverview();
+    }
+  }
+}
+
+function renderActions(actions) {
+  if (!Array.isArray(actions) || actions.length === 0) {
+    return '<p class="ef-empty ov-empty">还没有记录到动作。工作台的搜索、解析与下载会按服务和动作汇总在这里。</p>';
+  }
+  const rows = actions.map(function (a) {
+    const errs = num(a && a.errors);
+    return '<tr>' +
+      '<td class="nowrap">' + esc(SERVICE_LABEL[a && a.service] || (a && a.service) || '—') + '</td>' +
+      '<td><code>' + esc((a && a.action) || '—') + '</code></td>' +
+      '<td class="num">' + fmtNum(a && a.count) + '</td>' +
+      '<td class="num">' + (errs > 0 ? '<span class="num-flag">' + fmtNum(errs) + '</span>' : '0') + '</td>' +
+      '<td class="num hide-sm">' + esc(formatBytes(a && a.bytes)) + '</td>' +
+      '</tr>';
+  }).join('');
+  return '<div class="ef-table-wrap"><table class="ef-table">' +
+    '<caption class="sr-only">按服务和动作汇总的请求、失败与流量</caption>' +
+    '<thead><tr><th>服务</th><th>动作</th><th class="num">次数</th><th class="num">失败</th><th class="num hide-sm">流量</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table></div>';
+}
+
+function renderRecent(recent) {
+  if (!Array.isArray(recent) || recent.length === 0) {
+    return '<p class="ef-empty ov-empty">还没有活动记录。工作台发出请求后，最近 50 条会出现在这里。</p>';
+  }
+  const rows = recent.map(function (r) {
+    const item = r || {};
+    const ok = item.ok !== false;
+    const detail = item.detail ? String(item.detail) : '—';
+    return '<tr>' +
+      '<td class="nowrap">' + esc(fmtTs(item.ts)) + '</td>' +
+      '<td class="nowrap hide-sm">' + esc(SERVICE_LABEL[item.service] || item.service || '—') + '</td>' +
+      '<td><code>' + esc(item.action || '—') + '</code></td>' +
+      '<td class="nowrap">' + (ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>') + '</td>' +
+      '<td class="num nowrap hide-sm">' + esc(fmtMs(item.ms)) + '</td>' +
+      '<td class="detail-cell">' + esc(detail) + '</td>' +
+      '</tr>';
+  }).join('');
+  const mobileItems = recent.map(function (r) {
+    const item = r || {};
+    const ok = item.ok !== false;
+    const detail = item.detail ? String(item.detail) : '—';
+    return '<li>' +
+      '<div class="recent-line"><time class="ef-field">' + esc(fmtTs(item.ts)) + '</time>' +
+        (ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>') +
+      '</div>' +
+      '<div class="recent-line"><b class="recent-act"><code>' + esc(item.action || '—') + '</code></b>' +
+        '<span class="ef-field">' + esc(SERVICE_LABEL[item.service] || item.service || '—') + ' │ ' + esc(fmtMs(item.ms)) + '</span>' +
+      '</div>' +
+      '<p class="recent-detail">' + esc(detail) + '</p>' +
+      '</li>';
+  }).join('');
+  return '<div class="ef-table-wrap recent-table-wrap"><table class="ef-table">' +
+    '<caption class="sr-only">最近的活动，按时间倒序</caption>' +
+    '<thead><tr><th>时间</th><th class="hide-sm">服务</th><th>动作</th><th>结果</th><th class="num hide-sm">耗时</th><th>详情</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table></div>' +
+    '<ul class="recent-mobile" aria-label="最近活动">' + mobileItems + '</ul>';
+}
+
+function dailyTableHtml(daily) {
+  if (!Array.isArray(daily) || daily.length === 0) return '<p class="ef-empty">暂无每日数据。</p>';
+  const rows = daily.map(function (d) {
+    const item = d || {};
+    return '<tr>' +
+      '<td class="nowrap">' + esc(fmtDay(item.day)) + '</td>' +
+      '<td class="num">' + fmtNum(item.requests) + '</td>' +
+      '<td class="num">' + fmtNum(item.errors) + '</td>' +
+      '<td class="num">' + fmtNum(item.downloads) + '</td>' +
+      '<td class="num">' + esc(formatBytes(item.bytes)) + '</td>' +
+      '</tr>';
+  }).join('');
+  return '<table class="ef-table">' +
+    '<caption class="sr-only">每日请求、失败、下载与流量</caption>' +
+    '<thead><tr><th>日期</th><th class="num">请求</th><th class="num">失败</th><th class="num">下载</th><th class="num">流量</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table>';
+}
+
+function updateServiceStatus() {
+  const host = $('#svcStatus');
+  if (!host) return;
+  if (state.settingsError || state.accountsError) {
+    const message = state.settingsError || state.accountsError;
+    host.innerHTML = '<p class="ef-empty svc-empty">服务状态暂时读取不到：' + esc(message) + ' 点击上方的「刷新数据」重试。</p>';
+    return;
+  }
+  if (!state.settings || !state.accounts) {
+    host.innerHTML = '<div class="load-block"><div class="ef-progress is-unknown" role="progressbar" aria-label="正在读取服务状态">' +
+      '<span class="ef-eyebrow slash">Loading</span><span class="ef-field">读取中</span><i></i></div></div>';
+    return;
+  }
+  function row(service, name, levelLabel) {
+    const conf = state.settings[service] || {};
+    const enabled = conf.enabled !== false;
+    const accounts = Array.isArray(state.accounts[service]) ? state.accounts[service] : [];
+    const def = accounts.filter(function (a) { return a && a.isDefault; })[0] || null;
+    return '<li>' +
+      '<div class="svc-head">' + esc(name) + ' ' +
+        (enabled ? '<span class="ef-state">已启用</span>' : '<span class="ef-state is-draft">已停用</span>') +
+      '</div>' +
+      '<div class="svc-meta ef-field">' +
+        '<span>默认' + (service === 'netease' ? '音质' : '清晰度') + ' ' + esc(levelLabel) + '</span>' +
+        '<span class="sep" aria-hidden="true">│</span>' +
+        '<span>' + accounts.length + ' 个账号</span>' +
+        '<span class="sep" aria-hidden="true">│</span>' +
+        '<span>' + (def ? '默认 ' + esc(def.name || '未命名账号') : (accounts.length ? '默认未设置' : '尚未添加账号')) + '</span>' +
+      '</div>' +
+      '</li>';
+  }
+  const neLevel = NETEASE_LEVEL_LABEL[state.settings.netease && state.settings.netease.defaultLevel] ||
+    ((state.settings.netease && state.settings.netease.defaultLevel) || '—');
+  const blQn = state.settings.bilibili && state.settings.bilibili.defaultQn;
+  const blLabel = BILI_QN_LABEL[blQn] || (blQn != null ? 'qn ' + blQn : '—');
+  host.innerHTML = '<ul class="svc-list">' +
+    row('netease', '网易云音乐', neLevel) +
+    row('bilibili', '哔哩哔哩', blLabel) +
+    '</ul>' +
+    '<p class="svc-actions"><a class="ef-btn small" href="#accounts">管理账号</a><a class="ef-btn small" href="#settings">调整设置</a></p>';
+}
+
+function renderOverview() {
+  if (!state.authenticated) return;
+  const errorEl = $('#ovError');
+  if (state.statsError) showNotice(errorEl, state.statsError, '出错');
+  else hideNotice(errorEl);
+  updateOverviewToolbar();
+  const content = $('#ovContent');
+  if (!content) return;
+  if (!state.stats) {
+    content.innerHTML = state.statsLoading
+      ? loadingPanel('正在读取统计数据')
+      : '<div class="ef-panel load-panel"><p class="ef-empty ov-empty">还没有读到统计数据。点击右上角的「刷新数据」重试。</p></div>';
+    updateServiceStatus();
+    return;
+  }
+  const snap = state.stats;
+  const daily = Array.isArray(snap.daily) ? snap.daily : [];
+  const today = daily.filter(function (d) { return d && d.day === snap.today; })[0] ||
+    { requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 };
+  const sums = sumDaily(daily);
+  const totals = snap.totals && typeof snap.totals === 'object' ? snap.totals : {};
+  const rReq = totals.requests != null ? num(totals.requests) : sums.requests;
+  const rErr = totals.errors != null ? num(totals.errors) : sums.errors;
+  const rDl = totals.downloads != null ? num(totals.downloads) : sums.downloads;
+  const rBytes = totals.bytes != null ? num(totals.bytes) : sums.bytes;
+  const days = num(snap.days) || state.statsDays;
+  const tReq = num(today.requests);
+  const tErr = num(today.errors);
+  const tDl = num(today.downloads);
+  const tBytes = num(today.bytes);
+
+  const todayFigs = figureHtml('今日请求', fmtNum(tReq), false) +
+    figureHtml('今日失败', fmtNum(tErr), tErr > 0) +
+    figureHtml('今日下载', fmtNum(tDl), false) +
+    figureHtml('今日流量', formatBytes(tBytes), false);
+  const rangeFigs = figureHtml('区间请求', fmtNum(rReq), false) +
+    figureHtml('区间失败', fmtNum(rErr), rErr > 0) +
+    figureHtml('区间下载', fmtNum(rDl), false) +
+    figureHtml('区间流量', formatBytes(rBytes), false);
+
+  const actions = Array.isArray(snap.actions) ? snap.actions : [];
+  const recent = Array.isArray(snap.recent) ? snap.recent : [];
+
+  const html = '<div class="ov-grid">' +
+    '<section class="ef-panel ov-panel" aria-labelledby="ovTodayTitle">' +
+      '<h2 id="ovTodayTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Today</span><span>今日</span></span><small>' + esc(fmtDay(snap.today)) + '</small></h2>' +
+      '<div class="ef-figs cols-4">' + todayFigs + '</div>' +
+      '<ul class="ef-ledger ov-ledger">' +
+        '<li><span>成功率</span><span class="ef-field">' + esc(rate(tReq, tErr)) + '</span></li>' +
+        '<li><span>服务分布</span><span class="ef-field">' + serviceSplitHtml(today) + '</span></li>' +
+      '</ul>' +
+    '</section>' +
+    '<section class="ef-panel ov-panel" aria-labelledby="ovRangeTitle">' +
+      '<h2 id="ovRangeTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Range</span><span>近 ' + days + ' 天</span></span><small>区间合计</small></h2>' +
+      '<div class="ef-figs cols-4">' + rangeFigs + '</div>' +
+      '<ul class="ef-ledger ov-ledger">' +
+        '<li><span>日均请求</span><span class="ef-field">' + fmtNum(Math.round(rReq / Math.max(1, days))) + '</span></li>' +
+        '<li><span>成功率</span><span class="ef-field">' + esc(rate(rReq, rErr)) + '</span></li>' +
+        '<li><span>服务分布</span><span class="ef-field">' + serviceSplitHtml(sums) + '</span></li>' +
+      '</ul>' +
+    '</section>' +
+    '<section class="ef-panel ov-panel ov-span" aria-labelledby="ovTrendTitle">' +
+      '<h2 id="ovTrendTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Trend</span><span>近 ' + days + ' 天趋势</span></span><small>请求数 · 失败数</small></h2>' +
+      '<p class="trend-readout ef-field" id="trendReadout" aria-live="polite"></p>' +
+      '<div class="trend-chart" id="trendChart"></div>' +
+      '<div class="trend-legend ef-field" id="trendLegend">' +
+        '<span class="lg lg-bar">请求数（柱）</span>' +
+        '<span class="lg lg-line" id="trendLegendLine">失败数（线 · 右轴）</span>' +
+        '<span class="lg lg-flag">有失败</span>' +
+      '</div>' +
+      '<details class="trend-table">' +
+        '<summary>查看每日数据</summary>' +
+        '<div class="ef-table-wrap">' + dailyTableHtml(daily) + '</div>' +
+      '</details>' +
+    '</section>' +
+    '<section class="ef-panel ov-panel" aria-labelledby="ovSvcTitle">' +
+      '<h2 id="ovSvcTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Services</span><span>服务状态</span></span></h2>' +
+      '<div id="svcStatus"></div>' +
+    '</section>' +
+    '<section class="ef-panel ov-panel" aria-labelledby="ovActTitle">' +
+      '<h2 id="ovActTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Actions</span><span>动作分布</span></span><small>' + actions.length + ' 项</small></h2>' +
+      renderActions(actions) +
+    '</section>' +
+    '<section class="ef-panel ov-panel ov-span" aria-labelledby="ovRecentTitle">' +
+      '<h2 id="ovRecentTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Recent</span><span>最近活动</span></span><small>最近 ' + recent.length + ' 条</small></h2>' +
+      renderRecent(recent) +
+    '</section>' +
+    '</div>';
+  content.innerHTML = html;
+  wireReadouts(content);
+  updateServiceStatus();
+  buildTrendChart();
+}
+
+/* ---------- 趋势图（自绘 SVG） ---------- */
+
+function niceAxis(maxValue) {
+  const max = num(maxValue);
+  if (max <= 0) return { max: 1, step: 1, ticks: [0, 1] };
+  const raw = max / 3;
+  const pow = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+  const candidates = [1, 2, 2.5, 5, 10];
+  let step = 10 * pow;
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (raw <= candidates[i] * pow) {
+      step = candidates[i] * pow;
+      break;
+    }
+  }
+  step = Math.max(1, Math.ceil(step));
+  const top = step * 3;
+  return { max: top, step: step, ticks: [0, step, step * 2, top] };
+}
+
+function setTrendActive(index) {
+  const host = $('#trendChart');
+  const geom = state.trendGeom;
+  if (!host || !geom) return;
+  const idx = Math.max(0, Math.min(geom.n - 1, index));
+  state.trendActive = idx;
+  $$('.trend-col', host).forEach(function (el) {
+    el.classList.toggle('is-active', Number(el.dataset.i) === idx);
+  });
+  $$('.trend-bar', host).forEach(function (el) {
+    el.classList.toggle('is-active', Number(el.dataset.i) === idx);
+  });
+  $$('.trend-err-dot', host).forEach(function (el) {
+    el.classList.toggle('is-active', Number(el.dataset.i) === idx);
+  });
+  const d = geom.daily[idx] || {};
+  const readout = $('#trendReadout');
+  if (readout) {
+    readout.textContent = fmtDay(d.day) + ' │ 请求 ' + fmtNum(d.requests) + ' │ 失败 ' + fmtNum(d.errors) +
+      ' │ 下载 ' + fmtNum(d.downloads) + ' │ 流量 ' + formatBytes(d.bytes);
+  }
+}
+
+function bindTrendEvents(svgEl, width, margin, band, n) {
+  function indexAt(clientX) {
+    const rect = svgEl.getBoundingClientRect();
+    if (!rect.width) return null;
+    const x = (clientX - rect.left) * (width / rect.width);
+    const i = Math.floor((x - margin.l) / band);
+    return Math.max(0, Math.min(n - 1, i));
+  }
+  svgEl.addEventListener('pointermove', function (event) {
+    const i = indexAt(event.clientX);
+    if (i !== null) setTrendActive(i);
+  });
+  svgEl.addEventListener('pointerdown', function (event) {
+    const i = indexAt(event.clientX);
+    if (i !== null) setTrendActive(i);
+  });
+  svgEl.addEventListener('pointerleave', function () {
+    if (state.trendGeom) setTrendActive(state.trendGeom.last);
+  });
+  svgEl.addEventListener('blur', function () {
+    if (state.trendGeom) setTrendActive(state.trendGeom.last);
+  });
+  svgEl.addEventListener('keydown', function (event) {
+    let i = state.trendActive;
+    if (event.key === 'ArrowLeft') i -= 1;
+    else if (event.key === 'ArrowRight') i += 1;
+    else if (event.key === 'Home') i = 0;
+    else if (event.key === 'End') i = n - 1;
+    else return;
+    event.preventDefault();
+    setTrendActive(i);
+  });
+}
+
+function buildTrendChart() {
+  const host = $('#trendChart');
+  if (!host || !host.isConnected || !state.stats) return;
+  if (state.trendRO) {
+    state.trendRO.disconnect();
+    state.trendRO = null;
+  }
+  const daily = Array.isArray(state.stats.daily) ? state.stats.daily : [];
+  const n = daily.length;
+  const measured = Math.round(host.clientWidth || 0);
+  const width = Math.max(280, measured || 640);
+  const narrow = width < 560;
+  const height = narrow ? 200 : 236;
+  const margin = { l: narrow ? 32 : 44, r: narrow ? 27 : 40, t: 18, b: 28 };
+  const plotW = Math.max(20, width - margin.l - margin.r);
+  const plotH = Math.max(40, height - margin.t - margin.b);
+  const readout = $('#trendReadout');
+  const legendLine = $('#trendLegendLine');
+  if (!n) {
+    host.innerHTML = '<p class="ef-empty">暂无每日数据。</p>';
+    if (readout) readout.textContent = '暂无数据';
+    if (legendLine) legendLine.textContent = '失败数（无）';
+    state.trendGeom = null;
+    return;
+  }
+  const maxReq = daily.reduce(function (mx, d) { return Math.max(mx, num(d && d.requests)); }, 0);
+  const maxErr = daily.reduce(function (mx, d) { return Math.max(mx, num(d && d.errors)); }, 0);
+
+  if (maxReq === 0 && maxErr === 0) {
+    host.innerHTML = '<svg class="trend-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="近 ' + n + ' 天没有请求记录">' +
+      '<line class="trend-base" x1="' + margin.l + '" x2="' + (margin.l + plotW) + '" y1="' + (margin.t + plotH) + '" y2="' + (margin.t + plotH) + '"/>' +
+      '<text class="trend-none" x="' + (margin.l + plotW / 2) + '" y="' + (margin.t + plotH / 2 + 4) + '" text-anchor="middle">这段时间还没有请求记录。</text>' +
+      '</svg>';
+    if (readout) readout.textContent = '暂无数据';
+    if (legendLine) legendLine.textContent = '失败数（无）';
+    state.trendGeom = null;
+    return;
+  }
+
+  const reqAxis = niceAxis(maxReq);
+  const errAxis = maxErr > 0 ? niceAxis(maxErr) : null;
+  const band = plotW / n;
+  function yOf(value, axis) {
+    return margin.t + plotH - (axis.max > 0 ? Math.max(0, Math.min(1, value / axis.max)) : 0) * plotH;
+  }
+  function cxOf(i) {
+    return margin.l + i * band + band / 2;
+  }
+
+  let grid = '';
+  let tickLabels = '';
+  for (let k = 0; k < reqAxis.ticks.length; k += 1) {
+    const value = reqAxis.ticks[k];
+    const yy = yOf(value, reqAxis);
+    if (k > 0) {
+      grid += '<line class="trend-grid" x1="' + margin.l + '" x2="' + (margin.l + plotW) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '"/>';
+    }
+    tickLabels += '<text class="trend-tick" x="' + (margin.l - 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end">' + compactNum(value) + '</text>';
+    if (errAxis) {
+      tickLabels += '<text class="trend-tick" x="' + (margin.l + plotW + 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="start">' + compactNum(errAxis.ticks[k]) + '</text>';
+    }
+  }
+
+  const barW = Math.max(3, Math.min(narrow ? 14 : 24, band * 0.5));
+  let cols = '';
+  let bars = '';
+  let dots = '';
+  let flags = '';
+  const points = [];
+  for (let i = 0; i < n; i += 1) {
+    const d = daily[i] || {};
+    const req = num(d.requests);
+    const err = num(d.errors);
+    const cxp = cxOf(i);
+    cols += '<rect class="trend-col" data-i="' + i + '" x="' + (margin.l + i * band).toFixed(2) + '" y="' + margin.t + '" width="' + band.toFixed(2) + '" height="' + plotH + '"/>';
+    if (req > 0) {
+      const bh = Math.max(2, (req / reqAxis.max) * plotH);
+      bars += '<rect class="trend-bar" data-i="' + i + '" x="' + (cxp - barW / 2).toFixed(2) + '" y="' + (margin.t + plotH - bh).toFixed(2) + '" width="' + barW.toFixed(2) + '" height="' + bh.toFixed(2) + '"/>';
+    }
+    if (errAxis) {
+      const ey = yOf(err, errAxis);
+      points.push(cxp.toFixed(2) + ',' + ey.toFixed(2));
+      dots += '<circle class="trend-err-dot" data-i="' + i + '" cx="' + cxp.toFixed(2) + '" cy="' + ey.toFixed(2) + '" r="2"/>';
+      if (err > 0) {
+        flags += '<rect class="trend-flag" data-i="' + i + '" x="' + (cxp - 3.5).toFixed(2) + '" y="' + (ey - 3.5).toFixed(2) + '" width="7" height="7"/>';
+      }
+    }
+  }
+
+  let xLabels = '';
+  const maxLabels = Math.max(2, Math.floor(plotW / (narrow ? 46 : 62)));
+  const stepDays = Math.max(1, Math.ceil(n / maxLabels));
+  const labelSet = {};
+  for (let i = 0; i < n; i += stepDays) labelSet[i] = true;
+  labelSet[n - 1] = true;
+  Object.keys(labelSet).forEach(function (key) {
+    const i = Number(key);
+    if (i !== n - 1 && (n - 1 - i) < stepDays * 0.6) delete labelSet[i];
+  });
+  Object.keys(labelSet).forEach(function (key) {
+    const i = Number(key);
+    xLabels += '<text class="trend-tick" x="' + cxOf(i).toFixed(1) + '" y="' + (height - 8) + '" text-anchor="middle">' + esc(fmtShortDay(daily[i] && daily[i].day)) + '</text>';
+  });
+
+  const errLayer = errAxis
+    ? '<polyline class="trend-err-line" points="' + points.join(' ') + '"/>' + dots + flags
+    : '';
+
+  host.innerHTML = '<svg class="trend-svg" viewBox="0 0 ' + width + ' ' + height + '" tabindex="0" role="img" aria-label="近 ' + n + ' 天请求与失败趋势，可用左右方向键逐日查看">' +
+    grid + cols + bars + errLayer +
+    '<line class="trend-base" x1="' + margin.l + '" x2="' + (margin.l + plotW) + '" y1="' + (margin.t + plotH) + '" y2="' + (margin.t + plotH) + '"/>' +
+    tickLabels + xLabels +
+    '</svg>';
+
+  state.trendGeom = { n: n, margin: margin, band: band, daily: daily, last: n - 1, width: width };
+  if (legendLine) legendLine.textContent = maxErr > 0 ? '失败数（线 · 右轴）' : '失败数（无）';
+  let active = state.trendActive;
+  if (!(active >= 0 && active < n)) active = n - 1;
+  setTrendActive(active);
+
+  const svgEl = host.querySelector('svg');
+  if (svgEl) bindTrendEvents(svgEl, width, margin, band, n);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    let observedWidth = measured || width;
+    state.trendRO = new ResizeObserver(function (entries) {
+      const w = Math.round(entries[0].contentRect.width);
+      if (w > 0 && Math.abs(w - observedWidth) > 2) {
+        observedWidth = w;
+        buildTrendChart();
+      }
+    });
+    state.trendRO.observe(host);
+  }
+}
+
+/* ---------- 账号 ---------- */
+
+function hideAccLoadError() {
+  const wrap = $('#accLoadErrorWrap');
+  if (wrap) wrap.hidden = true;
+}
+function showAccLoadError(message) {
+  const wrap = $('#accLoadErrorWrap');
+  const text = $('#accLoadError');
+  if (text) text.textContent = message;
+  if (wrap) wrap.hidden = false;
+}
+function showAccNotice(message, flag) {
+  showNotice($('#accNotice'), message, flag || '注意');
+}
+function hideAccNotice() {
+  hideNotice($('#accNotice'));
+}
+
+function updateNavCount() {
+  const badge = $('#navAccCount');
+  if (!badge) return;
+  if (!state.accounts) {
+    badge.hidden = true;
+    return;
+  }
+  const total = (state.accounts.netease || []).length + (state.accounts.bilibili || []).length;
+  badge.textContent = String(total);
+  badge.hidden = total === 0;
+}
+
+function findAccount(service, id) {
+  if (!state.accounts || !Array.isArray(state.accounts[service])) return null;
+  return state.accounts[service].filter(function (a) { return String(a && a.id) === String(id); })[0] || null;
+}
+
+function loadingRows(label) {
+  return '<div class="load-block"><div class="ef-progress is-unknown" role="progressbar" aria-label="' + esc(label) + '">' +
+    '<span class="ef-eyebrow slash">Loading</span><span class="ef-field">' + esc(label) + '</span><i></i></div></div>';
+}
+
+function accountRowHtml(service, account) {
+  const a = account || {};
+  const isNetease = service === 'netease';
+  const states = [];
+  if (a.isDefault) states.push('<span class="ef-state" title="默认账号">默认</span>');
+  states.push(a.enabled ? '<span class="ef-state">已启用</span>' : '<span class="ef-state is-draft">已停用</span>');
+  if (a.verifyOk === true) {
+    states.push('<span class="ef-state" title="' + esc(a.verifyMessage || '验证通过') + '">验证通过</span>');
+  } else if (a.verifyOk === false) {
+    states.push('<span class="ef-state is-alert" title="' + esc(a.verifyMessage || '验证失败') + '">验证失败</span>');
+  } else {
+    states.push('<span class="ef-state is-draft">未验证</span>');
+  }
+
+  const meta = [];
+  if (isNetease) {
+    if (a.uid !== undefined && a.uid !== null && a.uid !== '') meta.push('<span>UID ' + esc(a.uid) + '</span>');
+  } else if (a.mid !== undefined && a.mid !== null && a.mid !== '') {
+    meta.push('<span>MID ' + esc(a.mid) + '</span>');
+  }
+  if (a.vipLabel) meta.push('<span>' + esc(a.vipLabel) + '</span>');
+  if (a.level !== undefined && a.level !== null && a.level !== '') meta.push('<span>Lv.' + esc(a.level) + '</span>');
+  if (a.cookiePreview) meta.push('<span><code class="acc-cookie">' + esc(a.cookiePreview) + '</code></span>');
+  if (a.lastVerifiedAt) meta.push('<span>上次验证 ' + esc(fmtDateTime(a.lastVerifiedAt)) + '</span>');
+  else meta.push('<span>尚未验证</span>');
+  if (a.lastUsedAt) meta.push('<span>最近使用 ' + esc(fmtDateTime(a.lastUsedAt)) + '</span>');
+
+  const id = esc(a.id);
+  const name = esc(a.name || '未命名账号');
+  const verifyMessage = a.verifyOk === false && a.verifyMessage
+    ? '<p class="acc-verify-msg">' + esc(a.verifyMessage) + '</p>'
+    : '';
+
+  return '<li data-service="' + service + '" data-id="' + id + '">' +
+    '<div class="acc-main">' +
+      '<div class="acc-title"><b class="acc-name">' + name + '</b>' + states.join('') + '</div>' +
+      '<div class="meta acc-meta">' + meta.join('') + '</div>' +
+      verifyMessage +
+    '</div>' +
+    '<div class="acts acc-acts">' +
+      (!a.isDefault ? '<button class="ef-btn small" type="button" data-acc-act="default">设为默认</button>' : '') +
+      '<button class="ef-btn small" type="button" data-acc-act="verify">验证</button>' +
+      '<button class="ef-btn small" type="button" data-acc-act="toggle">' + (a.enabled ? '停用' : '启用') + '</button>' +
+      '<button class="ef-btn small" type="button" data-acc-act="rename">重命名</button>' +
+      '<button class="ef-btn small danger" type="button" data-acc-act="delete">删除</button>' +
+    '</div>' +
+    '</li>';
+}
+
+function renderAccountLists() {
+  ['netease', 'bilibili'].forEach(function (service) {
+    const listEl = $('#list-' + service);
+    const countEl = $('#count-' + service);
+    if (!listEl || !countEl) return;
+    if (!state.accounts) {
+      countEl.textContent = state.accountsLoading ? '读取中' : '未读取';
+      listEl.innerHTML = state.accountsLoading
+        ? loadingRows('正在读取' + ACCOUNT_SP[service] + '账号')
+        : '<p class="ef-empty acc-empty-note">账号列表还没有读取，点击上方的「重试读取」。</p>';
+      return;
+    }
+    const list = Array.isArray(state.accounts[service]) ? state.accounts[service] : [];
+    countEl.textContent = list.length + ' 个账号';
+    if (!list.length) {
+      listEl.innerHTML = '<p class="ef-empty acc-empty-note">还没有添加' + ACCOUNT_SP[service] +
+        '账号。在下方粘贴 Cookie，或点「扫码添加」登录后，账号会出现在这里。</p>';
+      return;
+    }
+    listEl.innerHTML = '<ul class="ef-rows acc-rows">' +
+      list.map(function (account) { return accountRowHtml(service, account); }).join('') +
+      '</ul>';
+  });
+  updateNavCount();
+  updateServiceStatus();
+}
+
+async function loadAccounts() {
+  if (!state.authenticated) return;
+  const gen = authGen;
+  const seq = ++seqAccounts;
+  const hadData = !!state.accounts;
+  state.accountsLoading = true;
+  state.accountsError = '';
+  hideAccLoadError();
+  if (!hadData) renderAccountLists();
+  try {
+    const data = await api('/api/admin/accounts');
+    if (seq !== seqAccounts || gen !== authGen) return;
+    state.accounts = {
+      netease: Array.isArray(data && data.netease) ? data.netease : [],
+      bilibili: Array.isArray(data && data.bilibili) ? data.bilibili : []
+    };
+    state.accountsError = '';
+  } catch (err) {
+    if (seq !== seqAccounts || gen !== authGen) return;
+    state.accountsError = (err && err.message) || '读取账号失败。';
+  } finally {
+    if (seq === seqAccounts && gen === authGen) {
+      state.accountsLoading = false;
+      if (state.accountsError) showAccLoadError(state.accountsError);
+      else hideAccLoadError();
+      renderAccountLists();
+    }
+  }
+}
+
+function openConfirm(service, account) {
+  pendingDelete = { service: service, id: account.id, name: account.name || '账号' };
+  const title = $('#confirmTitle');
+  const text = $('#confirmText');
+  const notice = $('#confirmNotice');
+  const button = $('#confirmDelete');
+  const dialog = $('#confirmDialog');
+  if (title) title.textContent = '删除「' + (account.name || '未命名账号') + '」？';
+  if (text) {
+    text.textContent = '删除后，这个' + ACCOUNT_SP[service] + '账号的 Cookie 会从 Worker 的 KV 中移除，不能恢复。' +
+      (account.isDefault ? '它当前是默认账号，删除后会自动改用其它已启用的账号。' : '');
+  }
+  hideNotice(notice);
+  if (button) button.removeAttribute('aria-busy');
+  if (dialog && !dialog.open) dialog.showModal();
+}
+
+async function onConfirmDelete() {
+  if (!pendingDelete) return;
+  const button = $('#confirmDelete');
+  const notice = $('#confirmNotice');
+  if (button.getAttribute('aria-busy') === 'true') return;
+  hideNotice(notice);
+  button.setAttribute('aria-busy', 'true');
+  const target = pendingDelete;
+  try {
+    await api('/api/admin/accounts/' + target.service + '/' + encodeURIComponent(target.id), { method: 'DELETE' });
+    pendingDelete = null;
+    const dialog = $('#confirmDialog');
+    if (dialog && dialog.open) await closeDialog(dialog);
+    hideAccNotice();
+    toast('已删除账号：' + target.name);
+    await loadAccounts();
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showNotice(notice, (err && err.message) || '删除失败，请重试。', '出错');
+    }
+    if (button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+function openRename(service, account) {
+  pendingRename = { service: service, id: account.id, name: account.name || '' };
+  const title = $('#renameTitle');
+  const input = $('#renameInput');
+  const dialog = $('#renameDialog');
+  const submit = $('#renameForm').querySelector('button[type="submit"]');
+  if (title) title.textContent = '重命名' + ACCOUNT_SP[service] + '账号';
+  if (input) input.value = account.name || '';
+  hideNotice($('#renameNotice'));
+  if (submit) submit.removeAttribute('aria-busy');
+  if (dialog && !dialog.open) dialog.showModal();
+  setTimeout(function () {
+    if (!input) return;
+    try {
+      input.focus();
+      input.select();
+    } catch (err) {
+      /* 忽略 */
+    }
+  }, 40);
+}
+
+async function onRenameSubmit(event) {
+  event.preventDefault();
+  if (!pendingRename) return;
+  const input = $('#renameInput');
+  const notice = $('#renameNotice');
+  const submit = $('#renameForm').querySelector('button[type="submit"]');
+  const name = input ? input.value.trim() : '';
+  hideNotice(notice);
+  if (!name) {
+    showNotice(notice, '请输入新的显示名称。', '提示');
+    if (input) input.focus();
+    return;
+  }
+  if (name.length > 40) {
+    showNotice(notice, '名称最多 40 个字符。', '出错');
+    if (input) input.focus();
+    return;
+  }
+  if (submit.getAttribute('aria-busy') === 'true') return;
+  submit.setAttribute('aria-busy', 'true');
+  const target = pendingRename;
+  try {
+    await api('/api/admin/accounts/' + target.service + '/' + encodeURIComponent(target.id) + '/rename', {
+      method: 'POST',
+      body: { name: name }
+    });
+    pendingRename = null;
+    const dialog = $('#renameDialog');
+    if (dialog && dialog.open) await closeDialog(dialog);
+    hideAccNotice();
+    toast('已重命名为「' + name + '」');
+    await loadAccounts();
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showNotice(notice, (err && err.message) || '重命名失败，请重试。', '出错');
+    }
+    if (submit.isConnected) submit.removeAttribute('aria-busy');
+  }
+}
+
+async function onAccClick(event) {
+  const target = event.target;
+  if (!target || !target.closest) return;
+  const qrButton = target.closest('[data-qr]');
+  if (qrButton) {
+    openQr(qrButton.dataset.qr);
+    return;
+  }
+  const button = target.closest('[data-acc-act]');
+  if (!button) return;
+  const row = button.closest('li[data-id]');
+  if (!row) return;
+  const service = row.dataset.service;
+  const id = row.dataset.id;
+  const account = findAccount(service, id);
+  if (!account) return;
+  const action = button.dataset.accAct;
+  if (action === 'delete') {
+    openConfirm(service, account);
+    return;
+  }
+  if (action === 'rename') {
+    openRename(service, account);
+    return;
+  }
+  const busyKey = action + ':' + service + ':' + id;
+  if (state.busy.has(busyKey)) return;
+  state.busy.add(busyKey);
+  button.setAttribute('aria-busy', 'true');
+  const base = '/api/admin/accounts/' + service + '/' + encodeURIComponent(id);
+  try {
+    if (action === 'default') {
+      await api(base + '/default', { method: 'POST' });
+      hideAccNotice();
+      toast('已将「' + (account.name || '账号') + '」设为默认');
+      await loadAccounts();
+    } else if (action === 'toggle') {
+      const enabled = !account.enabled;
+      await api(base + '/toggle', { method: 'POST', body: { enabled: enabled } });
+      hideAccNotice();
+      toast(enabled ? '已启用「' + (account.name || '账号') + '」' : '已停用「' + (account.name || '账号') + '」');
+      await loadAccounts();
+    } else if (action === 'verify') {
+      const result = await api(base + '/verify', { method: 'POST' });
+      const passed = !!(result && result.ok);
+      await loadAccounts();
+      if (passed) {
+        hideAccNotice();
+        toast('验证通过' + (result && result.message ? '：' + result.message : ''));
+      } else {
+        showAccNotice('「' + (account.name || '账号') + '」验证未通过' +
+          (result && result.message ? '：' + result.message : '。'), '注意');
+      }
+    }
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showAccNotice((err && err.message) || '操作失败，请重试。', '出错');
+    }
+  } finally {
+    state.busy.delete(busyKey);
+    if (button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+async function onAccSubmit(event) {
+  const form = event.target && event.target.closest ? event.target.closest('form.acc-add') : null;
+  if (!form) return;
+  event.preventDefault();
+  const service = form.dataset.service;
+  const cookieEl = form.querySelector('[name="cookie"]');
+  const nameEl = form.querySelector('[name="name"]');
+  const notice = form.querySelector('.ef-notice');
+  const submit = form.querySelector('button[type="submit"]');
+  const cookie = cookieEl ? cookieEl.value.trim() : '';
+  const name = nameEl ? nameEl.value.trim() : '';
+  hideNotice(notice);
+  if (!cookie) {
+    showNotice(notice, '请先粘贴 Cookie，或点「扫码添加」登录。', '提示');
+    if (cookieEl) cookieEl.focus();
+    return;
+  }
+  if (submit && submit.getAttribute('aria-busy') === 'true') return;
+  if (submit) submit.setAttribute('aria-busy', 'true');
+  try {
+    const body = { cookie: cookie };
+    if (name) body.name = name;
+    const account = await api('/api/admin/accounts/' + service, { method: 'POST', body: body });
+    if (cookieEl) cookieEl.value = '';
+    if (nameEl) nameEl.value = '';
+    hideAccNotice();
+    toast('已添加账号：' + ((account && account.name) || ACCOUNT_LABEL[service]));
+    await loadAccounts();
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showNotice(notice, (err && err.message) || '添加失败，请检查 Cookie 后重试。', '出错');
+    }
+  } finally {
+    if (submit && submit.isConnected) submit.removeAttribute('aria-busy');
+  }
+}
+
+/* ---------- 扫码登录 ---------- */
+
+function setQrState(text, kind) {
+  const el = $('#qrState');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'qr-state ef-state' + (kind ? ' ' + kind : '');
+}
+
+function clearQrTimers(q) {
+  if (!q) return;
+  if (q.pollTimer) clearTimeout(q.pollTimer);
+  if (q.tickTimer) clearInterval(q.tickTimer);
+  q.pollTimer = 0;
+  q.tickTimer = 0;
+}
+
+function stopQr() {
+  if (!qr) return;
+  qr.active = false;
+  clearQrTimers(qr);
+  qr.key = '';
+  qr.seq += 1;
+}
+
+function expireQr(q, seq, message) {
+  if (!qr || qr !== q || q.seq !== seq) return;
+  q.active = false;
+  clearQrTimers(q);
+  setQrState('二维码已过期', 'is-alert');
+  const count = $('#qrCount');
+  if (count) count.textContent = '已过期';
+  showNotice($('#qrNotice'), message || '二维码已过期，请点击「重新生成」。', '注意');
+  const refresh = $('#qrRefresh');
+  if (refresh) refresh.disabled = false;
+}
+
+function startQrTicker(q, seq) {
+  if (q.tickTimer) clearInterval(q.tickTimer);
+  function tick() {
+    if (!qr || qr !== q || q.seq !== seq || !q.active) return;
+    const left = Math.max(0, Math.ceil((q.expiresAt - Date.now()) / 1000));
+    const count = $('#qrCount');
+    if (count) count.textContent = left > 0 ? '剩余 ' + left + ' 秒' : '已过期';
+    if (left <= 0) expireQr(q, seq, '二维码已过期，请点击「重新生成」。');
+  }
+  tick();
+  q.tickTimer = setInterval(tick, 1000);
+}
+
+async function pollQr(q, seq) {
+  if (!qr || qr !== q || q.seq !== seq || !q.active || !q.key) return;
+  try {
+    const data = await api('/api/admin/qr/' + q.service + '/poll?key=' + encodeURIComponent(q.key));
+    if (!qr || qr !== q || q.seq !== seq || !q.active) return;
+    const status = data && data.state;
+    if (status === 'success') {
+      q.active = false;
+      clearQrTimers(q);
+      setQrState('登录成功', '');
+      const count = $('#qrCount');
+      if (count) count.textContent = '已完成';
+      const refresh = $('#qrRefresh');
+      if (refresh) refresh.disabled = true;
+      hideNotice($('#qrNotice'));
+      const account = (data && data.account) || {};
+      toast('账号已添加：' + (account.name || ACCOUNT_LABEL[q.service]));
+      await loadAccounts();
+      const dialog = $('#qrDialog');
+      setTimeout(function () {
+        if (qr === q && dialog && dialog.open) closeDialog(dialog);
+      }, 650);
+      return;
+    }
+    if (status === 'scanned') {
+      setQrState((data && data.message) || '已扫码，请在手机上确认', 'is-alert');
+    } else if (status === 'waiting') {
+      setQrState((data && data.message) || '等待扫码', 'is-draft');
+    } else if (status === 'expired') {
+      expireQr(q, seq, (data && data.message) || '二维码已过期，请点击「重新生成」。');
+      return;
+    } else {
+      q.active = false;
+      clearQrTimers(q);
+      setQrState('登录失败', 'is-alert');
+      showNotice($('#qrNotice'), (data && data.message) || '扫码登录失败，请重新生成二维码。', '出错');
+      const refresh = $('#qrRefresh');
+      if (refresh) refresh.disabled = false;
+      return;
+    }
+    if (qr === q && q.seq === seq && q.active) {
+      q.pollTimer = setTimeout(function () { pollQr(q, seq); }, 2000);
+    }
+  } catch (err) {
+    if (!qr || qr !== q || q.seq !== seq) return;
+    if (err && err.code === 'unauthorized') return;
+    q.active = false;
+    clearQrTimers(q);
+    setQrState('轮询失败', 'is-alert');
+    showNotice($('#qrNotice'), (err && err.message) || '无法查询扫码状态，请点击「重新生成」。', '出错');
+    const refresh = $('#qrRefresh');
+    if (refresh) refresh.disabled = false;
+  }
+}
+
+async function startQr(seq) {
+  const q = qr;
+  if (!q || q.seq !== seq) return;
+  q.active = true;
+  q.key = '';
+  try {
+    const data = await api('/api/admin/qr/' + q.service + '/create', { method: 'POST' });
+    if (!qr || qr !== q || q.seq !== seq || !q.active) return;
+    q.key = data && data.key ? String(data.key) : '';
+    if (!q.key) throw new Error('服务端没有返回二维码 key。');
+    q.expiresAt = Date.now() + (num(data && data.expiresIn) || 200) * 1000;
+    const box = $('#qrBox');
+    if (box) {
+      if (data && data.qrSvg) box.innerHTML = data.qrSvg;
+      else if (data && data.url) box.innerHTML = '<a class="ef-btn small" href="' + esc(data.url) + '" target="_blank" rel="noopener">打开登录页</a>';
+      else box.innerHTML = '<p class="ef-empty">服务端没有返回二维码图像。</p>';
+    }
+    const refresh = $('#qrRefresh');
+    if (refresh) refresh.disabled = false;
+    setQrState('等待扫码', 'is-draft');
+    startQrTicker(q, seq);
+    pollQr(q, seq);
+  } catch (err) {
+    if (!qr || qr !== q || q.seq !== seq) return;
+    if (err && err.code === 'unauthorized') return;
+    q.active = false;
+    clearQrTimers(q);
+    setQrState('二维码申请失败', 'is-alert');
+    const failedCount = $('#qrCount');
+    if (failedCount) failedCount.textContent = '未生成';
+    showNotice($('#qrNotice'), (err && err.message) || '无法申请二维码，请稍后重试。', '出错');
+    const box = $('#qrBox');
+    if (box) box.innerHTML = '<p class="ef-empty">暂时无法显示二维码。</p>';
+    const refresh = $('#qrRefresh');
+    if (refresh) refresh.disabled = false;
+  }
+}
+
+function restartQr() {
+  if (!qr) return;
+  const q = qr;
+  q.active = false;
+  clearQrTimers(q);
+  q.key = '';
+  q.seq += 1;
+  q.active = true;
+  hideNotice($('#qrNotice'));
+  const box = $('#qrBox');
+  if (box) box.innerHTML = '';
+  const count = $('#qrCount');
+  if (count) count.textContent = '剩余 -- 秒';
+  const refresh = $('#qrRefresh');
+  if (refresh) refresh.disabled = true;
+  setQrState('正在申请二维码…', 'is-draft');
+  startQr(q.seq);
+}
+
+function openQr(service) {
+  const dialog = $('#qrDialog');
+  if (!dialog) return;
+  stopQr();
+  qr = { service: service, key: '', seq: 0, active: true, expiresAt: 0, pollTimer: 0, tickTimer: 0 };
+  const title = $('#qrTitle');
+  if (title) title.textContent = '扫码添加' + ACCOUNT_SP[service] + '账号';
+  hideNotice($('#qrNotice'));
+  const box = $('#qrBox');
+  if (box) box.innerHTML = '';
+  const count = $('#qrCount');
+  if (count) count.textContent = '剩余 -- 秒';
+  const refresh = $('#qrRefresh');
+  if (refresh) refresh.disabled = true;
+  setQrState('正在申请二维码…', 'is-draft');
+  if (!dialog.open) dialog.showModal();
+  qr.seq += 1;
+  startQr(qr.seq);
+}
+
+/* ---------- 设置 ---------- */
+
+function hideSettingsLoadError() {
+  const wrap = $('#settingsLoadErrorWrap');
+  if (wrap) wrap.hidden = true;
+}
+function showSettingsLoadError(message) {
+  const wrap = $('#settingsLoadErrorWrap');
+  const text = $('#settingsLoadError');
+  if (text) text.textContent = message;
+  if (wrap) wrap.hidden = false;
+}
+
+function setSettingsControlsDisabled(disabled) {
+  ['#settingsFieldset', '#settingsFieldsetBili'].forEach(function (sel) {
+    const el = $(sel);
+    if (el) el.disabled = !!disabled;
+  });
+  ['#settingsSave', '#settingsReset'].forEach(function (sel) {
+    const el = $(sel);
+    if (el) el.disabled = !!disabled;
+  });
+}
+
+function normalizeSettings(data) {
+  const d = data && typeof data === 'object' ? data : {};
+  const ne = d.netease && typeof d.netease === 'object' ? d.netease : {};
+  const bl = d.bilibili && typeof d.bilibili === 'object' ? d.bilibili : {};
+  const qn = Number(bl.defaultQn);
+  return {
+    site: d.site && typeof d.site === 'object' ? d.site : {},
+    netease: {
+      enabled: ne.enabled !== false,
+      defaultLevel: typeof ne.defaultLevel === 'string' && ne.defaultLevel ? ne.defaultLevel : 'lossless'
+    },
+    bilibili: {
+      enabled: bl.enabled !== false,
+      defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80
+    }
+  };
+}
+
+function ensureSelectValue(select, value, label) {
+  if (!select) return;
+  const text = String(value);
+  let exists = false;
+  Array.prototype.slice.call(select.options).forEach(function (option) {
+    if (option.value === text) exists = true;
+  });
+  if (!exists) {
+    const option = document.createElement('option');
+    option.value = text;
+    option.textContent = label || text;
+    select.appendChild(option);
+  }
+  select.value = text;
+}
+
+function fillSettingsForm(settings) {
+  const form = $('#settingsForm');
+  if (!form || !settings) return;
+  const neEnabled = form.querySelector('[name="neteaseEnabled"]');
+  const neLevel = form.querySelector('[name="neteaseLevel"]');
+  const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
+  const blQn = form.querySelector('[name="bilibiliQn"]');
+  if (neEnabled) neEnabled.checked = !!settings.netease.enabled;
+  if (neLevel) {
+    ensureSelectValue(neLevel, settings.netease.defaultLevel,
+      NETEASE_LEVEL_LABEL[settings.netease.defaultLevel] || settings.netease.defaultLevel);
+  }
+  if (blEnabled) blEnabled.checked = !!settings.bilibili.enabled;
+  if (blQn) {
+    ensureSelectValue(blQn, String(settings.bilibili.defaultQn),
+      BILI_QN_LABEL[settings.bilibili.defaultQn] || ('qn ' + settings.bilibili.defaultQn));
+  }
+}
+
+async function loadSettings() {
+  if (!state.authenticated) return;
+  const gen = authGen;
+  const seq = ++seqSettings;
+  const hadData = !!state.settings;
+  state.settingsLoading = true;
+  state.settingsError = '';
+  hideSettingsLoadError();
+  const loadingLabel = $('#settingsLoading');
+  if (!hadData) {
+    if (loadingLabel) loadingLabel.hidden = false;
+    setSettingsControlsDisabled(true);
+  }
+  try {
+    const data = await api('/api/admin/settings');
+    if (seq !== seqSettings || gen !== authGen) return;
+    state.settings = normalizeSettings(data);
+    state.settingsError = '';
+    fillSettingsForm(state.settings);
+    if (loadingLabel) loadingLabel.hidden = true;
+    setSettingsControlsDisabled(false);
+  } catch (err) {
+    if (seq !== seqSettings || gen !== authGen) return;
+    state.settingsError = (err && err.message) || '读取设置失败。';
+    if (loadingLabel) loadingLabel.hidden = true;
+  } finally {
+    if (seq === seqSettings && gen === authGen) {
+      state.settingsLoading = false;
+      if (state.settingsError) {
+        showSettingsLoadError(state.settingsError);
+        if (!state.settings) setSettingsControlsDisabled(true);
+      } else {
+        hideSettingsLoadError();
+      }
+      updateServiceStatus();
+    }
+  }
+}
+
+async function onSettingsSubmit(event) {
+  event.preventDefault();
+  if (!state.settings) return;
+  const form = event.currentTarget;
+  const button = $('#settingsSave');
+  const notice = $('#settingsError');
+  const neEnabled = form.querySelector('[name="neteaseEnabled"]');
+  const neLevel = form.querySelector('[name="neteaseLevel"]');
+  const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
+  const blQn = form.querySelector('[name="bilibiliQn"]');
+  hideNotice(notice);
+  const level = neLevel ? neLevel.value : '';
+  const qn = blQn ? Number(blQn.value) : NaN;
+  if (!Object.prototype.hasOwnProperty.call(NETEASE_LEVEL_LABEL, level)) {
+    showNotice(notice, '请选择有效的默认音质。', '出错');
+    if (neLevel) neLevel.focus();
+    return;
+  }
+  if (!Number.isInteger(qn) || qn <= 0) {
+    showNotice(notice, '请选择有效的默认清晰度。', '出错');
+    if (blQn) blQn.focus();
+    return;
+  }
+  if (button.getAttribute('aria-busy') === 'true') return;
+  button.setAttribute('aria-busy', 'true');
+  let done = false;
+  try {
+    const data = await api('/api/admin/settings', {
+      method: 'POST',
+      body: {
+        netease: { enabled: !!(neEnabled && neEnabled.checked), defaultLevel: level },
+        bilibili: { enabled: !!(blEnabled && blEnabled.checked), defaultQn: qn }
+      }
+    });
+    state.settings = normalizeSettings(data);
+    state.settingsError = '';
+    fillSettingsForm(state.settings);
+    hideSettingsLoadError();
+    hideNotice(notice);
+    updateServiceStatus();
+    const updated = $('#settingsUpdated');
+    if (updated) {
+      updated.textContent = '已保存 ' + fmtTs(Date.now()).slice(11, 16);
+      updated.hidden = false;
+    }
+    flashDone(button, '已保存');
+    done = true;
+    toast('设置已保存');
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showNotice(notice, (err && err.message) || '保存失败，请重试。', '出错');
+    }
+  } finally {
+    if (!done && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+function onSettingsReset() {
+  if (state.settings) {
+    fillSettingsForm(state.settings);
+    hideNotice($('#settingsError'));
+    flashDone($('#settingsReset'), '已还原');
+  } else {
+    loadSettings();
+  }
+}
+
+/* ---------- 事件绑定与启动 ---------- */
+
+function bindEvents() {
+  $('#loginForm').addEventListener('submit', onLoginSubmit);
+
+  $$('[data-logout]').forEach(function (button) {
+    button.addEventListener('click', logout);
+  });
+
+  window.addEventListener('hashchange', function () {
+    if (!state.authenticated) return;
+    applyView(viewFromHash());
+  });
+
+  $$('input[name="stats-days"]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      if (!radio.checked) return;
+      state.statsDays = Number(radio.value) || 14;
+      state.trendActive = -1;
+      loadStats();
+    });
+  });
+  const refresh = $('#ovRefresh');
+  if (refresh) {
+    refresh.addEventListener('click', function () {
+      if (!state.authenticated) return;
+      loadStats();
+      loadAccounts();
+      loadSettings();
+    });
+  }
+
+  const grid = $('#accGrid');
+  if (grid) {
+    grid.addEventListener('click', onAccClick);
+    grid.addEventListener('submit', onAccSubmit);
+  }
+  const accRetry = $('#accRetry');
+  if (accRetry) accRetry.addEventListener('click', function () { loadAccounts(); });
+
+  const settingsForm = $('#settingsForm');
+  if (settingsForm) settingsForm.addEventListener('submit', onSettingsSubmit);
+  const settingsReset = $('#settingsReset');
+  if (settingsReset) settingsReset.addEventListener('click', onSettingsReset);
+  const settingsRetry = $('#settingsRetry');
+  if (settingsRetry) settingsRetry.addEventListener('click', function () { loadSettings(); });
+
+  const qrDialog = $('#qrDialog');
+  if (qrDialog) qrDialog.addEventListener('close', function () { stopQr(); });
+  const qrRefresh = $('#qrRefresh');
+  if (qrRefresh) qrRefresh.addEventListener('click', restartQr);
+  const renameForm = $('#renameForm');
+  if (renameForm) renameForm.addEventListener('submit', onRenameSubmit);
+  const confirmDelete = $('#confirmDelete');
+  if (confirmDelete) confirmDelete.addEventListener('click', onConfirmDelete);
+}
+
+async function boot() {
+  wireTheme(document);
+  wireDialogs(document);
+  bindEvents();
+  try {
+    const data = await api('/api/admin/session', { handleAuth: false });
+    state.configured = !(data && data.configured === false);
+    state.authenticated = !!(data && data.authenticated === true);
+    if (state.authenticated) enterConsole();
+    else showLogin('');
+  } catch (err) {
+    state.configured = true;
+    state.authenticated = false;
+    showLogin('无法读取登录状态：' + ((err && err.message) || '未知错误'));
+  }
+}
+
+boot();
