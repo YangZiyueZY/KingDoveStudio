@@ -107,7 +107,7 @@ export function initNetease() {
   const empty = document.getElementById('ne-empty');
   const result = document.getElementById('ne-result');
   const previewPanel = document.getElementById('ne-preview');
-  const playerLink = document.getElementById('ne-player-link');
+  const audio = document.getElementById('ne-audio');
   const previewState = document.getElementById('ne-preview-state');
   const nowCover = document.getElementById('ne-now-cover');
   const nowTitle = document.getElementById('ne-now-title');
@@ -196,7 +196,7 @@ export function initNetease() {
       '<div class="bs-track-main"><span class="bs-track-name">' + esc(song.name) + '</span><span class="bs-track-sub ef-field">' + esc(artist) + (song.album ? ' / ' + esc(song.album) : '') + '</span></div>' +
       '<span class="bs-track-dur ef-field">' + esc(fmtMs(song.duration)) + '</span>' +
       '<div class="bs-track-acts">' +
-        '<button class="ef-btn small" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在新标签页用浏览器默认播放器打开">试听</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面用浏览器默认播放器直接播放">试听</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载">转发下载</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
@@ -232,7 +232,7 @@ export function initNetease() {
           '<h3 class="bs-song-name">' + esc(song.name) + '</h3>' +
           '<ul class="ef-facts ef-field"><li>' + esc(song.artists || '未知歌手') + '</li><li>' + esc(song.album || '未知专辑') + '</li><li>' + esc(fmtMs(song.duration)) + '</li><li>所选音质 ' + esc(meta.label) + '</li></ul>' +
           '<p class="ef-actions">' +
-            '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在新标签页用浏览器默认播放器打开">试听</button>' +
+            '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面用浏览器默认播放器直接播放">试听</button>' +
             '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载">转发下载</button>' +
             '<button class="ef-btn" type="button" data-ne-action="zip" data-id="' + esc(song.id) + '" title="打包本曲为 ZIP，包含歌词与封面（若可用）">ZIP（含封面/歌词）</button>' +
             '<button class="ef-btn" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
@@ -704,6 +704,27 @@ export function initNetease() {
     if (rect.top >= vh - 60 || rect.bottom <= 60) scrollToEl(previewPanel, 'nearest');
   }
 
+  function highlightLyric(current) {
+    const lines = state.lyrics;
+    if (!lines || !lines.length) return;
+    const now = Number.isFinite(current) ? current : audio.currentTime;
+    let index = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].time <= now + 0.15) index = i; else break;
+    }
+    if (index === state.lyricIndex) return;
+    state.lyricIndex = index;
+    const nodes = $('.bs-lyric', lyricsText);
+    nodes.forEach((node, i) => {
+      const on = i === index;
+      node.classList.toggle('is-now', on);
+      if (on) node.setAttribute('aria-current', 'true'); else node.removeAttribute('aria-current');
+    });
+    if (index >= 0 && lyricsBox.open && !audio.paused && nodes[index]) {
+      nodes[index].scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   async function loadLyrics(song) {
     const seq = ++state.lyricSeq;
     state.lyrics = [];
@@ -730,6 +751,8 @@ export function initNetease() {
       lyricsText.classList.toggle('show-trans', hasTrans);
       transBtn.setAttribute('aria-pressed', String(hasTrans));
       lyricsMeta.textContent = merged.length + ' 行' + (hasTrans ? ' / 含译文' : '');
+      state.lyricIndex = -1;
+      highlightLyric(audio.currentTime || 0);
     } catch (error) {
       if (seq !== state.lyricSeq) return;
       lyricsText.innerHTML = '<p class="ef-notice" data-flag="歌词">' + esc(error && error.message ? error.message : '歌词获取失败') + '</p>';
@@ -739,46 +762,42 @@ export function initNetease() {
 
   async function playSong(song) {
     if (!song) return;
-    const seq = ++state.playSeq;
-    let popup = null;
-    // 先在点击事件内同步打开标签页，避免 await 之后被弹窗拦截。
-    try { popup = window.open('about:blank', '_blank'); } catch (error) { popup = null; }
-    if (popup) {
-      try {
-        popup.document.title = '正在准备试听…';
-        popup.document.body.innerHTML = '<p style="font-family:system-ui,sans-serif;padding:24px;line-height:1.7">正在获取网易云音源…</p>';
-        popup.opener = null;
-      } catch (error) { /* 部分浏览器不允许改写 about:blank */ }
+    if (state.currentSongId === Number(song.id) && audio.getAttribute('src')) {
+      if (audio.paused) {
+        try { await audio.play(); } catch (error) { setNotice(audioNotice, '浏览器阻止了播放，请点击播放器上的播放键。', '试听'); }
+      } else {
+        audio.pause();
+      }
+      revealPreview();
+      return;
     }
+    const seq = ++state.playSeq;
     setNotice(audioNotice, '');
     previewState.textContent = '获取音源…';
-    playerLink.hidden = true;
     revealPreview();
     try {
       const data = await fetchSongUrl(song);
-      if (seq !== state.playSeq) {
-        if (popup) { try { popup.close(); } catch (error) { /* 忽略 */ } }
-        return;
-      }
-      if (!data || !data.playUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+      if (seq !== state.playSeq) return;
+      const playUrl = data && (data.playUrl || data.proxyUrl);
+      if (!playUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
       state.currentSongId = Number(song.id);
       nowTitle.textContent = song.name + ' - ' + (song.artists || '未知歌手');
       nowMeta.textContent = (song.album || '未知专辑') + ' / ' + (data.qualityLabel || neteaseLevelMeta(data.level || state.level).label) + (data.size ? ' / ' + fmtSize(data.size) : '');
       setNowCover(song.picUrl);
-      playerLink.href = data.playUrl;
-      playerLink.hidden = false;
-      previewState.textContent = popup ? '已打开' : '等待打开';
-      if (popup && !popup.closed) {
-        try { popup.location.href = data.playUrl; } catch (error) { /* 弹窗被拦截或已关闭 */ }
-        try { popup.focus(); } catch (error) { /* 忽略 */ }
-      } else {
-        setNotice(audioNotice, '浏览器阻止了新标签页，请点击上方「用浏览器打开」按钮。', '试听');
-      }
+      // 用内联代理地址（无 attachment 头、正确音频 MIME），由浏览器默认 audio 控件直接播放。
+      audio.src = playUrl;
+      audio.load();
+      previewState.textContent = '已就绪';
       void loadLyrics(song);
+      try {
+        await audio.play();
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+        setNotice(audioNotice, '浏览器阻止了自动播放，请点击播放器上的播放键开始试听。', '试听');
+      }
       revealPreview();
     } catch (error) {
       if (seq !== state.playSeq) return;
-      if (popup) { try { popup.close(); } catch (closeError) { /* 忽略 */ } }
       previewState.textContent = '未播放';
       setNotice(audioNotice, error && error.message ? error.message : String(error), '音源');
       revealPreview();
@@ -847,6 +866,24 @@ export function initNetease() {
     if (box.checked) state.selected.add(id); else state.selected.delete(id);
     updateSelectionUi();
   });
+
+  audio.addEventListener('play', () => {
+    previewState.textContent = '正在播放';
+    setNotice(audioNotice, '');
+  });
+  audio.addEventListener('pause', () => {
+    if (!audio.ended) previewState.textContent = '已暂停';
+  });
+  audio.addEventListener('ended', () => {
+    previewState.textContent = '播放结束';
+    highlightLyric(-1);
+  });
+  audio.addEventListener('error', () => {
+    if (!audio.getAttribute('src')) return;
+    previewState.textContent = '播放失败';
+    setNotice(audioNotice, '音频加载失败：播放链接可能已过期，或上游拒绝请求。请重新点「试听」。', '音源');
+  });
+  audio.addEventListener('timeupdate', () => highlightLyric(audio.currentTime));
 
   transBtn.addEventListener('click', () => {
     const on = !lyricsText.classList.contains('show-trans');

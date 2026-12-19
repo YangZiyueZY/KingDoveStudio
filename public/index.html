@@ -117,18 +117,15 @@
 
         <aside class="bs-preview" id="ne-preview" aria-label="试听与歌词">
           <section class="ef-panel bs-preview-panel" aria-labelledby="ne-preview-title">
-            <h2 id="ne-preview-title"><span class="ef-pair"><span class="ef-eyebrow">Player</span><span>试听</span></span><span class="ef-field" id="ne-preview-state">浏览器播放器</span></h2>
+            <h2 id="ne-preview-title"><span class="ef-pair"><span class="ef-eyebrow">Player</span><span>试听</span></span><span class="ef-field" id="ne-preview-state">未播放</span></h2>
             <div class="bs-now">
               <span id="ne-now-cover" class="bs-cover bs-cover-sm is-empty" aria-hidden="true"></span>
               <div>
                 <div class="bs-now-title" id="ne-now-title">未选择曲目</div>
-                <div class="ef-field" id="ne-now-meta">点歌曲上的「试听」在新标签页用浏览器默认播放器打开</div>
+                <div class="ef-field" id="ne-now-meta">点歌曲上的「试听」直接播放</div>
               </div>
             </div>
-            <p class="ef-actions bs-player-open">
-              <a class="ef-btn go" id="ne-player-link" href="#" target="_blank" rel="noopener noreferrer" hidden>用浏览器打开</a>
-              <span class="ef-field">音频由本站代理内联传给浏览器；若新标签页被拦截，点此按钮。</span>
-            </p>
+            <audio id="ne-audio" controls preload="none" aria-label="网易云试听播放器"></audio>
             <p class="ef-notice" id="ne-audio-notice" data-flag="音源" role="status" hidden></p>
             <details class="bs-lyrics" id="ne-lyrics-box">
               <summary>歌词 <span class="ef-field" id="ne-lyrics-meta">未加载</span></summary>
