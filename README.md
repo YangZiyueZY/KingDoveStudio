@@ -47,9 +47,20 @@ npx wrangler deploy
 ```
 
 - Durable Object 迁移 `v1` 会自动创建 SQLite 类 `Stats`，无需手工建表。**Workers 免费计划即可使用 SQLite-backed Durable Objects**；免费计划每次调用有 50 个子请求上限，批量操作请按前端提示分批。
-- `wrangler.jsonc` 里的 KV id 是占位值（32 个 0）。**部署前必须替换**，否则 `wrangler deploy` 会失败。
+- 当前 `wrangler.jsonc` 已填入本项目的生产 KV（`betterstudio-kv`，id 见文件）。如果你把仓库 fork 到自己的 Cloudflare 账号，需要重新创建 KV 并替换 `kv_namespaces[0].id` / `preview_id`。
 - 部署后打开 `https://<你的 worker 域名>/` 是工作台，`/admin` 是管理后台。工作台界面**不展示管理后台入口，也不展示账号/登录状态**；需要进入后台时请直接访问 `/admin`。
 - 第一次使用：进入管理后台登录 → 「账号」里粘贴 Cookie 或扫码登录（网易云 / B 站各一块）→ 回到工作台。
+
+### 自动部署（GitHub Actions）
+
+推送到 `main` 会自动触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)：`npm ci` → `npm run typecheck` → `npx wrangler deploy`；也可以在 GitHub Actions 页面手动 `workflow_dispatch`。
+
+仓库 Secrets 需要配置：
+
+- `CLOUDFLARE_API_TOKEN`：可部署 Workers 的 Cloudflare API Token
+- `CLOUDFLARE_ACCOUNT_ID`：目标 Cloudflare 账户 ID
+
+> Cloudflare 原生的 Workers Builds（Git 集成）API 需要**用户级（User-owned）API Token**并先在 Cloudflare 安装/授权 GitHub App；账户级 Token 会返回 `Invalid token`。因此本仓库使用 GitHub Actions 实现 push 自动部署。
 
 ### 本地开发
 

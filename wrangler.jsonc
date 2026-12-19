@@ -9,10 +9,9 @@
     "not_found_handling": "none",
     "run_worker_first": ["/api/*", "/admin", "/admin/"]
   },
-  // 先执行：wrangler kv namespace create BS_KV
-  // 把返回的两个 id 填到下面（本地 wrangler dev 可用占位值）。
+  // 生产 KV：betterstudio-kv
   "kv_namespaces": [
-    { "binding": "KV", "id": "00000000000000000000000000000000", "preview_id": "00000000000000000000000000000000" }
+    { "binding": "KV", "id": "a8cf591209ef45809085c889b7e10ea5", "preview_id": "a8cf591209ef45809085c889b7e10ea5" }
   ],
   "durable_objects": {
     "bindings": [{ "name": "STATS", "class_name": "Stats" }]
