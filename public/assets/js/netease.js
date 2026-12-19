@@ -117,6 +117,24 @@ export function initNetease() {
   const lyricsMeta = document.getElementById('ne-lyrics-meta');
   const lyricsText = document.getElementById('ne-lyrics-text');
   const transBtn = document.getElementById('ne-trans-toggle');
+  const nowSlot = document.getElementById('ne-now-slot');
+  const playBtn = document.getElementById('ne-play');
+  const prevBtn = document.getElementById('ne-prev');
+  const nextBtn = document.getElementById('ne-next');
+  const playIcon = playBtn.querySelector('.bs-icon-play');
+  const pauseIcon = playBtn.querySelector('.bs-icon-pause');
+  const progressInput = document.getElementById('ne-progress');
+  const progressFill = document.getElementById('ne-progress-fill');
+  const progressThumb = document.getElementById('ne-progress-thumb');
+  const currentLabel = document.getElementById('ne-current');
+  const durationLabel = document.getElementById('ne-duration');
+  const volumeInput = document.getElementById('ne-volume');
+  const volumeFill = document.getElementById('ne-volume-fill');
+  const volumeThumb = document.getElementById('ne-volume-thumb');
+  const volumeVal = document.getElementById('ne-volume-val');
+  const muteBtn = document.getElementById('ne-mute');
+  const volOnIcon = muteBtn.querySelector('.bs-icon-vol-on');
+  const volOffIcon = muteBtn.querySelector('.bs-icon-vol-off');
 
   const state = {
     mode: 'idle',
@@ -131,6 +149,7 @@ export function initNetease() {
     playSeq: 0,
     lyricSeq: 0,
     currentSongId: 0,
+    durationFallback: 0,
     lyrics: [],
     lyricIndex: -1,
     urlCache: new Map(),
@@ -176,6 +195,7 @@ export function initNetease() {
     const rect = result.getBoundingClientRect();
     const vh = window.innerHeight || 800;
     if (rect.top > vh - 200) scrollToEl(result, 'start');
+    syncPlayerControls();
   }
 
   function showFailure(message) {
@@ -693,7 +713,7 @@ export function initNetease() {
   // ---------- 试听与歌词 ----------
 
   function setNowCover(url) {
-    nowCover.classList.remove('is-empty');
+    nowCover.classList.toggle('is-empty', !url);
     nowCover.innerHTML = url ? '<img src="' + esc(proxyImg(url)) + '" alt="" referrerpolicy="no-referrer" data-cover />' : '';
     bindCovers(nowCover);
   }
@@ -702,6 +722,85 @@ export function initNetease() {
     const rect = previewPanel.getBoundingClientRect();
     const vh = window.innerHeight || 800;
     if (rect.top >= vh - 60 || rect.bottom <= 60) scrollToEl(previewPanel, 'nearest');
+  }
+
+  function fmtClock(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value < 0) return '00:00';
+    const total = Math.floor(value);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return (h > 0 ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(s).padStart(2, '0');
+  }
+
+  function setPlayerState(text, stateName) {
+    previewState.textContent = text;
+    previewState.dataset.state = stateName || 'idle';
+  }
+
+  function paintSlider(fill, thumb, fraction) {
+    const pct = Math.max(0, Math.min(100, Number(fraction) * 100 || 0));
+    if (fill) fill.style.width = pct.toFixed(2) + '%';
+    if (thumb) thumb.style.left = pct.toFixed(2) + '%';
+  }
+
+  function currentTrackIndex() {
+    if (!(Number(state.currentSongId) > 0)) return -1;
+    return state.tracks.findIndex((song) => Number(song.id) === Number(state.currentSongId));
+  }
+
+  function syncPlayerControls() {
+    const idx = currentTrackIndex();
+    const hasSrc = Boolean(audio.getAttribute('src'));
+    const hasTracks = state.tracks.length > 0;
+    const playing = hasSrc && !audio.paused;
+    playBtn.disabled = !hasSrc && !hasTracks;
+    playIcon.hidden = playing;
+    pauseIcon.hidden = !playing;
+    playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
+    playBtn.title = playing ? '暂停' : '播放';
+    prevBtn.disabled = idx <= 0;
+    nextBtn.disabled = idx < 0 || idx >= state.tracks.length - 1;
+    if (hasSrc && idx >= 0) {
+      nowSlot.textContent = state.tracks.length > 1
+        ? 'TRACK ' + String(idx + 1).padStart(2, '0') + ' / ' + String(state.tracks.length).padStart(2, '0')
+        : 'SINGLE';
+    } else if (hasSrc) {
+      nowSlot.textContent = 'NOW PLAYING';
+    } else {
+      nowSlot.textContent = '待选曲目';
+    }
+  }
+
+  function updateProgressUi() {
+    const mediaDuration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    const fallback = Number(state.durationFallback) > 0 ? Number(state.durationFallback) : 0;
+    const duration = mediaDuration || fallback;
+    const current = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+    const shownCurrent = duration > 0 ? Math.min(current, duration) : current;
+    const ratio = duration > 0 ? shownCurrent / duration : 0;
+    currentLabel.textContent = fmtClock(shownCurrent);
+    durationLabel.textContent = duration > 0 ? fmtClock(duration) : '--:--';
+    const canSeek = Boolean(audio.getAttribute('src')) && mediaDuration > 0;
+    progressInput.disabled = !canSeek;
+    progressInput.value = canSeek ? String(Math.round(ratio * 1000)) : '0';
+    progressInput.setAttribute('aria-valuetext', fmtClock(shownCurrent) + ' / ' + (duration > 0 ? fmtClock(duration) : '--:--'));
+    paintSlider(progressFill, progressThumb, canSeek ? ratio : 0);
+  }
+
+  function updateVolumeUi() {
+    const volume = Math.max(0, Math.min(1, Number(audio.volume) || 0));
+    const pct = Math.round(volume * 100);
+    volumeInput.value = String(pct);
+    volumeVal.textContent = String(pct);
+    paintSlider(volumeFill, volumeThumb, volume);
+    const silent = audio.muted || volume <= 0;
+    muteBtn.setAttribute('aria-pressed', String(audio.muted));
+    muteBtn.setAttribute('aria-label', audio.muted ? '取消静音' : '静音');
+    muteBtn.title = audio.muted ? '取消静音' : '静音';
+    volOnIcon.hidden = silent;
+    volOffIcon.hidden = !silent;
   }
 
   function highlightLyric(current) {
@@ -773,7 +872,7 @@ export function initNetease() {
     }
     const seq = ++state.playSeq;
     setNotice(audioNotice, '');
-    previewState.textContent = '获取音源…';
+    setPlayerState('获取音源…', 'loading');
     revealPreview();
     try {
       const data = await fetchSongUrl(song);
@@ -781,25 +880,30 @@ export function initNetease() {
       const playUrl = data && (data.playUrl || data.proxyUrl);
       if (!playUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
       state.currentSongId = Number(song.id);
+      state.durationFallback = Number.isFinite(Number(song.duration)) ? Math.max(0, Number(song.duration) / 1000) : 0;
       nowTitle.textContent = song.name + ' - ' + (song.artists || '未知歌手');
       nowMeta.textContent = (song.album || '未知专辑') + ' / ' + (data.qualityLabel || neteaseLevelMeta(data.level || state.level).label) + (data.size ? ' / ' + fmtSize(data.size) : '');
       setNowCover(song.picUrl);
-      // 用内联代理地址（无 attachment 头、正确音频 MIME），由浏览器默认 audio 控件直接播放。
       audio.src = playUrl;
       audio.load();
-      previewState.textContent = '已就绪';
+      updateProgressUi();
+      syncPlayerControls();
+      setPlayerState('缓冲中', 'loading');
       void loadLyrics(song);
       try {
         await audio.play();
       } catch (error) {
         if (error && error.name === 'AbortError') return;
-        setNotice(audioNotice, '浏览器阻止了自动播放，请点击播放器上的播放键开始试听。', '试听');
+        setPlayerState('点击播放', 'paused');
+        setNotice(audioNotice, '浏览器阻止了自动播放，请点播放器上的播放键开始试听。', '试听');
       }
       revealPreview();
     } catch (error) {
       if (seq !== state.playSeq) return;
-      previewState.textContent = '未播放';
+      const stillPlaying = Boolean(audio.getAttribute('src')) && !audio.paused;
+      setPlayerState(stillPlaying ? '播放中' : '未播放', stillPlaying ? 'playing' : 'idle');
       setNotice(audioNotice, error && error.message ? error.message : String(error), '音源');
+      syncPlayerControls();
       revealPreview();
     }
   }
@@ -868,28 +972,106 @@ export function initNetease() {
   });
 
   audio.addEventListener('play', () => {
-    previewState.textContent = '正在播放';
+    setPlayerState(audio.readyState >= 2 ? '播放中' : '缓冲中', audio.readyState >= 2 ? 'playing' : 'loading');
     setNotice(audioNotice, '');
+    syncPlayerControls();
+  });
+  audio.addEventListener('playing', () => {
+    setPlayerState('播放中', 'playing');
+    syncPlayerControls();
+  });
+  audio.addEventListener('waiting', () => {
+    if (!audio.paused) setPlayerState('缓冲中', 'loading');
   });
   audio.addEventListener('pause', () => {
-    if (!audio.ended) previewState.textContent = '已暂停';
+    if (!audio.ended) setPlayerState('已暂停', 'paused');
+    syncPlayerControls();
   });
   audio.addEventListener('ended', () => {
-    previewState.textContent = '播放结束';
     highlightLyric(-1);
+    const idx = currentTrackIndex();
+    const canAdvance = idx >= 0 && idx < state.tracks.length - 1 && (state.mode === 'album' || state.mode === 'playlist');
+    if (canAdvance) { playSong(state.tracks[idx + 1]); return; }
+    setPlayerState('播放结束', 'ended');
+    updateProgressUi();
+    syncPlayerControls();
   });
   audio.addEventListener('error', () => {
     if (!audio.getAttribute('src')) return;
-    previewState.textContent = '播放失败';
+    setPlayerState('播放失败', 'error');
     setNotice(audioNotice, '音频加载失败：播放链接可能已过期，或上游拒绝请求。请重新点「试听」。', '音源');
+    syncPlayerControls();
   });
-  audio.addEventListener('timeupdate', () => highlightLyric(audio.currentTime));
+  audio.addEventListener('timeupdate', () => {
+    highlightLyric(audio.currentTime);
+    updateProgressUi();
+  });
+  audio.addEventListener('loadedmetadata', updateProgressUi);
+  audio.addEventListener('durationchange', updateProgressUi);
+  audio.addEventListener('emptied', updateProgressUi);
+  audio.addEventListener('volumechange', updateVolumeUi);
+
+  playBtn.addEventListener('click', () => {
+    if (!audio.getAttribute('src')) {
+      const first = state.tracks.find((song) => Number(song.id) === Number(state.currentSongId)) || state.tracks[0];
+      if (first) playSong(first);
+      return;
+    }
+    if (audio.paused) {
+      audio.play().catch(() => {
+        setPlayerState('点击播放', 'paused');
+        setNotice(audioNotice, '浏览器阻止了播放，请再点一次播放键。', '试听');
+        syncPlayerControls();
+      });
+    } else {
+      audio.pause();
+    }
+  });
+  prevBtn.addEventListener('click', () => {
+    const idx = currentTrackIndex();
+    if (idx > 0) playSong(state.tracks[idx - 1]);
+  });
+  nextBtn.addEventListener('click', () => {
+    const idx = currentTrackIndex();
+    if (idx >= 0 && idx < state.tracks.length - 1) playSong(state.tracks[idx + 1]);
+  });
+  progressInput.addEventListener('input', () => {
+    const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    if (!duration) return;
+    const ratio = Math.max(0, Math.min(1, Number(progressInput.value) / 1000));
+    audio.currentTime = ratio * duration;
+    currentLabel.textContent = fmtClock(ratio * duration);
+    progressInput.setAttribute('aria-valuetext', fmtClock(ratio * duration) + ' / ' + fmtClock(duration));
+    paintSlider(progressFill, progressThumb, ratio);
+  });
+  volumeInput.addEventListener('input', () => {
+    const pct = Math.max(0, Math.min(100, Number(volumeInput.value) || 0));
+    audio.volume = pct / 100;
+    if (pct > 0 && audio.muted) audio.muted = false;
+    updateVolumeUi();
+    try { localStorage.setItem('bs-ne-volume', String(audio.volume)); } catch (error) { /* 忽略 */ }
+  });
+  muteBtn.addEventListener('click', () => {
+    audio.muted = !audio.muted;
+    updateVolumeUi();
+  });
 
   transBtn.addEventListener('click', () => {
     const on = !lyricsText.classList.contains('show-trans');
     lyricsText.classList.toggle('show-trans', on);
     transBtn.setAttribute('aria-pressed', String(on));
   });
+
+  try {
+    const rawVolume = localStorage.getItem('bs-ne-volume');
+    if (rawVolume !== null) {
+      const savedVolume = Number(rawVolume);
+      if (Number.isFinite(savedVolume)) audio.volume = Math.max(0, Math.min(1, savedVolume));
+    }
+  } catch (error) { /* 无存储权限 */ }
+  updateVolumeUi();
+  updateProgressUi();
+  syncPlayerControls();
 
   initLevels('lossless');
   empty.hidden = false;

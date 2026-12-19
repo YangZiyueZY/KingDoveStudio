@@ -116,16 +116,50 @@
         </div>
 
         <aside class="bs-preview" id="ne-preview" aria-label="试听与歌词">
-          <section class="ef-panel bs-preview-panel" aria-labelledby="ne-preview-title">
-            <h2 id="ne-preview-title"><span class="ef-pair"><span class="ef-eyebrow">Player</span><span>试听</span></span><span class="ef-field" id="ne-preview-state">未播放</span></h2>
-            <div class="bs-now">
-              <span id="ne-now-cover" class="bs-cover bs-cover-sm is-empty" aria-hidden="true"></span>
-              <div>
-                <div class="bs-now-title" id="ne-now-title">未选择曲目</div>
-                <div class="ef-field" id="ne-now-meta">点歌曲上的「试听」直接播放</div>
+          <section class="ef-panel bs-preview-panel bs-audio-player" aria-labelledby="ne-preview-title">
+            <h2 id="ne-preview-title"><span class="ef-pair"><span class="ef-eyebrow">Player</span><span>试听</span></span><span class="ef-field bs-player-state" id="ne-preview-state" data-state="idle" role="status">未播放</span></h2>
+            <div class="bs-player-deck">
+              <span id="ne-now-cover" class="bs-cover bs-player-cover is-empty" aria-hidden="true"></span>
+              <div class="bs-player-info">
+                <span class="ef-field bs-player-slot" id="ne-now-slot">待选曲目</span>
+                <div class="bs-player-title" id="ne-now-title">未选择曲目</div>
+                <div class="ef-field bs-player-meta" id="ne-now-meta">点歌曲上的「试听」直接播放</div>
               </div>
             </div>
-            <audio id="ne-audio" controls preload="none" aria-label="网易云试听播放器"></audio>
+            <div class="bs-player-progress">
+              <div class="bs-player-time-row">
+                <span class="bs-player-time" id="ne-current">00:00</span>
+                <span class="bs-player-time bs-player-total" id="ne-duration">--:--</span>
+              </div>
+              <div class="bs-player-slider">
+                <span class="bs-player-track" aria-hidden="true"><span class="bs-player-fill" id="ne-progress-fill"></span><span class="bs-player-thumb" id="ne-progress-thumb"></span></span>
+                <input class="bs-player-range" id="ne-progress" type="range" min="0" max="1000" step="1" value="0" aria-label="播放进度" disabled />
+              </div>
+            </div>
+            <div class="bs-player-controls" role="group" aria-label="播放控制">
+              <button class="ef-btn bs-player-btn" type="button" id="ne-prev" aria-label="上一首" title="上一首" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+              </button>
+              <button class="ef-btn bs-player-play" type="button" id="ne-play" aria-label="播放" title="播放" disabled>
+                <svg class="bs-icon-play" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <svg class="bs-icon-pause" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor" hidden><path d="M7 5h4v14H7zM14 5h4v14h-4z"/></svg>
+              </button>
+              <button class="ef-btn bs-player-btn" type="button" id="ne-next" aria-label="下一首" title="下一首" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+              </button>
+            </div>
+            <div class="bs-player-volume">
+              <button class="ef-btn bs-player-mute" type="button" id="ne-mute" aria-label="静音" title="静音" aria-pressed="false">
+                <svg class="bs-icon-vol-on" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>
+                <svg class="bs-icon-vol-off" viewBox="0 0 24 24" aria-hidden="true" focusable="false" hidden><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>
+              </button>
+              <div class="bs-player-slider bs-player-volume-slider">
+                <span class="bs-player-track" aria-hidden="true"><span class="bs-player-fill" id="ne-volume-fill"></span><span class="bs-player-thumb" id="ne-volume-thumb"></span></span>
+                <input class="bs-player-range" id="ne-volume" type="range" min="0" max="100" step="1" value="100" aria-label="音量" />
+              </div>
+              <span class="ef-field bs-player-volume-val" id="ne-volume-val">100</span>
+            </div>
+            <audio id="ne-audio" preload="none" hidden></audio>
             <p class="ef-notice" id="ne-audio-notice" data-flag="音源" role="status" hidden></p>
             <details class="bs-lyrics" id="ne-lyrics-box">
               <summary>歌词 <span class="ef-field" id="ne-lyrics-meta">未加载</span></summary>
