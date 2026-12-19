@@ -813,7 +813,7 @@ export function initNetease() {
     }
     if (index === state.lyricIndex) return;
     state.lyricIndex = index;
-    const nodes = $('.bs-lyric', lyricsText);
+    const nodes = $$('.bs-lyric', lyricsText);
     nodes.forEach((node, i) => {
       const on = i === index;
       node.classList.toggle('is-now', on);
