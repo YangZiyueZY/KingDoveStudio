@@ -4,6 +4,7 @@
 // - ZIP 用 /assets/vendor/fflate.js 的 Zip + ZipPassThrough 流式写入（store 不压缩，音视频本身已压缩）。
 import { Zip, ZipPassThrough } from '/assets/vendor/fflate.js';
 import { $$, toast, esc, fmtSize, fmtSpeed, safeName } from './common.js';
+import { streamAudioWithTags } from './audio-tags.js';
 
 const MAX_TASKS = 40;
 const BLOB_WARN_BYTES = 1.5 * 1024 ** 3;
@@ -298,7 +299,7 @@ export function cancelTask(id) {
 
 // ---------- 单文件下载 ----------
 
-export async function startFileTask({ title, filename, url, size = 0 }) {
+export async function startFileTask({ title, filename, url, size = 0, tag = null }) {
   if (!url) {
     toast('没有可用的下载地址', 2400);
     return null;
@@ -317,11 +318,11 @@ export async function startFileTask({ title, filename, url, size = 0 }) {
   if (picked.mode === 'blob' && Number(size) > BLOB_WARN_BYTES) {
     toast('文件超过 1.5GB，浏览器内存模式可能失败；建议用 Chrome / Edge 选择保存位置。', 4800);
   }
-  runFileTask(task, url, picked).catch((error) => failTask(task, error));
+  runFileTask(task, url, picked, tag).catch((error) => failTask(task, error));
   return task;
 }
 
-async function runFileTask(task, url, picked) {
+async function runFileTask(task, url, picked, tag) {
   const controller = new AbortController();
   task.controller = controller;
   task.status = 'running';
@@ -329,33 +330,50 @@ async function runFileTask(task, url, picked) {
   entry.status = 'running';
   emit();
   const sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
+  const writeChunk = async (value) => {
+    if (task._cancel) throw abortError();
+    if (!value || !value.length) return;
+    await sink.write(value);
+    entry.loaded += value.length;
+    recompute(task);
+    touchSpeed(task);
+    emitSoon();
+  };
   try {
     const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
     if (!response.ok) throw new Error('下载失败：' + await responseError(response));
     const headerLen = Number(response.headers.get('content-length') || 0);
     if (headerLen > 0) entry.total = headerLen;
-    if (!response.body) {
+    const options = { filename: task.filename, tag, signal: controller.signal };
+    if (response.body) {
+      if (tag) {
+        for await (const value of streamAudioWithTags(response.body, options)) await writeChunk(value);
+      } else {
+        const reader = response.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await writeChunk(value);
+        }
+      }
+    } else {
       const buf = new Uint8Array(await response.arrayBuffer());
-      if (buf.length) {
+      if (tag) {
+        const body = new Response(buf).body;
+        if (body) {
+          for await (const value of streamAudioWithTags(body, options)) await writeChunk(value);
+        } else if (buf.length) {
+          await sink.write(buf);
+          entry.loaded += buf.length;
+          recompute(task);
+          emitSoon();
+        }
+      } else if (buf.length) {
         await sink.write(buf);
         entry.loaded += buf.length;
         recompute(task);
         touchSpeed(task);
         emitSoon();
-      }
-    } else {
-      const reader = response.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (task._cancel) throw abortError();
-        if (value && value.length) {
-          await sink.write(value);
-          entry.loaded += value.length;
-          recompute(task);
-          touchSpeed(task);
-          emitSoon();
-        }
       }
     }
     if (task._cancel) throw abortError();
@@ -493,22 +511,44 @@ async function runFilesTask(task, picked, prepare) {
           if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
           const headerLen = Number(response.headers.get('content-length') || 0);
           if (headerLen > 0) ui.total = headerLen;
-          if (!response.body) {
-            const buf = new Uint8Array(await response.arrayBuffer());
-            if (buf.length) { await sink.write(buf); ui.loaded += buf.length; }
+          const writeChunk = async (value) => {
+            if (task._cancel) throw abortError();
+            if (!value || !value.length) return;
+            await sink.write(value);
+            ui.loaded += value.length;
+            recompute(task);
+            touchSpeed(task);
+            emitSoon();
+          };
+          const options = { filename: file.name, tag: file.tag, signal: controller.signal };
+          if (response.body) {
+            if (file.tag) {
+              for await (const value of streamAudioWithTags(response.body, options)) await writeChunk(value);
+            } else {
+              const reader = response.body.getReader();
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                await writeChunk(value);
+              }
+            }
           } else {
-            const reader = response.body.getReader();
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (task._cancel) throw abortError();
-              if (value && value.length) {
-                await sink.write(value);
-                ui.loaded += value.length;
+            const buf = new Uint8Array(await response.arrayBuffer());
+            if (file.tag) {
+              const tagBody = new Response(buf).body;
+              if (tagBody) {
+                for await (const value of streamAudioWithTags(tagBody, options)) await writeChunk(value);
+              } else if (buf.length) {
+                await sink.write(buf);
+                ui.loaded += buf.length;
                 recompute(task);
-                touchSpeed(task);
                 emitSoon();
               }
+            } else if (buf.length) {
+              await sink.write(buf);
+              ui.loaded += buf.length;
+              recompute(task);
+              emitSoon();
             }
           }
         }

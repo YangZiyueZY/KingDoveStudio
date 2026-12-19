@@ -84,6 +84,17 @@ function cleanTrackBase(song) {
   return safeName(song && song.name, 'song') + ' - ' + safeName((song && song.artists) || '未知歌手', '未知歌手');
 }
 
+function audioTagOf(song, lyric, fallbackCover) {
+  const cover = (song && song.picUrl) || fallbackCover || '';
+  return {
+    title: String((song && song.name) || ''),
+    artist: String((song && song.artists) || '未知歌手'),
+    album: String((song && song.album) || ''),
+    lyrics: lyricFileText(lyric),
+    coverUrl: cover ? proxyImg(cover) : '',
+  };
+}
+
 function looksLikeSource(text) {
   const value = String(text || '').trim();
   if (/^\d+$/.test(value)) return true;
@@ -216,8 +227,8 @@ export function initNetease() {
       '<div class="bs-track-main"><span class="bs-track-name">' + esc(song.name) + '</span><span class="bs-track-sub ef-field">' + esc(artist) + (song.album ? ' / ' + esc(song.album) : '') + '</span></div>' +
       '<span class="bs-track-dur ef-field">' + esc(fmtMs(song.duration)) + '</span>' +
       '<div class="bs-track-acts">' +
-        '<button class="ef-btn small" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面用浏览器默认播放器直接播放">试听</button>' +
-        '<button class="ef-btn small" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载">转发下载</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面播放（自绘播放器）">试听</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载，并把封面/歌词写入音频元数据">转发下载</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
       '</div>' +
@@ -252,8 +263,8 @@ export function initNetease() {
           '<h3 class="bs-song-name">' + esc(song.name) + '</h3>' +
           '<ul class="ef-facts ef-field"><li>' + esc(song.artists || '未知歌手') + '</li><li>' + esc(song.album || '未知专辑') + '</li><li>' + esc(fmtMs(song.duration)) + '</li><li>所选音质 ' + esc(meta.label) + '</li></ul>' +
           '<p class="ef-actions">' +
-            '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面用浏览器默认播放器直接播放">试听</button>' +
-            '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载">转发下载</button>' +
+            '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面播放（自绘播放器）">试听</button>' +
+            '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载，并把封面/歌词写入音频元数据">转发下载</button>' +
             '<button class="ef-btn" type="button" data-ne-action="zip" data-id="' + esc(song.id) + '" title="打包本曲为 ZIP，包含歌词与封面（若可用）">ZIP（含封面/歌词）</button>' +
             '<button class="ef-btn" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
             '<button class="ef-btn" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
@@ -299,9 +310,8 @@ export function initNetease() {
           '<ul class="ef-facts ef-field">' + facts.map((fact) => '<li>' + esc(fact) + '</li>').join('') + '</ul>' +
           descHtml +
           '<p class="ef-actions">' +
-            '<button class="ef-btn go" type="button" data-ne-bulk="zip" disabled>ZIP 打包选中</button>' +
-            '<button class="ef-btn" type="button" data-ne-bulk="download" disabled title="逐个保存音频；勾选「附带封面与歌词」时同时保存歌词与封面">逐文件下载选中</button>' +
-            '<label class="bs-extras" title="ZIP：歌词和封面放进压缩包；逐文件：额外保存同名 .lrc 与封面图片"><input class="bs-check" type="checkbox" id="ne-extras" checked><span>附带封面与歌词</span></label>' +
+            '<button class="ef-btn go" type="button" data-ne-bulk="zip" disabled title="打包为 ZIP；歌词与封面作为独立文件放进压缩包">ZIP 打包选中</button>' +
+            '<button class="ef-btn" type="button" data-ne-bulk="download" disabled title="逐个保存音频；封面与歌词写入音频元数据（MP3/FLAC）">逐文件下载选中</button>' +
             '<button class="ef-btn small" type="button" data-ne-bulk="select-all">全选</button>' +
             '<span class="ef-field bs-selected" id="ne-selected-count" role="status">已选 0 / ' + tracks.length + ' 首</span>' +
           '</p>' +
@@ -474,16 +484,24 @@ export function initNetease() {
     try {
       const data = await fetchSongUrl(song);
       if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+      const lyrics = await fetchNeteaseLyrics([song.id]);
+      const lyric = lyrics.get(Number(song.id)) || null;
+      const fallbackCover = (state.album && state.album.cover) || (state.playlist && state.playlist.cover) || '';
       const filename = cleanTrackBase(song) + '.' + audioExtOf(data.type, data.proxyUrl);
       setNotice(notice, '');
-      await startFileTask({ title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'), filename, url: data.proxyUrl, size: Number(data.size) || 0 });
+      await startFileTask({
+        title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'),
+        filename,
+        url: data.proxyUrl,
+        size: Number(data.size) || 0,
+        tag: audioTagOf(song, lyric, fallbackCover),
+      });
     } catch (error) {
       setNotice(notice, error && error.message ? error.message : String(error), '下载失败');
     } finally {
       setBusy(button, false);
     }
   }
-
 
   async function zipSong(song, button) {
     if (!song) return;
@@ -561,8 +579,8 @@ export function initNetease() {
   }
 
   function extrasEnabled() {
-    const box = document.getElementById('ne-extras');
-    return box ? Boolean(box.checked) : true;
+    // 封面/歌词始终附带：逐文件写入音频元数据，ZIP 作为独立文件；两种方式由按钮切换。
+    return true;
   }
 
   async function downloadSelected() {
@@ -572,7 +590,6 @@ export function initNetease() {
       setNotice(notice, '一次最多下载 500 首，请减少勾选后再试。', '数量过多');
       return;
     }
-    const includeExtras = extrasEnabled();
     const isPlaylist = state.mode === 'playlist';
     const collName = (isPlaylist ? (state.playlist && state.playlist.name) : (state.album && state.album.name)) || '网易云';
     const collCover = (isPlaylist ? (state.playlist && state.playlist.cover) : (state.album && state.album.cover)) || (songs[0] && songs[0].picUrl) || '';
@@ -584,14 +601,10 @@ export function initNetease() {
       prepare: async ({ signal }) => {
         const data = await fetchNeteaseUrls(ids, level, signal);
         const byId = new Map((data.items || []).map((item) => [Number(item.id), item]));
-        const lyrics = includeExtras ? await fetchNeteaseLyrics(ids, signal) : new Map();
+        const lyrics = await fetchNeteaseLyrics(ids, signal);
         const files = [];
         const failed = [];
         let audioCount = 0;
-        // 集合封面单独保存一份；歌曲封面对专辑去重，对歌单则按曲目保存。
-        if (includeExtras && collCover) {
-          files.push({ name: (isPlaylist ? '歌单封面.jpg' : '专辑封面.jpg'), url: proxyImg(collCover), size: 0, optional: true });
-        }
         let index = 0;
         for (const song of songs) {
           index += 1;
@@ -599,15 +612,13 @@ export function initNetease() {
           if (!item || !item.proxyUrl || item.error) { failed.push(song.name); continue; }
           const baseName = String(index).padStart(2, '0') + ' - ' + cleanTrackBase(song);
           const name = baseName + '.' + audioExtOf(item.type, item.proxyUrl);
-          files.push({ name, url: item.proxyUrl, size: Number(item.size) || 0 });
+          files.push({
+            name,
+            url: item.proxyUrl,
+            size: Number(item.size) || 0,
+            tag: audioTagOf(song, lyrics.get(Number(song.id)), collCover),
+          });
           audioCount += 1;
-          if (includeExtras) {
-            const lyricText = lyricFileText(lyrics.get(Number(song.id)));
-            if (lyricText) files.push({ name: baseName + '.lrc', text: lyricText });
-            if (song.picUrl && song.picUrl !== collCover) {
-              files.push({ name: baseName + ' - cover.jpg', url: proxyImg(song.picUrl), size: 0, optional: true });
-            }
-          }
         }
         if (failed.length) toast(failed.length + ' 首暂无可用音源，已跳过：' + failed.slice(0, 3).join('、') + (failed.length > 3 ? ' 等' : ''), 3600);
         if (!audioCount) throw new Error('选中的歌曲都没有可用音源（可能无版权或当前音质需要会员）');
