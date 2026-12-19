@@ -351,7 +351,7 @@ export async function getNeteasePlaylist(env: Env, cookie: string, id: number): 
   return {
     id: Number(playlist.id) || id,
     name: str(playlist.name),
-    cover: str(playlist.coverImgUrl),
+    cover: toHttpsUrl(playlist.coverImgUrl) || tracks[0]?.picUrl || '',
     creator: str(playlist.creator?.nickname),
     trackCount: Number.isFinite(trackCount) ? trackCount : trackIds.length,
     description: str(playlist.description),
@@ -369,10 +369,11 @@ export async function getNeteaseAlbum(env: Env, cookie: string, id: number): Pro
   ensureApiOk('获取专辑详情', data, '专辑不存在或已下架');
   const album = data?.album;
   if (!album || typeof album !== 'object') throw new HttpError('专辑不存在或已下架', 404, 'not_found');
-  const cover = toHttpsUrl(album.picUrl) || getPicUrl(album.pic);
+  const fallbackCover = toHttpsUrl(album.picUrl) || getPicUrl(album.pic);
   const songs = (Array.isArray(data?.songs) ? data.songs : [])
-    .map((raw: any) => normalizeSong(raw, cover))
+    .map((raw: any) => normalizeSong(raw, fallbackCover))
     .filter((song: NeteaseSong) => song.id > 0);
+  const cover = fallbackCover || songs[0]?.picUrl || '';
   const publishTime = Number(album.publishTime);
   return {
     id: Number(album.id) || id,

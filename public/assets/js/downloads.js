@@ -483,25 +483,32 @@ async function runFilesTask(task, picked, prepare) {
         sink = blobSink(ui.name);
       }
       try {
-        const response = await fetch(file.url, { signal: controller.signal, credentials: 'same-origin' });
-        if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
-        const headerLen = Number(response.headers.get('content-length') || 0);
-        if (headerLen > 0) ui.total = headerLen;
-        if (!response.body) {
-          const buf = new Uint8Array(await response.arrayBuffer());
-          if (buf.length) { await sink.write(buf); ui.loaded += buf.length; }
+        if (file.text !== undefined) {
+          const bytes = new TextEncoder().encode(String(file.text));
+          await sink.write(bytes);
+          ui.total = bytes.length;
+          ui.loaded = bytes.length;
         } else {
-          const reader = response.body.getReader();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (task._cancel) throw abortError();
-            if (value && value.length) {
-              await sink.write(value);
-              ui.loaded += value.length;
-              recompute(task);
-              touchSpeed(task);
-              emitSoon();
+          const response = await fetch(file.url, { signal: controller.signal, credentials: 'same-origin' });
+          if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
+          const headerLen = Number(response.headers.get('content-length') || 0);
+          if (headerLen > 0) ui.total = headerLen;
+          if (!response.body) {
+            const buf = new Uint8Array(await response.arrayBuffer());
+            if (buf.length) { await sink.write(buf); ui.loaded += buf.length; }
+          } else {
+            const reader = response.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (task._cancel) throw abortError();
+              if (value && value.length) {
+                await sink.write(value);
+                ui.loaded += value.length;
+                recompute(task);
+                touchSpeed(task);
+                emitSoon();
+              }
             }
           }
         }
@@ -512,6 +519,13 @@ async function runFilesTask(task, picked, prepare) {
         ui.status = 'done';
       } catch (error) {
         await sink.abort();
+        if (!task._cancel && file.optional) {
+          ui.status = 'skipped';
+          ui.loaded = 0;
+          recompute(task);
+          emitSoon();
+          continue;
+        }
         ui.status = task._cancel ? 'cancelled' : 'error';
         throw error;
       }
@@ -523,9 +537,11 @@ async function runFilesTask(task, picked, prepare) {
     task.finishedAt = Date.now();
     task.speed = 0;
     task.progress = 1;
+    const doneFiles = task.entries.filter((entry) => entry.status === 'done').length;
+    const skippedFiles = task.entries.filter((entry) => entry.status === 'skipped').length;
     toast(picked.mode === 'dir'
-      ? '已保存 ' + files.length + ' 个文件到「' + (picked.handle.name || '所选文件夹') + '」'
-      : '已下载 ' + files.length + ' 个文件', 2600);
+      ? '已保存 ' + doneFiles + ' 个文件到「' + (picked.handle.name || '所选文件夹') + '」' + (skippedFiles ? '，跳过 ' + skippedFiles + ' 个可选文件' : '')
+      : '已下载 ' + doneFiles + ' 个文件' + (skippedFiles ? '，跳过 ' + skippedFiles + ' 个可选文件' : ''), 2600);
   } catch (error) {
     if (task._cancel || (error && error.name === 'AbortError')) {
       for (const ui of task.entries) if (ui.status === 'running' || ui.status === 'queued') ui.status = 'cancelled';
