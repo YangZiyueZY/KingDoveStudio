@@ -483,7 +483,12 @@ body { min-height: 100dvh; }
 
 .bs-now .ef-field { overflow-wrap: anywhere; }
 
-.bs-preview-panel audio { display: block; width: 100%; min-width: 0; }
+.bs-player-open { align-items: center; }
+
+.bs-player-open .ef-field {
+  flex: 1 1 11rem;
+  line-height: 1.55;
+}
 
 .bs-lyrics {
   padding-top: 0.45rem;

@@ -30,6 +30,21 @@ function contentDisposition(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
 }
 
+/** 浏览器内联播放音频时确保 MIME 正确，否则部分 CDN 返回 octet-stream 会导致浏览器下载而不是打开播放器。 */
+function inlineAudioContentType(filename: string): string {
+  const ext = (/\.([a-z0-9]{1,6})$/i.exec(filename || '')?.[1] || '').toLowerCase();
+  const map: Record<string, string> = {
+    mp3: 'audio/mpeg',
+    flac: 'audio/flac',
+    m4a: 'audio/mp4',
+    mp4: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    wav: 'audio/wav',
+  };
+  return map[ext] || '';
+}
+
 export interface ProxyFetchTarget {
   url: string;
   service: string;
@@ -112,6 +127,10 @@ export async function proxyFetch(
   for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
     const value = upstream.headers.get(name);
     if (value) out.set(name, value);
+  }
+  if (!target.download && target.kind === 'audio') {
+    const inlineType = inlineAudioContentType(target.filename || '');
+    if (inlineType) out.set('content-type', inlineType);
   }
   if (upstream.headers.get('content-encoding')) out.delete('content-length');
   if (target.download) out.set('content-disposition', contentDisposition(target.filename || 'download'));

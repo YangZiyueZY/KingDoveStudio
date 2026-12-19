@@ -133,9 +133,9 @@ function buildAudioFilename(requestedName: string, id: number, type: string): st
 }
 
 /** 只有 https:// 地址才签代理；否则返回空字符串。 */
-async function signAudioProxy(env: Env, url: string, filename: string): Promise<string> {
+async function signAudioProxy(env: Env, url: string, filename: string, download = true): Promise<string> {
   if (!/^https:\/\//i.test(url)) return '';
-  return signProxyUrl(env, { url, service: SERVICE, kind: 'audio', filename, download: true });
+  return signProxyUrl(env, { url, service: SERVICE, kind: 'audio', filename, download });
 }
 
 async function mapLimit<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -201,11 +201,14 @@ async function handleUrl(request: Request, env: Env): Promise<HandlerResult> {
   const actualLevel = item.level || level;
   const filename = buildAudioFilename(requestedName, id, type);
   const proxyUrl = await signAudioProxy(env, item.url, filename);
+  // 试听走浏览器默认播放器：内联流（无 attachment 头），不强制下载。
+  const playUrl = await signAudioProxy(env, item.url, filename, false);
   const data: Record<string, unknown> = {
     id,
     level: actualLevel,
     url: item.url,
     proxyUrl,
+    playUrl,
     size: item.size,
     br: item.br,
     type,
