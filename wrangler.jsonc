@@ -7,7 +7,9 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "none",
-    "run_worker_first": ["/api/*", "/admin", "/admin/"]
+    // 只让 /api/* 进入 Worker；/admin 由 Assets 的 html_handling 直接映射到 admin.html，
+    // 否则 Worker 内再 fetch /admin.html 会被 Assets 再次 307 回 /admin，形成重定向循环。
+    "run_worker_first": ["/api/*"]
   },
   // 生产 KV：betterstudio-kv
   "kv_namespaces": [
