@@ -756,8 +756,8 @@ export function initNetease() {
     const hasTracks = state.tracks.length > 0;
     const playing = hasSrc && !audio.paused;
     playBtn.disabled = !hasSrc && !hasTracks;
-    playIcon.hidden = playing;
-    pauseIcon.hidden = !playing;
+    playIcon.toggleAttribute('hidden', playing);
+    pauseIcon.toggleAttribute('hidden', !playing);
     playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
     playBtn.title = playing ? '暂停' : '播放';
     prevBtn.disabled = idx <= 0;
@@ -799,8 +799,8 @@ export function initNetease() {
     muteBtn.setAttribute('aria-pressed', String(audio.muted));
     muteBtn.setAttribute('aria-label', audio.muted ? '取消静音' : '静音');
     muteBtn.title = audio.muted ? '取消静音' : '静音';
-    volOnIcon.hidden = silent;
-    volOffIcon.hidden = !silent;
+    volOnIcon.toggleAttribute('hidden', silent);
+    volOffIcon.toggleAttribute('hidden', !silent);
   }
 
   function highlightLyric(current) {
