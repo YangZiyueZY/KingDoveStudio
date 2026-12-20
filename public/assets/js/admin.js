@@ -778,8 +778,8 @@ function updateDiagnosticsToolbar() {
     if (state.diagnosticsLoading) refresh.setAttribute('aria-busy', 'true');
     else refresh.removeAttribute('aria-busy');
   }
-  $('input[name="diag-status"]').forEach(function (radio) { radio.checked = radio.value === state.diagStatus; });
-  $('input[name="diag-service"]').forEach(function (radio) { radio.checked = radio.value === state.diagService; });
+  $$('input[name="diag-status"]').forEach(function (radio) { radio.checked = radio.value === state.diagStatus; });
+  $$('input[name="diag-service"]').forEach(function (radio) { radio.checked = radio.value === state.diagService; });
   const input = $('#diagQuery');
   if (input && document.activeElement !== input) input.value = state.diagQuery;
 }
