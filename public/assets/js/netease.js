@@ -406,6 +406,16 @@ export function initNetease() {
     return data;
   }
 
+  // 请求音质与上游实际返回不同（例如没有黑胶 SVIP，或曲目没有该档音源）时，给出明确解释。
+  function qualityFallbackNote(data) {
+    const requested = String(state.level || '');
+    const actual = String((data && data.level) || requested);
+    if (!data || !requested || actual === requested) return '';
+    const requestedLabel = neteaseLevelMeta(requested).label;
+    const actualLabel = data.qualityLabel || neteaseLevelMeta(actual).label;
+    return '请求音质「' + requestedLabel + '」，上游实际返回「' + actualLabel + '」；超清母带 / 沉浸环绕声 / 杜比全景声需要黑胶 SVIP，且曲目本身要有对应音源。';
+  }
+
   // 「直链」：把上游地址（data.url）与 Worker 转发地址一起摆出来，让用户自己选。
   async function openSongDirect(song, button) {
     if (!song) return;
@@ -413,18 +423,24 @@ export function initNetease() {
     try {
       const data = await fetchSongUrl(song);
       if (!data || !data.url) throw new Error('该歌曲暂无可用直链（可能无版权或当前音质需要会员）');
+      const actualLevel = String(data.level || state.level);
+      const requestedLabel = neteaseLevelMeta(state.level).label;
+      const actualLabel = data.qualityLabel || neteaseLevelMeta(actualLevel).label;
+      const downgraded = actualLevel !== String(state.level);
+      const downgradeNote = qualityFallbackNote(data);
       const links = [{
-        label: '上游直链 · ' + (data.qualityLabel || neteaseLevelMeta(state.level).label) + (data.type ? ' · ' + String(data.type).toUpperCase() : ''),
+        label: '上游直链 · ' + actualLabel + (downgraded ? '（实际；请求 ' + requestedLabel + '）' : '') + (data.type ? ' · ' + String(data.type).toUpperCase() : ''),
         url: data.url,
         note: data.size ? fmtSize(data.size) : '',
       }];
       if (data.proxyUrl) {
         links.push({ label: 'Worker 转发（推荐）', url: new URL(data.proxyUrl, location.origin).href, note: '走 /api/proxy，支持进度、取消与保存位置' });
       }
+      if (downgradeNote) setNotice(notice, downgradeNote, '音质降级');
       openLinkDialog({
         eyebrow: 'Direct link',
         title: song.name + ' - ' + (song.artists || '未知歌手'),
-        desc: '直链是网易云上游地址，不经过本站代理，可能受 Referer / IP / 时效限制而失效；失败时请关闭本窗口改用「转发下载」。ZIP 打包仍必须走 Worker 转发。',
+        desc: '直链是网易云上游地址，不经过本站代理，可能受 Referer / IP / 时效限制而失效；失败时请关闭本窗口改用「转发下载」。ZIP 打包仍必须走 Worker 转发。' + (downgradeNote ? ' ' + downgradeNote : ''),
         links,
       });
     } catch (error) {
@@ -488,7 +504,8 @@ export function initNetease() {
       const lyric = lyrics.get(Number(song.id)) || null;
       const fallbackCover = (state.album && state.album.cover) || (state.playlist && state.playlist.cover) || '';
       const filename = cleanTrackBase(song) + '.' + audioExtOf(data.type, data.proxyUrl);
-      setNotice(notice, '');
+      const downgradeNote = qualityFallbackNote(data);
+      setNotice(notice, downgradeNote, downgradeNote ? '音质降级' : '提示');
       await startFileTask({
         title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'),
         filename,
