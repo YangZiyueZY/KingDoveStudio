@@ -12,6 +12,19 @@ export async function fetchUpstream(url: string, init: RequestInit = {}, timeout
 }
 
 export function getSetCookies(headers: Headers): string[] {
+  // EdgeOne relay 会用一个自定义头回传完整的 Set-Cookie 数组（部分运行时/网关只保留第一个）。
+  const relayList = headers.get('x-bili-set-cookie');
+  if (relayList) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(relayList));
+      if (Array.isArray(parsed)) {
+        const cookies = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+        if (cookies.length > 0) return cookies;
+      }
+    } catch (error) {
+      // 解析失败则回退到标准 Set-Cookie
+    }
+  }
   const anyHeaders = headers as unknown as { getSetCookie?: () => string[] };
   if (typeof anyHeaders.getSetCookie === 'function') return anyHeaders.getSetCookie();
   const raw = headers.get('set-cookie');

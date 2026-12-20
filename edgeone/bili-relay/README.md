@@ -44,4 +44,5 @@ edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas
 - 只转发白名单主机：`api.bilibili.com`、`passport.bilibili.com`、`comment.bilibili.com`、`b23.tv`、`bili2233.cn`、`www.bilibili.com`。
 - 只透传必要的 B 站请求头，不回显 Cookie。
 - 返回上游状态、Set-Cookie、响应体和 `x-bili-final-url`（供 b23 短链展开使用）。
+- 为规避 EdgeOne 运行时只保留第一个 Set-Cookie 的问题，relay 另外用 `x-bili-set-cookie` 头携带完整的 Set-Cookie 列表；Worker 的 `getSetCookies()` 优先读取该头。
 - 生产 Worker 使用自定义域 `bilibili-proxy.sumuxi.cfd`；`*.edgeone.dev` 预设域名在非中国大陆网络可直连，可作为备用。若需中国大陆直连，请给项目绑定自定义域名并配置 HTTPS 证书/备案。

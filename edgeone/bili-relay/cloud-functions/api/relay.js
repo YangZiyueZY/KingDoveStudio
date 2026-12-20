@@ -1,6 +1,7 @@
 // BetterStudio Bilibili API relay (EdgeOne Makers Cloud Function, Node.js 20).
 // Only authenticated, signed GET requests to a small Bilibili host allowlist are forwarded.
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import https from 'node:https';
 
 const ALLOWED_HOSTS = new Set([
   'api.bilibili.com',
@@ -11,6 +12,7 @@ const ALLOWED_HOSTS = new Set([
   'www.bilibili.com',
 ]);
 const MAX_SKEW_MS = 5 * 60 * 1000;
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 
 function fail(message, status) {
   return new Response(JSON.stringify({ error: message }), {
@@ -37,6 +39,44 @@ function sameSignature(expected, actual) {
   }
 }
 
+/**
+ * 用 Node https 而不是 fetch：EdgeOne 运行时里的 fetch 会丢掉重复的 Set-Cookie 头，
+ * 扫码成功后 SESSDATA 会丢，导致「登录成功但没有拿到 SESSDATA」。这里逐跳收集 raw set-cookie。
+ */
+function requestUpstream(target, headers, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    const collect = [];
+    let hops = 0;
+    const visit = (url) => {
+      let parsed;
+      try { parsed = new URL(url); } catch (error) { reject(error); return; }
+      if (parsed.protocol !== 'https:') { reject(new Error('https only')); return; }
+      const req = https.request(parsed, { method: 'GET', headers }, (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const setCookie = Array.isArray(res.headers['set-cookie'])
+            ? res.headers['set-cookie']
+            : (res.headers['set-cookie'] ? [res.headers['set-cookie']] : []);
+          for (const cookie of setCookie) collect.push(cookie);
+          const status = res.statusCode || 0;
+          const location = res.headers.location;
+          if (location && REDIRECT_STATUS.has(status) && hops < 5) {
+            hops += 1;
+            try { visit(new URL(location, url).toString()); } catch (error) { reject(error); }
+            return;
+          }
+          resolve({ status, headers: res.headers, body: Buffer.concat(chunks), setCookies: collect, finalUrl: url });
+        });
+      });
+      req.setTimeout(timeoutMs, () => req.destroy(new Error('upstream timeout')));
+      req.on('error', reject);
+      req.end();
+    };
+    visit(target);
+  });
+}
+
 export async function onRequest(context) {
   const request = context.request;
   if (request.method !== 'GET') return fail('method not allowed', 405);
@@ -51,7 +91,7 @@ export async function onRequest(context) {
   const expected = createHmac('sha256', secret).update(ts + '\n' + target).digest('hex');
   if (!sameSignature(expected, signature)) return fail('bad signature', 401);
 
-  const headers = new Headers();
+  const requestHeaders = {};
   const pairs = [
     ['x-bili-cookie', 'cookie'],
     ['x-bili-ua', 'user-agent'],
@@ -62,28 +102,32 @@ export async function onRequest(context) {
   ];
   for (const [incoming, outgoing] of pairs) {
     const value = request.headers.get(incoming);
-    if (value) headers.set(outgoing, value);
+    if (value) requestHeaders[outgoing] = value;
   }
-  if (!headers.get('user-agent')) headers.set('user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36');
+  if (!requestHeaders['user-agent']) requestHeaders['user-agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
 
   let upstream;
   try {
-    upstream = await fetch(target, { method: 'GET', headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    upstream = await requestUpstream(target, requestHeaders);
   } catch (error) {
     return fail('upstream fetch failed', 502);
   }
 
-  const body = await upstream.arrayBuffer();
   const outHeaders = new Headers();
   const skip = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'set-cookie']);
-  for (const [name, value] of upstream.headers) {
+  for (const [name, value] of Object.entries(upstream.headers)) {
     if (skip.has(name.toLowerCase())) continue;
-    outHeaders.set(name, value);
+    if (Array.isArray(value)) {
+      for (const item of value) outHeaders.append(name, String(item));
+    } else if (value !== undefined) {
+      outHeaders.set(name, String(value));
+    }
   }
-  const setCookies = typeof upstream.headers.getSetCookie === 'function' ? upstream.headers.getSetCookie() : [];
-  for (const cookie of setCookies) outHeaders.append('set-cookie', cookie);
+  for (const cookie of upstream.setCookies) outHeaders.append('set-cookie', cookie);
+  // 某些运行时/网关只保留第一个 Set-Cookie；用自定义头把完整列表带过去，Worker 端优先读取。
+  outHeaders.set('x-bili-set-cookie', encodeURIComponent(JSON.stringify(upstream.setCookies)));
   outHeaders.set('cache-control', 'no-store');
-  outHeaders.set('x-bili-final-url', encodeURIComponent(upstream.url || target));
+  outHeaders.set('x-bili-final-url', encodeURIComponent(upstream.finalUrl || target));
   outHeaders.set('x-bili-relay', 'edgeone');
-  return new Response(body, { status: upstream.status, headers: outHeaders });
+  return new Response(new Uint8Array(upstream.body), { status: upstream.status, headers: outHeaders });
 }
