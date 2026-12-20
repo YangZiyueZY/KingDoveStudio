@@ -57,16 +57,25 @@ export interface AccountMeta {
   verifyMessage?: string;
 }
 
+export interface Announcement {
+  title: string;
+  content: string;
+  active: boolean;
+  updatedAt: number;
+}
+
 export interface Settings {
   site: { title: string };
   netease: { enabled: boolean; defaultLevel: NeteaseLevel };
   bilibili: { enabled: boolean; defaultQn: number };
+  announcement: Announcement;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   site: { title: 'BetterStudio' },
   netease: { enabled: true, defaultLevel: 'lossless' },
   bilibili: { enabled: true, defaultQn: 80 },
+  announcement: { title: '', content: '', active: false, updatedAt: 0 },
 };
 
 export interface ApiOk<T> { ok: true; data: T }

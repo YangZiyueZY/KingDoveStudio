@@ -267,7 +267,7 @@ function setNav(view) {
 
 function viewFromHash() {
   const raw = String(location.hash || '').replace('#', '');
-  if (raw === 'accounts' || raw === 'settings' || raw === 'overview' || raw === 'diagnostics') return raw;
+  if (raw === 'accounts' || raw === 'settings' || raw === 'overview' || raw === 'diagnostics' || raw === 'announcement') return raw;
   return 'overview';
 }
 
@@ -337,6 +337,8 @@ function enterConsole() {
   hideAccLoadError();
   hideNotice($('#settingsError'));
   hideSettingsLoadError();
+  hideNotice($('#annError'));
+  hideAnnouncementLoadError();
   clearAccountForms();
   const initialView = viewFromHash();
   if (location.hash !== '#' + initialView) {
@@ -376,7 +378,7 @@ async function logout() {
 
 function applyView(view) {
   if (!state.authenticated) return;
-  const target = (view === 'accounts' || view === 'settings' || view === 'diagnostics') ? view : 'overview';
+  const target = (view === 'accounts' || view === 'settings' || view === 'diagnostics' || view === 'announcement') ? view : 'overview';
   state.view = target;
   $$('.view').forEach(function (section) {
     section.hidden = section.dataset.view !== target;
@@ -1645,10 +1647,73 @@ function setSettingsControlsDisabled(disabled) {
   });
 }
 
+function hideAnnouncementLoadError() {
+  const wrap = $('#annLoadErrorWrap');
+  if (wrap) wrap.hidden = true;
+}
+function showAnnouncementLoadError(message) {
+  const wrap = $('#annLoadErrorWrap');
+  const text = $('#annLoadError');
+  if (text) text.textContent = message;
+  if (wrap) wrap.hidden = false;
+}
+function setAnnouncementControlsDisabled(disabled) {
+  const fieldset = $('#announcementFieldset');
+  if (fieldset) fieldset.disabled = !!disabled;
+  ['#annPublish', '#annWithdraw'].forEach(function (sel) {
+    const el = $(sel);
+    if (el) el.disabled = !!disabled;
+  });
+}
+function updateAnnouncementPreview() {
+  const titleEl = $('#annTitleInput');
+  const contentEl = $('#annContentInput');
+  const title = titleEl ? String(titleEl.value || '').trim() : '';
+  const content = contentEl ? String(contentEl.value || '').trim() : '';
+  const previewTitle = $('#annPreviewTitleText');
+  const previewBody = $('#annPreviewBody');
+  if (previewTitle) previewTitle.textContent = title || '公告标题';
+  if (previewBody) previewBody.textContent = content || '公告正文会显示在这里。';
+}
+function fillAnnouncementForm(settings) {
+  const form = $('#announcementForm');
+  if (!form || !settings) return;
+  const ann = settings.announcement && typeof settings.announcement === 'object' ? settings.announcement : {};
+  const titleEl = $('#annTitleInput');
+  const contentEl = $('#annContentInput');
+  if (titleEl) titleEl.value = typeof ann.title === 'string' ? ann.title : '';
+  if (contentEl) contentEl.value = typeof ann.content === 'string' ? ann.content : '';
+  const active = ann.active === true;
+  const hasText = !!(String(ann.title || '').trim() || String(ann.content || '').trim());
+  const status = $('#annStatus');
+  if (status) status.textContent = active ? '当前：已发布（用户进入工作台会看到弹窗）' : (hasText ? '当前：已下线（用户不会看到弹窗）' : '当前：未发布');
+  const updated = $('#annUpdated');
+  if (updated) {
+    if (ann.updatedAt) { updated.textContent = '更新 ' + fmtTs(ann.updatedAt); updated.hidden = false; }
+    else updated.hidden = true;
+  }
+  const meta = $('#annPreviewMeta');
+  if (meta) {
+    const parts = [active ? '已发布' : (hasText ? '已下线' : '未发布')];
+    if (ann.updatedAt) parts.push('更新 ' + fmtTs(ann.updatedAt));
+    meta.textContent = parts.join(' · ');
+  }
+  const fieldset = $('#announcementFieldset');
+  if (fieldset) fieldset.disabled = false;
+  const publish = $('#annPublish');
+  if (publish) publish.disabled = false;
+  const withdraw = $('#annWithdraw');
+  if (withdraw) withdraw.disabled = !active;
+  const loading = $('#annLoading');
+  if (loading) loading.hidden = true;
+  updateAnnouncementPreview();
+}
+
 function normalizeSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const ne = d.netease && typeof d.netease === 'object' ? d.netease : {};
   const bl = d.bilibili && typeof d.bilibili === 'object' ? d.bilibili : {};
+  const an = d.announcement && typeof d.announcement === 'object' ? d.announcement : {};
   const qn = Number(bl.defaultQn);
   return {
     site: d.site && typeof d.site === 'object' ? d.site : {},
@@ -1659,6 +1724,12 @@ function normalizeSettings(data) {
     bilibili: {
       enabled: bl.enabled !== false,
       defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80
+    },
+    announcement: {
+      title: typeof an.title === 'string' ? an.title : '',
+      content: typeof an.content === 'string' ? an.content : '',
+      active: an.active === true,
+      updatedAt: Number(an.updatedAt) > 0 ? Number(an.updatedAt) : 0
     }
   };
 }
@@ -1706,10 +1777,14 @@ async function loadSettings() {
   state.settingsLoading = true;
   state.settingsError = '';
   hideSettingsLoadError();
+  hideAnnouncementLoadError();
   const loadingLabel = $('#settingsLoading');
+  const annLoading = $('#annLoading');
   if (!hadData) {
     if (loadingLabel) loadingLabel.hidden = false;
+    if (annLoading) annLoading.hidden = false;
     setSettingsControlsDisabled(true);
+    setAnnouncementControlsDisabled(true);
   }
   try {
     const data = await api('/api/admin/settings');
@@ -1717,20 +1792,28 @@ async function loadSettings() {
     state.settings = normalizeSettings(data);
     state.settingsError = '';
     fillSettingsForm(state.settings);
+    fillAnnouncementForm(state.settings);
     if (loadingLabel) loadingLabel.hidden = true;
+    if (annLoading) annLoading.hidden = true;
     setSettingsControlsDisabled(false);
   } catch (err) {
     if (seq !== seqSettings || gen !== authGen) return;
     state.settingsError = (err && err.message) || '读取设置失败。';
     if (loadingLabel) loadingLabel.hidden = true;
+    if (annLoading) annLoading.hidden = true;
   } finally {
     if (seq === seqSettings && gen === authGen) {
       state.settingsLoading = false;
       if (state.settingsError) {
         showSettingsLoadError(state.settingsError);
-        if (!state.settings) setSettingsControlsDisabled(true);
+        showAnnouncementLoadError(state.settingsError);
+        if (!state.settings) {
+          setSettingsControlsDisabled(true);
+          setAnnouncementControlsDisabled(true);
+        }
       } else {
         hideSettingsLoadError();
+        hideAnnouncementLoadError();
       }
       updateServiceStatus();
     }
@@ -1804,6 +1887,94 @@ function onSettingsReset() {
   }
 }
 
+async function onAnnouncementSubmit(event) {
+  event.preventDefault();
+  if (!state.settings) return;
+  const form = event.currentTarget;
+  const button = $('#annPublish');
+  const notice = $('#annError');
+  const titleEl = form.querySelector('[name="title"]');
+  const contentEl = form.querySelector('[name="content"]');
+  const title = titleEl ? String(titleEl.value || '').trim() : '';
+  const content = contentEl ? String(contentEl.value || '').replace(/\r\n?/g, '\n').trim() : '';
+  hideNotice(notice);
+  if (!title) {
+    showNotice(notice, '请填写公告标题。', '出错');
+    if (titleEl) titleEl.focus();
+    return;
+  }
+  if (title.length > 100) {
+    showNotice(notice, '公告标题不能超过 100 个字符。', '出错');
+    if (titleEl) titleEl.focus();
+    return;
+  }
+  if (!content) {
+    showNotice(notice, '请填写公告正文。', '出错');
+    if (contentEl) contentEl.focus();
+    return;
+  }
+  if (content.length > 4000) {
+    showNotice(notice, '公告正文不能超过 4000 个字符。', '出错');
+    if (contentEl) contentEl.focus();
+    return;
+  }
+  if (button.getAttribute('aria-busy') === 'true') return;
+  button.setAttribute('aria-busy', 'true');
+  let done = false;
+  try {
+    const data = await api('/api/admin/settings', {
+      method: 'POST',
+      body: { announcement: { title, content, active: true } }
+    });
+    state.settings = normalizeSettings(data);
+    fillSettingsForm(state.settings);
+    fillAnnouncementForm(state.settings);
+    hideAnnouncementLoadError();
+    hideNotice(notice);
+    toast('公告已发布');
+    flashDone(button, '已发布');
+    done = true;
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showNotice(notice, (err && err.message) || '发布失败，请重试。', '出错');
+    }
+  } finally {
+    if (!done && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+async function onAnnouncementWithdraw() {
+  if (!state.settings) return;
+  const button = $('#annWithdraw');
+  const notice = $('#annError');
+  if (button && button.disabled) return;
+  if (!window.confirm('确定下线当前公告？下线后，工作台不会再弹出此公告。')) return;
+  hideNotice(notice);
+  if (button.getAttribute('aria-busy') === 'true') return;
+  button.setAttribute('aria-busy', 'true');
+  let done = false;
+  try {
+    const data = await api('/api/admin/settings', {
+      method: 'POST',
+      body: { announcement: { active: false } }
+    });
+    state.settings = normalizeSettings(data);
+    fillSettingsForm(state.settings);
+    fillAnnouncementForm(state.settings);
+    hideAnnouncementLoadError();
+    hideNotice(notice);
+    toast('公告已下线');
+    flashDone(button, '已下线');
+    done = true;
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      showNotice(notice, (err && err.message) || '下线失败，请重试。', '出错');
+    }
+  } finally {
+    if (!done && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
 /* ---------- 事件绑定与启动 ---------- */
 
 function bindEvents() {
@@ -1850,6 +2021,17 @@ function bindEvents() {
   if (settingsReset) settingsReset.addEventListener('click', onSettingsReset);
   const settingsRetry = $('#settingsRetry');
   if (settingsRetry) settingsRetry.addEventListener('click', function () { loadSettings(); });
+
+  const announcementForm = $('#announcementForm');
+  if (announcementForm) announcementForm.addEventListener('submit', onAnnouncementSubmit);
+  const annWithdraw = $('#annWithdraw');
+  if (annWithdraw) annWithdraw.addEventListener('click', onAnnouncementWithdraw);
+  const annRetry = $('#annRetry');
+  if (annRetry) annRetry.addEventListener('click', function () { loadSettings(); });
+  ['#annTitleInput', '#annContentInput'].forEach(function (sel) {
+    const el = $(sel);
+    if (el) el.addEventListener('input', updateAnnouncementPreview);
+  });
 
   $$('input[name="diag-status"]').forEach(function (radio) {
     radio.addEventListener('change', function () {

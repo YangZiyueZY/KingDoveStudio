@@ -168,8 +168,9 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 
 用量与设置：
 - `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`。
-- `GET /api/admin/settings` → `ok(await getSettings(env))`。
-- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string }, bilibili?: { enabled?:boolean, defaultQn?:number } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`defaultQn` 必须为正整数），`saveSettings` 后返回 `ok(settings)`。
+- `GET /api/admin/settings` → `ok(await getSettings(env))`，包含 `announcement: { title, content, active, updatedAt }`。
+- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string }, bilibili?: { enabled?:boolean, defaultQn?:number }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`defaultQn` 必须为正整数；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`。公告内容/状态变化时 `updatedAt` 递增，作为弹窗版本号。
+- `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`）。
 
 ## 前端约定（主工作台 + 管理后台）
 

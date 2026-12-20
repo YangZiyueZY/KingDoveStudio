@@ -404,6 +404,41 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
     }
     patch.bilibili = next;
   }
+  if (body.announcement !== undefined) {
+    const raw = body.announcement;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return fail('公告设置格式不正确', 400, 'bad_settings');
+    }
+    const input = raw as Record<string, unknown>;
+    const next: { title?: string; content?: string; active?: boolean; updatedAt?: number } = {};
+    if (input.title !== undefined) {
+      if (typeof input.title !== 'string') return fail('公告标题必须为文本', 400, 'bad_announcement');
+      const title = input.title.trim();
+      if (title.length > 100) return fail('公告标题不能超过 100 个字符', 400, 'bad_announcement');
+      next.title = title;
+    }
+    if (input.content !== undefined) {
+      if (typeof input.content !== 'string') return fail('公告正文必须为文本', 400, 'bad_announcement');
+      const content = input.content.replace(/\r\n?/g, '\n').trim();
+      if (content.length > 4000) return fail('公告正文不能超过 4000 个字符', 400, 'bad_announcement');
+      next.content = content;
+    }
+    if (input.active !== undefined) {
+      if (typeof input.active !== 'boolean') return fail('公告 active 必须为布尔值', 400, 'bad_announcement');
+      next.active = input.active;
+    }
+    const current = await getSettings(env);
+    const mergedTitle = next.title !== undefined ? next.title : current.announcement.title;
+    const mergedContent = next.content !== undefined ? next.content : current.announcement.content;
+    if (next.active === true && (!mergedTitle || !mergedContent)) {
+      return fail('发布公告需要填写标题和正文', 400, 'bad_announcement');
+    }
+    const changed = (next.title !== undefined && next.title !== current.announcement.title)
+      || (next.content !== undefined && next.content !== current.announcement.content)
+      || (next.active !== undefined && next.active !== current.announcement.active);
+    next.updatedAt = changed ? Math.max(Date.now(), (current.announcement.updatedAt || 0) + 1) : current.announcement.updatedAt;
+    patch.announcement = next;
+  }
   const settings = await saveSettings(env, patch);
   return ok(settings);
 }

@@ -1108,6 +1108,23 @@ button.bs-qchip:disabled:hover {
   max-height: 88dvh;
 }
 
+.bs-announcement-dialog > .ef-panel {
+  max-height: 84dvh;
+  overflow-y: auto;
+  padding: 1.25rem 1.25rem 1.1rem;
+}
+.bs-announcement-dialog h2 { margin-bottom: 0.2rem; overflow-wrap: anywhere; }
+.bs-announcement-dialog #announcement-date { margin: 0; }
+.bs-announcement-body {
+  margin: 0.75rem 0 0.2rem;
+  color: var(--ef-ink);
+  font-size: 0.95rem;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bs-announcement-dialog > .ef-panel > .ef-actions { margin-top: 0.9rem; margin-bottom: 0; }
+
 .bs-link-dialog > .ef-panel {
   max-height: 88dvh;
   overflow-y: auto;

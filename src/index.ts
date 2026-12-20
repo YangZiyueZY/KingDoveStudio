@@ -22,9 +22,17 @@ export default {
         }
         if (path === '/api/config' && request.method === 'GET') {
           const settings = await getSettings(env);
+          const announcement = settings.announcement && settings.announcement.active && settings.announcement.title && settings.announcement.content
+            ? {
+              title: settings.announcement.title,
+              content: settings.announcement.content,
+              updatedAt: settings.announcement.updatedAt,
+            }
+            : null;
           return ok({
             version: VERSION,
             site: settings.site,
+            announcement,
             services: {
               netease: {
                 enabled: settings.netease.enabled,
@@ -35,7 +43,7 @@ export default {
                 defaultQn: settings.bilibili.defaultQn,
               },
             },
-          });
+          }, { headers: { 'cache-control': 'no-store' } });
         }
 
         const handlers = [handleProxyRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes];

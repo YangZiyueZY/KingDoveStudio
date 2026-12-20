@@ -471,6 +471,35 @@ html { scrollbar-color: var(--ef-rule) transparent; }
   line-height: 1.7;
 }
 
+/* ---------- 公告 ---------- */
+
+.ann-field { display: grid; gap: 0.4rem; }
+.ann-field + .ann-field { margin-top: 0.55rem; }
+.ann-field > .ef-field { font-weight: 600; }
+.ann-field input,
+.ann-field textarea { width: 100%; min-width: 0; }
+.ann-field textarea { resize: vertical; min-height: 10rem; line-height: 1.65; }
+
+.ann-preview {
+  display: grid;
+  align-content: start;
+  gap: 0.55rem;
+  min-height: 9rem;
+  padding: 1rem;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ann-preview-title { font-size: 1.05rem; line-height: 1.45; }
+.ann-preview-body {
+  color: var(--ef-ink-2);
+  font-size: 0.9rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- 对话框 ---------- */
 
 .ef-dialog .dialog-head { margin-bottom: 0.55rem; }

@@ -1,6 +1,6 @@
 // 主工作台入口：视图切换（网易云 / B 站 / 打包 / 任务）、读取 /api/config、导航角标与总览。
 import { wireTheme, wireDialogs, wireReadouts } from '/assets/endfield/fx.js';
-import { $, $$, apiJSON, setNotice, toast, neteaseLevelMeta, biliQualityLabel } from './common.js';
+import { $, $$, apiJSON, setNotice, toast, neteaseLevelMeta, biliQualityLabel, fmtDateTime } from './common.js';
 import { initNetease } from './netease.js';
 import { initBilibili } from './bilibili.js';
 import { initPackView, packCount, subscribePack } from './pack.js';
@@ -10,6 +10,47 @@ import { initSettings } from './settings.js';
 
 wireTheme();
 wireDialogs();
+
+// ---------- 公告弹窗 ----------
+
+const ANNOUNCEMENT_SEEN_KEY = 'betterstudio.announcement.seen';
+let currentAnnouncementVersion = '';
+
+function readSeenAnnouncement() {
+  try { return localStorage.getItem(ANNOUNCEMENT_SEEN_KEY) || ''; } catch (error) { return ''; }
+}
+function markAnnouncementSeen(version) {
+  if (!version) return;
+  try { localStorage.setItem(ANNOUNCEMENT_SEEN_KEY, version); } catch (error) { /* 无存储权限时每次进入都提示 */ }
+}
+function showAnnouncement(announcement) {
+  if (!announcement || !announcement.title || !announcement.content) return;
+  const dialog = document.getElementById('announcement-dialog');
+  if (!dialog) return;
+  const version = String(announcement.updatedAt || announcement.version || '');
+  if (version && readSeenAnnouncement() === version) return;
+  const titleEl = document.getElementById('announcement-title');
+  const dateEl = document.getElementById('announcement-date');
+  const bodyEl = document.getElementById('announcement-body');
+  if (titleEl) titleEl.textContent = String(announcement.title);
+  if (dateEl) dateEl.textContent = announcement.updatedAt ? '更新于 ' + fmtDateTime(announcement.updatedAt) : '';
+  if (bodyEl) bodyEl.textContent = String(announcement.content);
+  currentAnnouncementVersion = version;
+  if (dialog.open) return;
+  if (typeof dialog.showModal === 'function') {
+    try { dialog.showModal(); } catch (error) { dialog.setAttribute('open', ''); }
+  } else {
+    dialog.setAttribute('open', '');
+  }
+}
+
+const announcementDialog = document.getElementById('announcement-dialog');
+if (announcementDialog) {
+  announcementDialog.addEventListener('close', () => {
+    if (currentAnnouncementVersion) markAnnouncementSeen(currentAnnouncementVersion);
+  });
+}
+
 wireReadouts(document);
 
 const VIEWS = ['netease', 'bilibili', 'pack', 'tasks', 'settings'];
@@ -133,6 +174,7 @@ function applyConfig(cfg) {
   setNotice(document.getElementById('config-notice'), '');
   netease.applyConfig(cfg);
   bilibili.applyConfig(cfg);
+  showAnnouncement(cfg && cfg.announcement);
 }
 
 async function loadConfig() {

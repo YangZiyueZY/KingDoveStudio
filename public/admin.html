@@ -29,6 +29,7 @@
     </a>
     <nav id="cmdNav" aria-label="管理后台分区" hidden>
       <a href="#overview" data-nav="overview">概览<small>Overview</small></a>
+      <a href="#announcement" data-nav="announcement">公告<small>Announcement</small></a>
       <a href="#diagnostics" data-nav="diagnostics">检测<small>Diagnostics</small></a>
       <a href="#accounts" data-nav="accounts">账号<small>Accounts</small><span class="count" id="navAccCount" hidden></span></a>
       <a href="#settings" data-nav="settings">设置<small>Settings</small></a>
@@ -97,6 +98,52 @@
         </div>
         <p class="ef-notice" id="ovError" data-flag="出错" role="alert" hidden></p>
         <div id="ovContent" class="ov-content"></div>
+      </section>
+
+      <!-- 公告 -->
+      <section class="view" data-view="announcement" aria-labelledby="annTitle" hidden>
+        <header class="ef-head">
+          <h1 id="annTitle">公告 <small>Announcement</small></h1>
+          <p>发布后，用户进入工作台时会看到最新公告弹窗。修改并重新发布会生成新版本，已关闭旧公告的用户也会再次看到。</p>
+        </header>
+        <div class="view-error" id="annLoadErrorWrap" hidden>
+          <p class="ef-notice" id="annLoadError" data-flag="出错" role="alert"></p>
+          <button class="ef-btn small" type="button" id="annRetry">重试读取</button>
+        </div>
+        <div class="settings-grid">
+          <section class="ef-panel" aria-labelledby="annFormTitle">
+            <h2 id="annFormTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Notice</span><span>发布公告</span></span><small id="annUpdated" hidden></small></h2>
+            <p class="ef-field settings-loading" id="annLoading">正在读取公告…</p>
+            <form id="announcementForm" class="ef-form settings-form" novalidate>
+              <fieldset class="sett-block" id="announcementFieldset" disabled>
+                <label class="ann-field">
+                  <span class="ef-field">公告标题</span>
+                  <input id="annTitleInput" name="title" type="text" maxlength="100" autocomplete="off" placeholder="例如：维护通知 / 新功能上线" />
+                </label>
+                <label class="ann-field">
+                  <span class="ef-field">公告正文</span>
+                  <textarea id="annContentInput" name="content" rows="9" maxlength="4000" placeholder="正文会显示在工作台弹窗中，支持换行。"></textarea>
+                </label>
+                <p class="ef-field bs-hint">保存后立即生效。正文按纯文本展示，支持换行；不要填写敏感信息。发布新内容会更新公告版本，已关闭旧公告的用户会再次看到。</p>
+              </fieldset>
+              <p class="ef-notice" id="annError" data-flag="出错" role="alert" hidden></p>
+              <p class="ef-actions">
+                <button class="ef-btn go" id="annPublish" type="submit">发布 / 更新公告</button>
+                <button class="ef-btn" id="annWithdraw" type="button">下线公告</button>
+              </p>
+              <p class="ef-field" id="annStatus" role="status" aria-live="polite"></p>
+            </form>
+          </section>
+          <section class="ef-panel sett-side" aria-labelledby="annPreviewTitle">
+            <h2 id="annPreviewTitle">弹窗预览 <small>Preview</small></h2>
+            <p class="sett-note" id="annPreviewMeta">读取中…</p>
+            <div class="ann-preview" id="annPreview">
+              <b class="ann-preview-title" id="annPreviewTitleText">公告标题</b>
+              <span class="ann-preview-body" id="annPreviewBody">公告正文会显示在这里。</span>
+            </div>
+            <p class="ef-field">用户关闭弹窗后，当前公告版本不会再打扰；重新发布或修改后会再次弹出。</p>
+          </section>
+        </div>
       </section>
 
       <!-- 检测 -->
@@ -284,6 +331,7 @@
 
   <nav class="ef-tabbar" id="tabbar" aria-label="管理后台主导航" hidden>
     <a href="#overview" data-nav="overview"><small>Overview</small>概览</a>
+    <a href="#announcement" data-nav="announcement"><small>Notice</small>公告</a>
     <a href="#diagnostics" data-nav="diagnostics"><small>Diag</small>检测</a>
     <a href="#accounts" data-nav="accounts"><small>Accounts</small>账号</a>
     <a href="#settings" data-nav="settings"><small>Settings</small>设置</a>
