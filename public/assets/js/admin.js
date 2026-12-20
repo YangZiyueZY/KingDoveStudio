@@ -1,6 +1,7 @@
 // BetterStudio 管理后台：登录与会话恢复、概览统计、账号管理、服务设置。
 // 只用原生 ES module 与 endfield 套件（fx.js），不依赖任何外部库。
 import { wireTheme, wireReadouts, wireDialogs, toast, closeDialog, flashDone } from '/assets/endfield/fx.js';
+import { enhanceSelects } from './theme-select.js';
 
 const NETEASE_LEVEL_LABEL = {
   standard: '标准音质 128k',
@@ -1696,6 +1697,7 @@ function bindEvents() {
 async function boot() {
   wireTheme(document);
   wireDialogs(document);
+  enhanceSelects(document);
   bindEvents();
   try {
     const data = await api('/api/admin/session', { handleAuth: false });

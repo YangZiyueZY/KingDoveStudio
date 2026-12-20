@@ -5,6 +5,7 @@ import { initNetease } from './netease.js';
 import { initBilibili } from './bilibili.js';
 import { initPackView, packCount, subscribePack } from './pack.js';
 import { initTasksView, subscribeTasks, activeCount, taskList } from './downloads.js';
+import { enhanceSelects } from './theme-select.js';
 
 wireTheme();
 wireDialogs();
@@ -16,6 +17,7 @@ let currentView = 'netease';
 
 const netease = initNetease();
 const bilibili = initBilibili();
+enhanceSelects(document);
 
 // ---------- 视图切换（hash 可直接定位：#netease / #bilibili / #pack / #tasks） ----------
 

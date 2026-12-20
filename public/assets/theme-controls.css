@@ -1,0 +1,158 @@
+/* BetterStudio theme controls: dropdown selects (trigger + popup), shared by workbench and admin. */
+/* The native <select> stays in the DOM for value/form semantics; JS opens .ef-select-menu instead of the OS menu. */
+
+select.ef-select,
+.ef-form select.ef-select {
+  -webkit-appearance: none;
+  appearance: none;
+  width: auto;
+  max-width: 100%;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: 0.5rem 2.3rem 0.5rem 0.78rem;
+  border: 1px solid var(--ef-ink);
+  border-radius: 0;
+  background-color: var(--ef-panel);
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    calc(100% - 1.08rem) calc(50% + 1px),
+    calc(100% - 0.78rem) calc(50% + 1px);
+  background-size: 0.36rem 0.36rem, 0.36rem 0.36rem;
+  background-repeat: no-repeat;
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 0.88rem;
+  font-stretch: var(--ef-wide);
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background-color 0.16s var(--ef-mech),
+    border-color 0.16s var(--ef-mech),
+    color 0.12s;
+}
+
+select.ef-select::-ms-expand { display: none; }
+
+select.ef-select:hover:not(:disabled) {
+  background-color: var(--ef-chip);
+}
+
+select.ef-select:focus { outline: none; }
+
+select.ef-select:focus-visible,
+select.ef-select.is-open {
+  border-color: var(--ef-ink);
+  outline: 2px solid var(--ef-trace);
+  outline-offset: -2px;
+}
+
+select.ef-select.is-open { outline-color: var(--ef-ink); }
+select.ef-select:disabled { opacity: 0.45; cursor: not-allowed; }
+select.ef-select option { background: var(--ef-panel); color: var(--ef-ink); }
+
+.ef-select-menu {
+  position: fixed;
+  z-index: 10000;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--ef-ink);
+  border-radius: 0;
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+  max-height: min(18rem, 56vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ef-ink) transparent;
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+}
+
+.ef-select-menu[hidden] { display: none; }
+
+.ef-select-menu::-webkit-scrollbar { width: 8px; }
+.ef-select-menu::-webkit-scrollbar-thumb { background: var(--ef-ink); }
+.ef-select-menu::-webkit-scrollbar-track { background: transparent; }
+
+.ef-select-option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.55rem;
+  padding: 0.55rem 0.65rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ef-ink);
+  font: inherit;
+  font-family: var(--ef-font-ui);
+  font-size: 0.86rem;
+  font-stretch: var(--ef-wide);
+  font-weight: 650;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ef-select-option:hover,
+.ef-select-option.is-active {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.ef-select-option[aria-selected='true'] {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+  font-weight: 800;
+}
+
+.ef-select-option[aria-selected='true']:hover,
+.ef-select-option[aria-selected='true'].is-active {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.ef-select-option:focus-visible {
+  outline: 2px solid var(--ef-trace);
+  outline-offset: -2px;
+}
+
+.ef-select-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.ef-select-text { min-width: 0; overflow-wrap: anywhere; }
+
+.ef-select-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--ef-signal);
+  opacity: 0;
+}
+
+.ef-select-option[aria-selected='true'] .ef-select-mark { opacity: 1; }
+.ef-select-option[aria-selected='true']:hover .ef-select-mark,
+.ef-select-option[aria-selected='true'].is-active .ef-select-mark { background: var(--ef-on-signal); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ef-select-menu:not([hidden]) { animation: ef-select-in 140ms var(--ef-mech); }
+}
+
+@keyframes ef-select-in {
+  from { opacity: 0.01; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (pointer: coarse) {
+  select.ef-select { min-height: 44px; }
+  .ef-select-option { min-height: 44px; }
+}
+
+@media (max-width: 720px) {
+  .ef-form select.ef-select { width: 100%; min-width: 0; }
+}
