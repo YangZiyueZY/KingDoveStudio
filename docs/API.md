@@ -187,7 +187,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
   4. B 站台：输入框（链接/BV/av/短链/ep/ss/合集/收藏夹）+ 解析；视频详情（封面、标题、UP、播放/点赞/弹幕数、分P 选择、清晰度档位）；操作：播放（`format=mp4` 的 durl proxyUrl 给 `<video>`；没有 durl 时用最高可用档位就提示）、下载 MP4（durl，单文件）、下载高清（DASH：把视频+音频流加入打包或分别下载）、加入打包；番剧/合集/收藏夹/UP 主投稿：列表可勾选、打包下载；搜索：视频/番剧切换、结果列表可直接解析或加入打包。
   5. 浏览器 ZIP 打包：`public/assets/vendor/fflate.js` 已拷贝（ESM，`import { Zip, ZipPassThrough, ZipDeflate } from '/assets/vendor/fflate.js'`）。用 fflate 流式 `Zip` + `ZipPassThrough` 把多个文件按目录/文件名打包（音视频本身已压缩，用 store 不压缩），逐块写入；支持 File System Access API（`showSaveFilePicker`）时边下边写文件，不支持时回退到 Blob 下载（>1.5GB 时提示可能失败）。显示每个条目的进度、总进度、速度、取消。**所有 ZIP 下载都先通过 `/api/proxy?...`（后端返回的 `proxyUrl`）用 fetch 读取**，不能依赖上游 CORS。ZIP 内的元数据文本（如 `歌单名.txt` 或 `合集.txt`，含来源链接/抓取时间/音质）可选但推荐。
   6. 下载任务面板：每个浏览器下载/打包任务一条，状态（等待/下载中/打包中/完成/失败/取消）、进度条（用 `ef-progress` 或自绘 1px 细线 + 黄色填充）、速度、大小、取消按钮；完成后 `toast`。B 站 DASH 高清视频会把「视频轨 + 音频轨」作为两个文件放在同一 ZIP 目录里，并在 ZIP 的 `说明.txt` 里给出 ffmpeg 合并命令（`ffmpeg -i video.m4s -i audio.m4a -c copy out.mp4`）；单文件 MP4 用 `format=mp4`。
-  7. 账号状态提示：工作台不展示账号/登录状态；`/api/config` 只返回服务开关与默认音质/清晰度（不再返回 `hasAccount`）。
+  7. 账号状态提示：工作台不展示账号/登录状态；`/api/config` 返回服务开关、默认音质/清晰度以及当前生效的公告 `announcement`（`null` 或 `{ title, content, updatedAt }`，不再返回 `hasAccount`）。
   8. 空状态/加载/错误都要有可读文案。
 - 管理后台（`public/admin.html`）需要覆盖：
   1. 登录页：密码输入 + 提交；未配置管理员时显示配置提示（不要暴露任何密钥）；已登录后进入控制台。
@@ -213,4 +213,4 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 9. **管理账号**：添加 B 站账号以 `biliNav` 的 `ok` 为判据；验证不会覆盖自定义显示名。`GET /api/admin/accounts` 返回 `AccountMeta`（含脱敏 `cookiePreview`），任何接口都不回显完整 Cookie。
 10. **限额**：网易云歌单/专辑前端一次最多选择 500 首（超出会提示）；B 站合集前端按所选条数逐个解析，未设固定上限；`/api/proxy` 与 `/api/img` 都只允许白名单域名。
 11. **前端直链**：歌曲卡与 B 站详情提供「直链」入口（打开/复制上游 CDN URL）；ZIP 打包与页面播放统一走 Worker 代理，避免跨域与 Referer 问题。
-12. **工作台界面（2026.12.17 调整）**：主工作台不展示管理后台入口、账号或登录状态；页头只保留版本与深浅切换，概览只显示服务启用状态与默认音质/清晰度，页脚只显示版本。移动端底部标签栏只保留 网易云 / B 站 / 打包 / 任务 四项，移除「更多」抽屉。`/api/config` 不再返回 `admin` 与 `hasAccount`；管理后台页面仍可通过 `/admin` 直接访问。
+12. **工作台界面（2026.12.17 调整）**：主工作台不展示管理后台入口、账号或登录状态；页头只保留版本与深浅切换，概览只显示服务启用状态与默认音质/清晰度，页脚只显示版本。移动端底部标签栏为 网易云 / B 站 / 打包 / 任务 / 设置 五项，移除「更多」抽屉。`/api/config` 不再返回 `admin` 与 `hasAccount`，但会返回当前公告；管理后台页面仍可通过 `/admin` 直接访问。
