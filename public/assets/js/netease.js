@@ -146,6 +146,7 @@ export function initNetease() {
   const muteBtn = document.getElementById('ne-mute');
   const volOnIcon = muteBtn.querySelector('.bs-icon-vol-on');
   const volOffIcon = muteBtn.querySelector('.bs-icon-vol-off');
+  const playModeInputs = Array.from(root.querySelectorAll('input[name="ne-play-mode"]'));
 
   const state = {
     mode: 'idle',
@@ -160,6 +161,8 @@ export function initNetease() {
     playSeq: 0,
     lyricSeq: 0,
     currentSongId: 0,
+    playMode: 'sequence',
+    shuffleHistory: [],
     durationFallback: 0,
     lyrics: [],
     lyricIndex: -1,
@@ -252,6 +255,7 @@ export function initNetease() {
     state.playlist = null;
     state.album = null;
     state.tracks = [song];
+    state.shuffleHistory = [];
     state.selected = new Set();
     state.songsById = new Map([[Number(song.id), song]]);
     const meta = neteaseLevelMeta(state.level);
@@ -288,6 +292,7 @@ export function initNetease() {
     state.playlist = isPlaylist ? data : null;
     state.album = isPlaylist ? null : data;
     state.tracks = tracks;
+    state.shuffleHistory = [];
     state.selected = new Set();
     state.songsById = new Map(tracks.map((song) => [Number(song.id), song]));
     const name = data.name || (isPlaylist ? '未命名歌单' : '未命名专辑');
@@ -335,6 +340,7 @@ export function initNetease() {
     state.playlist = null;
     state.album = null;
     state.tracks = songs;
+    state.shuffleHistory = [];
     state.selected = new Set();
     state.songsById = new Map(songs.map((song) => [Number(song.id), song]));
     if (!songs.length) {
@@ -782,6 +788,10 @@ export function initNetease() {
     return state.tracks.findIndex((song) => Number(song.id) === Number(state.currentSongId));
   }
 
+  function syncPlayModeUi() {
+    playModeInputs.forEach((input) => { input.checked = input.value === state.playMode; });
+  }
+
   function syncPlayerControls() {
     const idx = currentTrackIndex();
     const hasSrc = Boolean(audio.getAttribute('src'));
@@ -792,8 +802,14 @@ export function initNetease() {
     pauseIcon.toggleAttribute('hidden', !playing);
     playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
     playBtn.title = playing ? '暂停' : '播放';
-    prevBtn.disabled = idx <= 0;
-    nextBtn.disabled = idx < 0 || idx >= state.tracks.length - 1;
+    if (state.playMode === 'shuffle') {
+      const canShuffle = hasTracks && state.tracks.length > 1 && idx >= 0;
+      prevBtn.disabled = !canShuffle;
+      nextBtn.disabled = !canShuffle;
+    } else {
+      prevBtn.disabled = idx <= 0;
+      nextBtn.disabled = idx < 0 || idx >= state.tracks.length - 1;
+    }
     if (hasSrc && idx >= 0) {
       nowSlot.textContent = state.tracks.length > 1
         ? 'TRACK ' + String(idx + 1).padStart(2, '0') + ' / ' + String(state.tracks.length).padStart(2, '0')
@@ -940,6 +956,47 @@ export function initNetease() {
     }
   }
 
+  function restartCurrent() {
+    if (!audio.getAttribute('src')) return;
+    try { audio.currentTime = 0; } catch (error) { /* 忽略不支持 seek 的情况 */ }
+    highlightLyric(0);
+    updateProgressUi();
+    setPlayerState('播放中', 'playing');
+    const promise = audio.play();
+    if (promise && typeof promise.catch === 'function') {
+      promise.catch(() => {
+        setPlayerState('点击播放', 'paused');
+        setNotice(audioNotice, '浏览器阻止了自动播放，请点播放器上的播放键开始试听。', '试听');
+        syncPlayerControls();
+      });
+    }
+    syncPlayerControls();
+  }
+
+  function playShuffle(direction) {
+    const total = state.tracks.length;
+    if (!total) return;
+    const current = currentTrackIndex();
+    if (total === 1) {
+      if (current >= 0) restartCurrent();
+      else playSong(state.tracks[0]);
+      return;
+    }
+    if (direction === 'prev') {
+      while (state.shuffleHistory.length) {
+        const prev = state.shuffleHistory.pop();
+        if (prev >= 0 && prev < total && prev !== current) { playSong(state.tracks[prev]); return; }
+      }
+    }
+    let next = Math.floor(Math.random() * total);
+    if (next === current) next = (next + 1) % total;
+    if (current >= 0) {
+      state.shuffleHistory.push(current);
+      if (state.shuffleHistory.length > 100) state.shuffleHistory.shift();
+    }
+    playSong(state.tracks[next]);
+  }
+
   // ---------- 事件 ----------
 
   form.addEventListener('submit', (event) => {
@@ -973,6 +1030,17 @@ export function initNetease() {
     try { localStorage.setItem('bs-ne-level', state.level); } catch (error) { /* 忽略 */ }
   });
 
+  playModeInputs.forEach((input) => {
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      state.playMode = input.value;
+      state.shuffleHistory = [];
+      try { localStorage.setItem('bs-ne-play-mode', state.playMode); } catch (error) { /* 忽略 */ }
+      syncPlayModeUi();
+      syncPlayerControls();
+    });
+  });
+
   result.addEventListener('click', (event) => {
     const bulk = event.target.closest('[data-ne-bulk]');
     if (bulk) {
@@ -989,7 +1057,10 @@ export function initNetease() {
     if (!button) return;
     const song = state.songsById.get(Number(button.dataset.id));
     if (!song) return;
-    if (button.dataset.neAction === 'play') playSong(song);
+    if (button.dataset.neAction === 'play') {
+      if (Number(song.id) !== Number(state.currentSongId)) state.shuffleHistory = [];
+      playSong(song);
+    }
     else if (button.dataset.neAction === 'download') downloadSong(song, button);
     else if (button.dataset.neAction === 'zip') zipSong(song, button);
     else if (button.dataset.neAction === 'direct') openSongDirect(song, button);
@@ -1023,8 +1094,9 @@ export function initNetease() {
   audio.addEventListener('ended', () => {
     highlightLyric(-1);
     const idx = currentTrackIndex();
-    const canAdvance = idx >= 0 && idx < state.tracks.length - 1 && (state.mode === 'album' || state.mode === 'playlist');
-    if (canAdvance) { playSong(state.tracks[idx + 1]); return; }
+    if (state.playMode === 'repeat') { restartCurrent(); return; }
+    if (state.playMode === 'shuffle' && state.tracks.length > 0) { playShuffle('next'); return; }
+    if (idx >= 0 && idx < state.tracks.length - 1) { playSong(state.tracks[idx + 1]); return; }
     setPlayerState('播放结束', 'ended');
     updateProgressUi();
     syncPlayerControls();
@@ -1061,10 +1133,12 @@ export function initNetease() {
     }
   });
   prevBtn.addEventListener('click', () => {
+    if (state.playMode === 'shuffle') { playShuffle('prev'); return; }
     const idx = currentTrackIndex();
     if (idx > 0) playSong(state.tracks[idx - 1]);
   });
   nextBtn.addEventListener('click', () => {
+    if (state.playMode === 'shuffle') { playShuffle('next'); return; }
     const idx = currentTrackIndex();
     if (idx >= 0 && idx < state.tracks.length - 1) playSong(state.tracks[idx + 1]);
   });
@@ -1094,6 +1168,12 @@ export function initNetease() {
     lyricsText.classList.toggle('show-trans', on);
     transBtn.setAttribute('aria-pressed', String(on));
   });
+
+  try {
+    const savedMode = localStorage.getItem('bs-ne-play-mode') || '';
+    if (savedMode === 'sequence' || savedMode === 'repeat' || savedMode === 'shuffle') state.playMode = savedMode;
+  } catch (error) { /* 无存储权限 */ }
+  syncPlayModeUi();
 
   try {
     const rawVolume = localStorage.getItem('bs-ne-volume');

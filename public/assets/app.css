@@ -675,6 +675,34 @@ body { min-height: 100dvh; }
 .bs-player-play:is(:hover, :focus-visible):not(:disabled) { color: var(--ef-panel); }
 .bs-player-play svg[hidden], .bs-player-mute svg[hidden] { display: none; }
 
+.bs-player-mode {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+}
+
+.bs-player-mode > .ef-field {
+  color: var(--ef-ink-2);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-stretch: var(--ef-wider);
+  letter-spacing: 0.08em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.bs-player-mode .ef-seg { min-width: 0; }
+
+.bs-player-mode .ef-seg label {
+  min-height: 44px;
+  padding-inline: 0.38rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .bs-player-volume {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

@@ -150,6 +150,14 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
               </button>
             </div>
+            <div class="bs-player-mode">
+              <span class="ef-field">播放模式</span>
+              <div class="ef-seg" role="radiogroup" aria-label="播放模式">
+                <label title="按列表顺序连播，列表播完即停止"><input type="radio" name="ne-play-mode" value="sequence" checked /><span>顺序播放</span></label>
+                <label title="当前歌曲循环播放"><input type="radio" name="ne-play-mode" value="repeat" /><span>单曲循环</span></label>
+                <label title="随机选择下一首"><input type="radio" name="ne-play-mode" value="shuffle" /><span>随机播放</span></label>
+              </div>
+            </div>
             <div class="bs-player-volume">
               <button class="ef-btn bs-player-mute" type="button" id="ne-mute" aria-label="静音" title="静音" aria-pressed="false">
                 <svg class="bs-icon-vol-on" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>
