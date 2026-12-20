@@ -1,0 +1,68 @@
+name: Ensure EdgeOne relay DNS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/ensure-relay-dns.yml
+
+permissions:
+  contents: read
+
+jobs:
+  dns:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Upsert bili-relay.sumuxi.cfd CNAME
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+
+          token = os.environ.get('CF_TOKEN', '')
+          if not token:
+              print('missing CLOUDFLARE_API_TOKEN')
+              sys.exit(1)
+          base = 'https://api.cloudflare.com/client/v4'
+
+          def call(method, path, data=None):
+              req = urllib.request.Request(base + path, method=method)
+              req.add_header('Authorization', 'Bearer ' + token)
+              if data is not None:
+                  req.add_header('content-type', 'application/json')
+                  req.data = json.dumps(data).encode()
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as res:
+                      return json.loads(res.read())
+              except urllib.error.HTTPError as err:
+                  body = err.read().decode('utf-8', 'replace')
+                  try:
+                      detail = json.loads(body)
+                  except Exception:
+                      detail = {'raw': body[:200]}
+                  print('cloudflare error', err.code, json.dumps(detail.get('errors', detail))[:300])
+                  raise SystemExit(1)
+
+          zones = call('GET', '/zones?name=sumuxi.cfd')
+          if not zones.get('success') or not zones.get('result'):
+              print('zone lookup failed')
+              sys.exit(1)
+          zid = zones['result'][0]['id']
+          records = call('GET', '/zones/' + zid + '/dns_records?name=bili-relay.sumuxi.cfd')
+          existing = next((r for r in records.get('result', []) if r.get('type') == 'CNAME'), None)
+          if existing:
+              print('record exists:', existing.get('name'), existing.get('content'))
+              sys.exit(0)
+          created = call('POST', '/zones/' + zid + '/dns_records', {
+              'type': 'CNAME',
+              'name': 'bili-relay.sumuxi.cfd',
+              'content': 'bili-relay.sumuxi.cfd.pages.dnsoe8.com',
+              'proxied': False,
+              'ttl': 1,
+          })
+          if not created.get('success'):
+              print('create failed', created.get('errors'))
+              sys.exit(1)
+          print('record created:', created['result'].get('name'), created['result'].get('content'))
+          PY
