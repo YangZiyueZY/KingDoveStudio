@@ -68,6 +68,8 @@ export async function proxyFetch(
   headers.set('accept', '*/*');
   const range = request.headers.get('range');
   if (range) headers.set('range', range);
+  // B 站部分 Akamai/COS 节点对无 Range 的整文件 GET 返回 567/拒绝；打包（fetch 无 Range）与单文件下载默认带 bytes=0-。
+  else if (target.service === 'bilibili') headers.set('range', 'bytes=0-');
   const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
 
   // 主地址 + backupUrls 依次尝试：B 站会把一部分视频分到 PCDN 节点（如 *.edge.mountaintoys.cn），

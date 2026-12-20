@@ -353,13 +353,14 @@ export function initBilibili() {
     const ownerMid = detail.owner && detail.owner.mid;
     return '<p class="ef-actions">' +
       '<button class="ef-btn go" type="button" data-bi-action="play">本页播放</button>' +
-      '<button class="ef-btn" type="button" data-bi-action="mp4" title="通过本站 /api/proxy 转发下载 MP4 单文件">转发下载 MP4</button>' +
+      '<button class="ef-btn" type="button" data-bi-action="mp4" title="B 站单文件 MP4 最高 720P；更高清晰度请用转发下载 DASH">转发下载 MP4（≤720P）</button>' +
       '<button class="ef-btn" type="button" data-bi-action="dash" title="通过本站 /api/proxy 转发下载 DASH 音视频轨，在浏览器内打成 ZIP">转发下载 DASH</button>' +
       '<button class="ef-btn" type="button" data-bi-action="pack">加入打包</button>' +
       '<button class="ef-btn small" type="button" data-bi-action="direct" title="查看 MP4 / DASH 上游直链，可复制或直接打开">直链</button>' +
       (ownerMid ? '<button class="ef-btn small" type="button" data-bi-action="space" data-mid="' + esc(ownerMid) + '">UP 投稿</button>' : '') +
       (detail.url ? '<a class="ef-btn small" href="' + esc(detail.url) + '" target="_blank" rel="noopener noreferrer">B 站原页</a>' : '') +
-    '</p>';
+    '</p>' +
+    '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；1080P / 4K 请用「转发下载 DASH」或「加入打包」。</p>';
   }
 
   function renderDetailView(detail) {
@@ -775,6 +776,12 @@ export function initBilibili() {
     setNotice(qualityNote, '');
     try {
       const play = await fetchMp4Play(state.qn, state.fileTitle, null);
+      const requestedQn = Number(state.qn) || 0;
+      const actualQn = play ? Number(play.qn) || 0 : 0;
+      if (play && requestedQn > 64 && actualQn && actualQn < requestedQn) {
+        setNotice(qualityNote, 'B 站单文件 MP4 最高只提供 720P（实际返回 ' + (play.qualityLabel || biliQualityLabel(actualQn)) + '）；当前选择 ' + (biliQualityLabel(requestedQn) || requestedQn) + '，请改用「转发下载 DASH」或先切到 720P 再下载 MP4。', '清晰度');
+        return;
+      }
       const durl = play ? (play.durl || []).filter((d) => d.proxyUrl) : [];
       if (!play || !durl.length) {
         setNotice(qualityNote, '该视频暂时没有可用的 MP4 直链（高清档位通常只提供 DASH）。请改用「转发下载 DASH」或「加入打包」；如果所有方式都失败，请稍后重试或换一个视频。', '无 MP4 直链');
