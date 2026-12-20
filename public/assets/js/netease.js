@@ -381,7 +381,7 @@ export function initNetease() {
     setBusy(searchBtn, true, '搜索中…');
     showLoading('正在搜索歌曲…');
     try {
-      const data = await apiJSON('/api/netease/search', { method: 'POST', body: { keywords: keyword, limit: 20 } });
+      const data = await apiJSON('/api/netease/search', { method: 'POST', body: { keywords: keyword, limit: 100 } });
       if (seq !== state.seq) return;
       loading.hidden = true;
       root.setAttribute('aria-busy', 'false');

@@ -31,6 +31,27 @@ interface HandlerResult {
 }
 
 type RouteHandler = () => Promise<HandlerResult>;
+const TASK_ACTIONS = new Set(['parse', 'search']);
+
+/** 捕获解析/搜索任务的用户原始输入（最多 2000 字）；解析失败时保留原文便于排查。 */
+async function captureTaskInput(action: string, request: Request): Promise<string> {
+  if (!TASK_ACTIONS.has(action)) return '';
+  try {
+    const text = await request.clone().text();
+    if (!text) return '';
+    let body: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text.slice(0, 2000);
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return text.slice(0, 2000);
+    }
+    return str(action === 'parse' ? body.source : body.keywords).slice(0, 2000);
+  } catch {
+    return '';
+  }
+}
 
 /**
  * 统一处理一个公开接口：方法校验 → 执行 → 记录用量（成功/失败都记）→ 统一信封。
@@ -49,13 +70,32 @@ async function dispatch(
     recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: 'method_not_allowed' });
     return fail('请求方法不允许', 405, 'method_not_allowed');
   }
+  const isTask = TASK_ACTIONS.has(action);
+  const taskInput = isTask ? await captureTaskInput(action, request) : '';
   try {
     const result = await handler();
-    recordStat(env, ctx, { service: SERVICE, action, ok: true, ms: Date.now() - started, detail: result.detail || '' });
+    recordStat(env, ctx, {
+      service: SERVICE,
+      action,
+      ok: true,
+      ms: Date.now() - started,
+      detail: result.detail || '',
+      ...(isTask ? { task: { input: taskInput, outcome: result.detail || '' } } : {}),
+    });
     return ok(result.data);
   } catch (error) {
     const code = error instanceof HttpError ? error.code : 'internal_error';
-    recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: code });
+    // 服务停用是预期内的拒绝，不计入错误统计、最近活动与检测任务。
+    if (code === 'service_disabled') return errorResponse(error);
+    const errorMessage = error instanceof Error ? error.message : '未知错误';
+    recordStat(env, ctx, {
+      service: SERVICE,
+      action,
+      ok: false,
+      ms: Date.now() - started,
+      detail: code,
+      ...(isTask ? { task: { input: taskInput, errorCode: code, errorMessage } } : {}),
+    });
     if (!(error instanceof HttpError)) {
       console.error('Netease route error', action, error instanceof Error ? error.message : String(error));
     }
@@ -159,7 +199,7 @@ async function handleSearch(request: Request, env: Env): Promise<HandlerResult> 
   const body = await readJson<Record<string, unknown>>(request);
   const keywords = str(body.keywords).slice(0, 100);
   if (!keywords) throw new HttpError('请输入搜索关键词', 400, 'bad_request');
-  const limit = parseLimit(body.limit, 10, 1, 30);
+  const limit = parseLimit(body.limit, 10, 1, 100);
   const songs = await searchNeteaseSongs(env, cookie, keywords, limit);
   return { data: { songs }, detail: `limit:${limit}` };
 }

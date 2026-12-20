@@ -7,10 +7,25 @@ export interface StatEvent {
   ms?: number;
   bytes?: number;
   detail?: string;
+  /** 仅解析/搜索任务：记录用户原始输入与错误信息，供管理后台「检测」页使用。 */
+  task?: {
+    input?: string;
+    outcome?: string;
+    errorCode?: string;
+    errorMessage?: string;
+  };
 }
 
 /** 写入用量统计。失败不影响主流程；有 ctx 时放到 waitUntil。 */
 export function recordStat(env: Env, ctx: ExecutionContext | undefined, event: StatEvent): void {
+  const taskMeta = event.task && typeof event.task === 'object'
+    ? {
+        input: String(event.task.input || ''),
+        outcome: String(event.task.outcome || ''),
+        errorCode: String(event.task.errorCode || ''),
+        errorMessage: String(event.task.errorMessage || ''),
+      }
+    : null;
   const payload = JSON.stringify({
     service: event.service,
     action: event.action,
@@ -18,6 +33,7 @@ export function recordStat(env: Env, ctx: ExecutionContext | undefined, event: S
     ms: Math.max(0, Math.round(event.ms || 0)),
     bytes: Math.max(0, Math.round(event.bytes || 0)),
     detail: (event.detail || '').slice(0, 200),
+    ...(taskMeta ? { task: taskMeta } : {}),
   });
   const task = (async () => {
     try {

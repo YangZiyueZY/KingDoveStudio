@@ -8,6 +8,8 @@ const DEFAULT_DAYS = 14;
 const RECENT_LIMIT = 50;
 const RECENT_KEEP = 500;
 const ACTION_LIMIT = 30;
+const TASK_LIMIT = 100;
+const TASK_KEEP = 500;
 
 type DailyRow = {
   day: string;
@@ -44,6 +46,19 @@ type RecentRow = {
   detail: string;
 };
 
+type TaskRow = {
+  id: number;
+  ts: number;
+  service: string;
+  action: string;
+  input: string;
+  ok: number;
+  ms: number;
+  outcome: string;
+  error_code: string;
+  error_message: string;
+};
+
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS daily (
     day TEXT PRIMARY KEY,
@@ -71,6 +86,18 @@ const SCHEMA: string[] = [
     ok INTEGER NOT NULL,
     ms INTEGER NOT NULL,
     detail TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS parse_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    service TEXT NOT NULL,
+    action TEXT NOT NULL,
+    input TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    ms INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    error_code TEXT NOT NULL,
+    error_message TEXT NOT NULL
   )`,
 ];
 
@@ -126,6 +153,10 @@ export class Stats implements DurableObject {
         if (request.method !== 'GET') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
         return this.handleSnapshot(url);
       }
+      if (url.pathname === '/tasks') {
+        if (request.method !== 'GET') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return this.handleTasks();
+      }
       return json({ ok: false, error: { code: 'not_found', message: '未知的统计接口' } }, { status: 404 });
     } catch (error) {
       return json(
@@ -150,6 +181,13 @@ export class Stats implements DurableObject {
     const ms = toCount(body.ms);
     const bytes = toCount(body.bytes);
     const detail = cleanText(body.detail, 200);
+    const rawTask = body.task && typeof body.task === 'object' && !Array.isArray(body.task)
+      ? body.task as Record<string, unknown>
+      : null;
+    const taskInput = rawTask ? cleanText(rawTask.input, 2000) : '';
+    const taskOutcome = rawTask ? cleanText(rawTask.outcome, 300) : '';
+    const taskErrorCode = rawTask ? cleanText(rawTask.errorCode, 80) : '';
+    const taskErrorMessage = rawTask ? cleanText(rawTask.errorMessage, 300) : '';
     const ts = Date.now();
     const day = shanghaiDay(ts);
     const sql = this.ctx.storage.sql;
@@ -198,6 +236,25 @@ export class Stats implements DurableObject {
         `DELETE FROM recent WHERE id NOT IN (SELECT id FROM recent ORDER BY id DESC LIMIT ?)`,
         RECENT_KEEP,
       );
+      if (rawTask) {
+        sql.exec(
+          `INSERT INTO parse_tasks (ts, service, action, input, ok, ms, outcome, error_code, error_message)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ts,
+          service,
+          action,
+          taskInput,
+          okFlag,
+          ms,
+          taskOutcome,
+          taskErrorCode,
+          taskErrorMessage,
+        );
+        sql.exec(
+          `DELETE FROM parse_tasks WHERE id NOT IN (SELECT id FROM parse_tasks ORDER BY id DESC LIMIT ?)`,
+          TASK_KEEP,
+        );
+      }
     });
     return json({ ok: true });
   }
@@ -272,7 +329,9 @@ export class Stats implements DurableObject {
 
     const recent = sql
       .exec<RecentRow>(
-        `SELECT ts, service, action, ok, ms, detail FROM recent ORDER BY ts DESC, id DESC LIMIT ?`,
+        `SELECT ts, service, action, ok, ms, detail FROM recent
+          WHERE NOT (ok = 0 AND detail = 'service_disabled')
+          ORDER BY ts DESC, id DESC LIMIT ?`,
         RECENT_LIMIT,
       )
       .toArray()
@@ -298,6 +357,35 @@ export class Stats implements DurableObject {
       daily,
       actions,
       recent,
+    });
+  }
+
+  private handleTasks(): Response {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec<TaskRow>(
+        `SELECT id, ts, service, action, input, ok, ms, outcome, error_code, error_message
+           FROM parse_tasks ORDER BY ts DESC, id DESC LIMIT ?`,
+        TASK_LIMIT,
+      )
+      .toArray();
+    const totalRow = sql.exec<{ total: number }>(`SELECT COUNT(*) AS total FROM parse_tasks`).one();
+    return json({
+      generatedAt: Date.now(),
+      limit: TASK_LIMIT,
+      retained: Number(totalRow?.total ?? rows.length),
+      tasks: rows.map((row) => ({
+        id: Number(row.id),
+        ts: Number(row.ts),
+        service: String(row.service),
+        action: String(row.action),
+        input: String(row.input ?? ''),
+        ok: Number(row.ok) === 1,
+        ms: Number(row.ms),
+        outcome: String(row.outcome ?? ''),
+        errorCode: String(row.error_code ?? ''),
+        errorMessage: String(row.error_message ?? ''),
+      })),
     });
   }
 }

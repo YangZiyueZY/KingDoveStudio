@@ -29,6 +29,7 @@
     </a>
     <nav id="cmdNav" aria-label="管理后台分区" hidden>
       <a href="#overview" data-nav="overview">概览<small>Overview</small></a>
+      <a href="#diagnostics" data-nav="diagnostics">检测<small>Diagnostics</small></a>
       <a href="#accounts" data-nav="accounts">账号<small>Accounts</small><span class="count" id="navAccCount" hidden></span></a>
       <a href="#settings" data-nav="settings">设置<small>Settings</small></a>
     </nav>
@@ -96,6 +97,43 @@
         </div>
         <p class="ef-notice" id="ovError" data-flag="出错" role="alert" hidden></p>
         <div id="ovContent" class="ov-content"></div>
+      </section>
+
+      <!-- 检测 -->
+      <section class="view" data-view="diagnostics" aria-labelledby="diagTitle" hidden>
+        <header class="ef-head">
+          <h1 id="diagTitle">检测 <small>Diagnostics</small></h1>
+          <p>最近 100 个用户发起的解析 / 搜索任务：原始输入、执行结果与错误原因。服务开关关闭时产生的拒绝请求不会计入这里。</p>
+        </header>
+        <div class="diag-toolbar">
+          <div class="diag-filters">
+            <div class="diag-filter">
+              <span class="ef-eyebrow">Result</span>
+              <div class="ef-seg" role="radiogroup" aria-label="按执行结果筛选">
+                <label><input type="radio" name="diag-status" value="all" checked><span>全部</span></label>
+                <label><input type="radio" name="diag-status" value="fail"><span>失败</span></label>
+                <label><input type="radio" name="diag-status" value="ok"><span>成功</span></label>
+              </div>
+            </div>
+            <div class="diag-filter">
+              <span class="ef-eyebrow">Service</span>
+              <div class="ef-seg" role="radiogroup" aria-label="按服务筛选">
+                <label><input type="radio" name="diag-service" value="all" checked><span>全部</span></label>
+                <label><input type="radio" name="diag-service" value="netease"><span>网易云</span></label>
+                <label><input type="radio" name="diag-service" value="bilibili"><span>B站</span></label>
+              </div>
+            </div>
+            <label class="ef-search diag-search">
+              <input id="diagQuery" type="search" spellcheck="false" placeholder="筛选原始输入或错误原因" aria-label="筛选原始输入或错误原因" />
+            </label>
+          </div>
+          <div class="diag-tools">
+            <span class="ef-field" id="diagUpdated">尚未读取</span>
+            <button class="ef-btn small" type="button" id="diagRefresh">刷新</button>
+          </div>
+        </div>
+        <p class="ef-notice" id="diagError" data-flag="出错" role="alert" hidden></p>
+        <div id="diagContent" class="diag-content"></div>
       </section>
 
       <!-- 账号 -->
@@ -246,6 +284,7 @@
 
   <nav class="ef-tabbar" id="tabbar" aria-label="管理后台主导航" hidden>
     <a href="#overview" data-nav="overview"><small>Overview</small>概览</a>
+    <a href="#diagnostics" data-nav="diagnostics"><small>Diag</small>检测</a>
     <a href="#accounts" data-nav="accounts"><small>Accounts</small>账号</a>
     <a href="#settings" data-nav="settings"><small>Settings</small>设置</a>
     <a href="/"><small>Studio</small>工作台</a>

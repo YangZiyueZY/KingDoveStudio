@@ -145,6 +145,12 @@ const state = {
   settings: null,
   settingsLoading: false,
   settingsError: '',
+  diagnostics: null,
+  diagnosticsLoading: false,
+  diagnosticsError: '',
+  diagStatus: 'all',
+  diagService: 'all',
+  diagQuery: '',
   busy: new Set(),
   trendActive: -1,
   trendGeom: null,
@@ -154,6 +160,7 @@ let authGen = 0;
 let seqStats = 0;
 let seqAccounts = 0;
 let seqSettings = 0;
+let seqDiagnostics = 0;
 let pendingRename = null;
 let pendingDelete = null;
 let qr = null;
@@ -196,12 +203,18 @@ function resetData() {
   state.stats = null;
   state.accounts = null;
   state.settings = null;
+  state.diagnostics = null;
   state.statsError = '';
   state.accountsError = '';
   state.settingsError = '';
+  state.diagnosticsError = '';
   state.statsLoading = false;
   state.accountsLoading = false;
   state.settingsLoading = false;
+  state.diagnosticsLoading = false;
+  state.diagStatus = 'all';
+  state.diagService = 'all';
+  state.diagQuery = '';
   state.statsDays = 14;
   state.trendActive = -1;
   state.trendGeom = null;
@@ -213,6 +226,7 @@ function resetData() {
   seqStats += 1;
   seqAccounts += 1;
   seqSettings += 1;
+  seqDiagnostics += 1;
 }
 
 function closeAllDialogs() {
@@ -253,7 +267,7 @@ function setNav(view) {
 
 function viewFromHash() {
   const raw = String(location.hash || '').replace('#', '');
-  if (raw === 'accounts' || raw === 'settings' || raw === 'overview') return raw;
+  if (raw === 'accounts' || raw === 'settings' || raw === 'overview' || raw === 'diagnostics') return raw;
   return 'overview';
 }
 
@@ -283,6 +297,7 @@ function showLogin(message) {
   closeAllDialogs();
   stopQr();
   clearAccountForms();
+  hideNotice($('#diagError'));
   const notice = $('#loginNotice');
   if (state.configured === false) {
     showNotice(notice, '尚未配置管理员密码：请在 Worker 的环境变量或密钥中设置 ADMIN_PASSWORD，然后重新加载此页。', '配置');
@@ -316,6 +331,7 @@ function enterConsole() {
     btn.hidden = false;
   });
   hideNotice($('#loginNotice'));
+  hideNotice($('#diagError'));
   hideNotice($('#ovError'));
   hideNotice($('#accNotice'));
   hideAccLoadError();
@@ -360,7 +376,7 @@ async function logout() {
 
 function applyView(view) {
   if (!state.authenticated) return;
-  const target = (view === 'accounts' || view === 'settings') ? view : 'overview';
+  const target = (view === 'accounts' || view === 'settings' || view === 'diagnostics') ? view : 'overview';
   state.view = target;
   $$('.view').forEach(function (section) {
     section.hidden = section.dataset.view !== target;
@@ -377,6 +393,8 @@ function applyView(view) {
     loadSettings();
   } else if (target === 'accounts') {
     loadAccounts();
+  } else if (target === 'diagnostics') {
+    loadDiagnostics();
   } else {
     loadSettings();
   }
@@ -706,6 +724,155 @@ function renderOverview() {
   wireReadouts(content);
   updateServiceStatus();
   buildTrendChart();
+}
+
+/* ---------- 检测（解析 / 搜索任务） ---------- */
+
+function diagActionName(task) {
+  const action = String(task && task.action || '');
+  if (action === 'search') return '搜索';
+  if (action === 'parse' || action === 'resolve') return '解析';
+  return action || '—';
+}
+
+function diagInputHtml(task) {
+  const input = String(task && task.input || '').trim();
+  return input ? '<code class="diag-raw" title="' + esc(input) + '">' + esc(input) + '</code>' : '<span class="ef-field">（空输入）</span>';
+}
+
+function diagDetailHtml(task) {
+  if (!task || !task.ok) {
+    const code = task && task.errorCode ? '<code class="diag-code">' + esc(task.errorCode) + '</code> ' : '';
+    const message = task && task.errorMessage ? esc(task.errorMessage) : '执行失败';
+    return '<div class="diag-why is-fail">' + code + '<span>' + message + '</span></div>';
+  }
+  const outcome = String(task && task.outcome || '').trim();
+  return '<div class="diag-why">' + (outcome ? '<code>' + esc(outcome) + '</code>' : '<span>执行成功</span>') + '</div>';
+}
+
+function filteredDiagnostics() {
+  const tasks = state.diagnostics && Array.isArray(state.diagnostics.tasks) ? state.diagnostics.tasks : [];
+  const query = state.diagQuery.trim().toLowerCase();
+  return tasks.filter(function (task) {
+    if (!task) return false;
+    if (state.diagStatus === 'fail' && task.ok) return false;
+    if (state.diagStatus === 'ok' && !task.ok) return false;
+    if (state.diagService !== 'all' && task.service !== state.diagService) return false;
+    if (query) {
+      const haystack = [task.input, task.errorCode, task.errorMessage, task.outcome, task.action, task.service].join('\n').toLowerCase();
+      if (haystack.indexOf(query) < 0) return false;
+    }
+    return true;
+  });
+}
+
+function updateDiagnosticsToolbar() {
+  const updated = $('#diagUpdated');
+  if (updated) {
+    if (state.diagnostics && state.diagnostics.generatedAt) updated.textContent = '数据更新于 ' + fmtTs(state.diagnostics.generatedAt);
+    else if (state.diagnosticsLoading) updated.textContent = '正在读取…';
+    else updated.textContent = '尚未读取';
+  }
+  const refresh = $('#diagRefresh');
+  if (refresh) {
+    if (state.diagnosticsLoading) refresh.setAttribute('aria-busy', 'true');
+    else refresh.removeAttribute('aria-busy');
+  }
+  $('input[name="diag-status"]').forEach(function (radio) { radio.checked = radio.value === state.diagStatus; });
+  $('input[name="diag-service"]').forEach(function (radio) { radio.checked = radio.value === state.diagService; });
+  const input = $('#diagQuery');
+  if (input && document.activeElement !== input) input.value = state.diagQuery;
+}
+
+function renderDiagnostics() {
+  const errorEl = $('#diagError');
+  if (state.diagnosticsError) showNotice(errorEl, state.diagnosticsError, '出错');
+  else hideNotice(errorEl);
+  updateDiagnosticsToolbar();
+  const host = $('#diagContent');
+  if (!host) return;
+  if (!state.diagnostics) {
+    host.innerHTML = state.diagnosticsLoading
+      ? loadingPanel('正在读取检测任务…')
+      : '<div class="ef-panel"><p class="ef-empty">还没有检测数据，点「刷新」重试。</p></div>';
+    return;
+  }
+  const tasks = Array.isArray(state.diagnostics.tasks) ? state.diagnostics.tasks : [];
+  const filtered = filteredDiagnostics();
+  const failed = filtered.filter(function (task) { return !task.ok; }).length;
+  const retained = num(state.diagnostics.retained);
+  let summary = '显示 ' + filtered.length + ' / ' + tasks.length + ' 条';
+  summary += ' · 当前失败 ' + failed + ' 条 · 成功 ' + (filtered.length - failed) + ' 条';
+  if (retained > tasks.length) summary += ' · 已保留 ' + retained + ' 条，此处显示最近 ' + tasks.length + ' 条';
+  let html = '<p class="ef-field diag-summary" role="status">' + esc(summary) + '</p>';
+  if (!tasks.length) {
+    host.innerHTML = html + '<div class="ef-panel"><p class="ef-empty">暂无解析任务记录。工作台发起解析或搜索后，最近 100 条会出现在这里；服务停用期间被拒绝的请求不计入。</p></div>';
+    return;
+  }
+  if (!filtered.length) {
+    host.innerHTML = html + '<div class="ef-panel"><p class="ef-empty">没有符合当前筛选条件的任务。调整结果 / 服务 / 关键词筛选后再试。</p></div>';
+    return;
+  }
+  const rows = filtered.map(function (task) {
+    const status = task.ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>';
+    const service = SERVICE_LABEL[task.service] || task.service || '—';
+    return '<tr>' +
+      '<td class="nowrap">' + esc(fmtTs(task.ts)) + '</td>' +
+      '<td class="nowrap">' + esc(service) + '</td>' +
+      '<td class="nowrap"><b>' + esc(diagActionName(task)) + '</b><br><code>' + esc(task.action || '—') + '</code></td>' +
+      '<td class="nowrap">' + status + '</td>' +
+      '<td class="diag-input-cell">' + diagInputHtml(task) + '</td>' +
+      '<td class="diag-detail-cell">' + diagDetailHtml(task) + '</td>' +
+      '<td class="num nowrap">' + esc(fmtMs(task.ms)) + '</td>' +
+    '</tr>';
+  }).join('');
+  const mobile = filtered.map(function (task) {
+    const status = task.ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>';
+    const service = SERVICE_LABEL[task.service] || task.service || '—';
+    return '<li>' +
+      '<div class="diag-line"><time class="ef-field">' + esc(fmtTs(task.ts)) + '</time>' + status + '</div>' +
+      '<div class="diag-line"><b>' + esc(service) + ' / ' + esc(diagActionName(task)) + '</b><span class="ef-field">' + esc(task.action || '—') + ' │ ' + esc(fmtMs(task.ms)) + '</span></div>' +
+      '<div class="diag-line diag-input-line"><span class="ef-field">原始输入</span>' + diagInputHtml(task) + '</div>' +
+      '<div class="diag-line diag-detail-line"><span class="ef-field">' + (task.ok ? '结果' : '错误原因') + '</span>' + diagDetailHtml(task) + '</div>' +
+    '</li>';
+  }).join('');
+  html += '<div class="ef-table-wrap diag-table-wrap"><table class="ef-table diag-table">' +
+    '<caption class="sr-only">最近用户解析与搜索任务：时间、服务、动作、结果、原始输入、错误原因与耗时</caption>' +
+    '<thead><tr><th>时间</th><th>服务</th><th>动作</th><th>结果</th><th>原始输入</th><th>错误原因 / 结果</th><th class="num">耗时</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table></div>' +
+    '<ul class="diag-mobile" aria-label="解析任务列表（移动版）">' + mobile + '</ul>';
+  host.innerHTML = html;
+}
+
+async function loadDiagnostics() {
+  if (!state.authenticated) return;
+  const gen = authGen;
+  const seq = ++seqDiagnostics;
+  state.diagnosticsLoading = true;
+  state.diagnosticsError = '';
+  updateDiagnosticsToolbar();
+  if (!state.diagnostics) renderDiagnostics();
+  try {
+    const data = await api('/api/admin/diagnostics');
+    if (seq !== seqDiagnostics || gen !== authGen) return;
+    state.diagnostics = data && typeof data === 'object'
+      ? {
+          generatedAt: num(data.generatedAt),
+          limit: num(data.limit) || 100,
+          retained: num(data.retained),
+          tasks: Array.isArray(data.tasks) ? data.tasks : [],
+        }
+      : { generatedAt: Date.now(), limit: 100, retained: 0, tasks: [] };
+  } catch (err) {
+    if (seq !== seqDiagnostics || gen !== authGen) return;
+    state.diagnosticsError = (err && err.message) || '读取检测任务失败。';
+  } finally {
+    if (seq === seqDiagnostics && gen === authGen) {
+      state.diagnosticsLoading = false;
+      updateDiagnosticsToolbar();
+      if (state.view === 'diagnostics') renderDiagnostics();
+    }
+  }
 }
 
 /* ---------- 趋势图（自绘 SVG） ---------- */
@@ -1683,6 +1850,30 @@ function bindEvents() {
   if (settingsReset) settingsReset.addEventListener('click', onSettingsReset);
   const settingsRetry = $('#settingsRetry');
   if (settingsRetry) settingsRetry.addEventListener('click', function () { loadSettings(); });
+
+  $$('input[name="diag-status"]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      if (!radio.checked) return;
+      state.diagStatus = radio.value || 'all';
+      renderDiagnostics();
+    });
+  });
+  $$('input[name="diag-service"]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      if (!radio.checked) return;
+      state.diagService = radio.value || 'all';
+      renderDiagnostics();
+    });
+  });
+  const diagQuery = $('#diagQuery');
+  if (diagQuery) diagQuery.addEventListener('input', function () {
+    state.diagQuery = diagQuery.value || '';
+    renderDiagnostics();
+  });
+  const diagRefresh = $('#diagRefresh');
+  if (diagRefresh) diagRefresh.addEventListener('click', function () {
+    if (state.authenticated) loadDiagnostics();
+  });
 
   const qrDialog = $('#qrDialog');
   if (qrDialog) qrDialog.addEventListener('close', function () { stopQr(); });
