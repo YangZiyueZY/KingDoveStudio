@@ -79,7 +79,7 @@
         <form class="ef-form bs-parse" id="ne-form" autocomplete="off" novalidate>
           <div class="bs-parse-row">
             <label class="ef-search bs-parse-input">
-              <input id="ne-input" name="source" type="text" inputmode="search" spellcheck="false" placeholder="歌曲 / 歌单 / 专辑链接或 ID，或直接输入关键词" aria-label="网易云链接、ID 或搜索关键词" />
+              <input id="ne-input" name="source" type="text" inputmode="search" spellcheck="false" placeholder="歌曲 / 歌单 / 专辑 / 声音节目链接或 ID，或直接输入关键词" aria-label="网易云链接、ID 或搜索关键词" />
             </label>
             <button class="ef-btn go" type="submit" id="ne-parse-btn">解析</button>
             <button class="ef-btn" type="button" id="ne-search-btn">搜索</button>
@@ -92,6 +92,7 @@
                 <label><input type="radio" name="ne-kind" value="song" /><span>单曲</span></label>
                 <label><input type="radio" name="ne-kind" value="playlist" /><span>歌单</span></label>
                 <label><input type="radio" name="ne-kind" value="album" /><span>专辑</span></label>
+                <label><input type="radio" name="ne-kind" value="program" /><span>声音</span></label>
               </div>
             </div>
             <label class="bs-opt">
@@ -99,7 +100,7 @@
               <select id="ne-level" class="bs-select" aria-label="选择网易云音质"></select>
             </label>
           </div>
-          <p class="ef-field bs-hint">链接或纯数字 ID 点「解析」，其他关键词点「搜索」（回车会自动判断）；歌单与专辑会展开全部曲目，可勾选后下载或 ZIP 打包。SVIP 档位（沉浸环绕声 / 超清母带 / 杜比全景声）需要黑胶 SVIP 账号且曲目有对应音源，否则会自动降级为实际可用音质。</p>
+          <p class="ef-field bs-hint">链接或纯数字 ID 点「解析」，其他关键词点「搜索」（回车会自动判断）；歌单与专辑会展开全部曲目，可勾选后下载或 ZIP 打包；声音节目/电台链接会解析成单条音频。SVIP 档位（沉浸环绕声 / 超清母带 / 杜比全景声）需要黑胶 SVIP 账号且曲目有对应音源，否则会自动降级为实际可用音质。</p>
           <p class="ef-notice" id="ne-notice" data-flag="提示" role="status" hidden></p>
         </form>
       </section>

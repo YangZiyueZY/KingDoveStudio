@@ -8,6 +8,7 @@ import {
   getNeteaseAlbum,
   getNeteaseLyric,
   getNeteasePlaylist,
+  getNeteaseProgram,
   getNeteaseSong,
   getNeteaseUrls,
   resolveNeteaseSource,
@@ -22,7 +23,7 @@ const MAX_URL_IDS = 500;
 const MAX_LYRIC_IDS = 200;
 const LYRIC_CONCURRENCY = 6;
 const AUDIO_EXT_RE = /\.(mp3|flac|m4a|mp4|aac|ogg|wav)$/i;
-const SOURCE_KINDS: NeteaseSourceKind[] = ['song', 'playlist', 'album'];
+const SOURCE_KINDS: NeteaseSourceKind[] = ['song', 'playlist', 'album', 'program'];
 
 interface HandlerResult {
   data: unknown;
@@ -180,6 +181,10 @@ async function handleParse(request: Request, env: Env): Promise<HandlerResult> {
   if (parsed.kind === 'album') {
     const album = await getNeteaseAlbum(env, cookie, parsed.id);
     return { data: { kind: 'album', album }, detail: `album:${parsed.id}` };
+  }
+  if (parsed.kind === 'program') {
+    const song = await getNeteaseProgram(env, cookie, parsed.id);
+    return { data: { kind: 'song', song }, detail: `program:${parsed.id}` };
   }
   const song = await getNeteaseSong(env, cookie, parsed.id);
   return { data: { kind: 'song', song }, detail: `song:${parsed.id}` };

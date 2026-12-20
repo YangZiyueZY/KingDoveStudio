@@ -12,6 +12,9 @@ export interface NeteaseSong {
   album: string;
   picUrl: string;
   duration: number;
+  /** 网易云声音节目（电台）的主音频；id 为播放用的 mainSong id。 */
+  programId?: number;
+  source?: 'program';
 }
 
 export interface NeteasePlaylistDetail {
@@ -78,7 +81,7 @@ export interface NeteaseQrPollResult {
   cookie?: string;
 }
 
-export type NeteaseSourceKind = 'song' | 'playlist' | 'album';
+export type NeteaseSourceKind = 'song' | 'playlist' | 'album' | 'program';
 
 // ===== 协议常量 ===== //
 const EAPI_ORIGIN = 'https://interface3.music.163.com';
@@ -89,6 +92,7 @@ const SEARCH_API = 'https://music.163.com/api/cloudsearch/pc';
 const PLAYLIST_API = 'https://music.163.com/api/v6/playlist/detail';
 const SONG_DETAIL_API = 'https://interface3.music.163.com/api/v3/song/detail';
 const ALBUM_API = 'https://music.163.com/api/v1/album/';
+const PROGRAM_DETAIL_API = 'https://music.163.com/api/dj/program/detail';
 const LYRIC_API = 'https://interface3.music.163.com/api/song/lyric';
 const PROFILE_API = 'https://music.163.com/api/nuser/account/get';
 const EAPI_SONG_URL = '/eapi/song/enhance/player/url/v1';
@@ -386,6 +390,44 @@ export async function getNeteaseAlbum(env: Env, cookie: string, id: number): Pro
   };
 }
 
+/** 声音节目（电台）详情：主音频沿用歌曲播放/下载接口，这里归一化为单曲结构。 */
+export async function getNeteaseProgram(env: Env, cookie: string, id: number): Promise<NeteaseSong> {
+  void env;
+  const data = await requestJson('获取声音节目详情', `${PROGRAM_DETAIL_API}?id=${encodeURIComponent(String(id))}`, {
+    method: 'GET',
+    headers: baseHeaders(cookie),
+  }, 20000);
+  ensureApiOk('获取声音节目详情', data, '声音节目不存在或已下架');
+  const program = data?.program;
+  if (!program || typeof program !== 'object') throw new HttpError('声音节目不存在或已下架', 404, 'not_found');
+  const main = program.mainSong && typeof program.mainSong === 'object' ? program.mainSong : {};
+  const mainId = Number(main.id ?? program.mainTrackId);
+  if (!Number.isSafeInteger(mainId) || mainId <= 0) throw new HttpError('声音节目没有可解析的主音频', 404, 'not_found');
+  const radio = program.radio && typeof program.radio === 'object' ? program.radio : {};
+  const dj = program.dj && typeof program.dj === 'object' ? program.dj : {};
+  const mainArtists = Array.isArray(main.artists)
+    ? main.artists.map((artist: any) => str(artist?.name)).filter(Boolean).join('/')
+    : '';
+  const radioName = str(radio.name);
+  const djName = str(dj.nickname);
+  const durationRaw = Number(program.duration ?? main.duration);
+  const cover = toHttpsUrl(program.coverUrl)
+    || toHttpsUrl(radio.picUrl)
+    || toHttpsUrl(radio.intervenePicUrl)
+    || toHttpsUrl(main.album?.picUrl);
+  const programId = Number(program.id);
+  return {
+    id: mainId,
+    name: str(program.name) || str(main.name) || '网易云声音',
+    artists: djName || mainArtists || radioName || '网易云声音',
+    album: radioName || '网易云声音',
+    picUrl: cover,
+    duration: Number.isFinite(durationRaw) ? durationRaw : 0,
+    programId: Number.isSafeInteger(programId) && programId > 0 ? programId : id,
+    source: 'program',
+  };
+}
+
 // ===== 播放地址 / 歌词 ===== //
 
 /**
@@ -593,7 +635,7 @@ export async function pollNeteaseQr(env: Env, key: string): Promise<NeteaseQrPol
 
 // ===== 链接 / ID 解析 ===== //
 
-const KIND_VALUES: NeteaseSourceKind[] = ['song', 'playlist', 'album'];
+const KIND_VALUES: NeteaseSourceKind[] = ['song', 'playlist', 'album', 'program'];
 
 function normalizeKind(value: unknown): NeteaseSourceKind | undefined {
   return KIND_VALUES.includes(value as NeteaseSourceKind) ? (value as NeteaseSourceKind) : undefined;
@@ -642,7 +684,7 @@ function parseSourceUrl(raw: string, forcedKind?: NeteaseSourceKind): { kind: Ne
   const hashParams = new URLSearchParams(hashQueryIndex >= 0 ? hash.slice(hashQueryIndex + 1) : '');
   const route = `${parsed.pathname}${hashPath}`.toLowerCase();
   const queryId = (hashParams.get('id') || parsed.searchParams.get('id') || '').trim().replace(/\.\w+$/, '');
-  const pathMatch = route.match(/\/(?:song|playlist|album)\/(\d+)/);
+  const pathMatch = route.match(/\/(?:song|playlist|album|program)\/(\d+)/);
   const idText = queryId || (pathMatch ? pathMatch[1] : '');
   if (!/^\d+$/.test(idText)) return null;
   const id = Number(idText);
@@ -650,6 +692,7 @@ function parseSourceUrl(raw: string, forcedKind?: NeteaseSourceKind): { kind: Ne
   let inferred: NeteaseSourceKind | '' = '';
   if (route.includes('playlist') || route.includes('toplist')) inferred = 'playlist';
   else if (route.includes('album')) inferred = 'album';
+  else if (route.includes('program')) inferred = 'program';
   else if (route.includes('song')) inferred = 'song';
   return { kind: forcedKind || inferred || 'song', id };
 }
@@ -660,7 +703,7 @@ function parseSourceUrl(raw: string, forcedKind?: NeteaseSourceKind): { kind: Ne
  * 纯数字默认 song，kind 明确传入时以 kind 为准。
  * 163cn.tv 短链需要跟随跳转（网络请求），请使用 resolveNeteaseSource；本函数对短链会抛 bad_source。
  */
-export function parseNeteaseSource(source: string, kind?: 'song' | 'playlist' | 'album'): { kind: NeteaseSourceKind; id: number } {
+export function parseNeteaseSource(source: string, kind?: NeteaseSourceKind): { kind: NeteaseSourceKind; id: number } {
   const rawAll = str(source);
   if (!rawAll) throw badSource();
   const forcedKind = normalizeKind(kind);
@@ -683,7 +726,7 @@ export function parseNeteaseSource(source: string, kind?: 'song' | 'playlist' | 
 export async function resolveNeteaseSource(
   env: Env,
   source: string,
-  kind?: 'song' | 'playlist' | 'album',
+  kind?: NeteaseSourceKind,
 ): Promise<{ kind: NeteaseSourceKind; id: number }> {
   void env;
   const rawAll = str(source);

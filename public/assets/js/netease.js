@@ -100,7 +100,7 @@ function looksLikeSource(text) {
   if (/^\d+$/.test(value)) return true;
   if (/^(https?:)?\/\//i.test(value)) return true;
   if (/(music\.163\.com|163cn\.tv|y\.music\.163\.com)/i.test(value)) return true;
-  if (/(song\?id=|playlist\?id=|album\?id=)/i.test(value)) return true;
+  if (/(song\?id=|playlist\?id=|album\?id=|program\?id=)/i.test(value)) return true;
   return false;
 }
 
@@ -255,20 +255,24 @@ export function initNetease() {
     state.selected = new Set();
     state.songsById = new Map([[Number(song.id), song]]);
     const meta = neteaseLevelMeta(state.level);
+    const isProgram = song.source === 'program';
+    const originalUrl = isProgram && song.programId
+      ? 'https://music.163.com/program?id=' + encodeURIComponent(song.programId)
+      : 'https://music.163.com/song?id=' + encodeURIComponent(song.id);
     const html = '<section class="ef-panel bs-song-panel" aria-labelledby="ne-song-title">' +
-      '<h2 id="ne-song-title"><span class="ef-pair"><span class="ef-eyebrow">Track</span><span>单曲</span></span><span class="ef-field">ID ' + esc(song.id) + '</span></h2>' +
+      '<h2 id="ne-song-title"><span class="ef-pair"><span class="ef-eyebrow">' + (isProgram ? 'Voice' : 'Track') + '</span><span>' + (isProgram ? '声音' : '单曲') + '</span></span><span class="ef-field">' + (isProgram && song.programId ? 'PROGRAM ' + esc(song.programId) : 'ID ' + esc(song.id)) + '</span></h2>' +
       '<div class="bs-song">' +
         coverHtml(song.picUrl, 'bs-cover-song') +
         '<div class="bs-song-info">' +
           '<h3 class="bs-song-name">' + esc(song.name) + '</h3>' +
-          '<ul class="ef-facts ef-field"><li>' + esc(song.artists || '未知歌手') + '</li><li>' + esc(song.album || '未知专辑') + '</li><li>' + esc(fmtMs(song.duration)) + '</li><li>所选音质 ' + esc(meta.label) + '</li></ul>' +
+          '<ul class="ef-facts ef-field"><li>' + esc(song.artists || '未知歌手') + '</li><li>' + esc((isProgram ? '电台：' : '') + (song.album || '未知专辑')) + '</li><li>' + esc(fmtMs(song.duration)) + '</li><li>所选音质 ' + esc(meta.label) + '</li></ul>' +
           '<p class="ef-actions">' +
             '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面播放（自绘播放器）">试听</button>' +
             '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载，并把封面/歌词写入音频元数据">转发下载</button>' +
             '<button class="ef-btn" type="button" data-ne-action="zip" data-id="' + esc(song.id) + '" title="打包本曲为 ZIP，包含歌词与封面（若可用）">ZIP（含封面/歌词）</button>' +
             '<button class="ef-btn" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
             '<button class="ef-btn" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
-            '<a class="ef-btn small" href="https://music.163.com/song?id=' + encodeURIComponent(song.id) + '" target="_blank" rel="noopener noreferrer">网易云原页</a>' +
+            '<a class="ef-btn small" href="' + esc(originalUrl) + '" target="_blank" rel="noopener noreferrer">网易云原页</a>' +
           '</p>' +
         '</div>' +
       '</div>' +
@@ -959,7 +963,8 @@ export function initNetease() {
         input.focus();
         return;
       }
-      runSearch(value);
+      if (looksLikeSource(value)) runParse(value, getKind());
+      else runSearch(value);
     });
   }
 
