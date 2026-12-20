@@ -5,7 +5,7 @@
   "compatibility_date": "2025-12-01",
   "vars": {
     // EdgeOne Makers 海外区 B 站 API 中转（预设域名，Cloudflare Worker 出口可直连）
-    "BILI_RELAY_URL": "https://betterstudio-bili-relay-overseas.edgeone.dev"
+    "BILI_RELAY_URL": "https://bilibili-proxy.sumuxi.cfd"
   },
   "assets": {
     "directory": "./public",
