@@ -6,4 +6,7 @@ export interface Env {
   ADMIN_PASSWORD?: string;
   SESSION_SECRET?: string;
   PROXY_SECRET?: string;
+  /** EdgeOne Bilibili 中转（可选）：URL 如 https://bili-relay.example.com；secret 缺省从 PROXY_SECRET 派生。 */
+  BILI_RELAY_URL?: string;
+  BILI_RELAY_SECRET?: string;
 }

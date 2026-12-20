@@ -3,7 +3,8 @@ import { BILI_QUALITY_LABELS, BILI_QUALITY_SHORT } from '../types';
 import { HttpError, sleep, str } from '../lib/http';
 import { md5Hex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
-import { applySetCookies, fetchUpstream, readJsonResponse, UA_PC } from '../lib/upstream';
+import { applySetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
+import { biliFetch, relayFinalUrl } from '../lib/bili-relay';
 import { renderQrSvg } from '../lib/qr';
 
 // ===== 接口地址（与 ../BiliBiliDown/bili_api.py 保持一致）===== //
@@ -55,6 +56,7 @@ const SEARCH_TYPE_MAP: Record<string, string> = {
 interface BiliCtx {
   cookie: string;
   loggedIn: boolean;
+  env: Env;
 }
 
 interface FetchOptions {
@@ -214,10 +216,11 @@ function vipLabelOf(status: number): string {
 let buvidCache: { b3: string; b4: string; at: number } | null = null;
 let wbiCache: { img: string; sub: string; at: number } | null = null;
 
-async function getBuvid(): Promise<{ b3: string; b4: string }> {
+async function getBuvid(env: Env): Promise<{ b3: string; b4: string }> {
   if (buvidCache && Date.now() - buvidCache.at < BUVID_TTL_MS) return buvidCache;
   try {
-    const res = await fetchUpstream(
+    const res = await biliFetch(
+      env,
       API_SPI,
       {
         method: 'GET',
@@ -245,15 +248,15 @@ async function getBuvid(): Promise<{ b3: string; b4: string }> {
   }
 }
 
-async function makeCtx(rawCookie: string): Promise<BiliCtx> {
+async function makeCtx(env: Env, rawCookie: string): Promise<BiliCtx> {
   const map = parseCookieString(rawCookie || '');
   const loggedIn = Boolean(map.SESSDATA);
   if (!map.buvid3) {
-    const { b3, b4 } = await getBuvid();
+    const { b3, b4 } = await getBuvid(env);
     if (b3) map.buvid3 = b3;
     if (b4 && !map.buvid4) map.buvid4 = b4;
   }
-  return { cookie: cookieString(map), loggedIn };
+  return { cookie: cookieString(map), loggedIn, env };
 }
 
 function makeHeaders(cookie: string, overrides?: Record<string, string>): Headers {
@@ -286,13 +289,13 @@ async function readJsonPayload(res: Response): Promise<Record<string, any>> {
 }
 
 /** 带 2 次重试（500ms/1000ms）的 GET；412 直接给出可读的风控提示。 */
-async function biliRawResponse(url: string, headers: Headers, options: FetchOptions = {}): Promise<Response> {
+async function biliRawResponse(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? 20000;
   const maxAttempts = options.retry === false ? 1 : 3;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const res = await fetchUpstream(url, { method: 'GET', headers, redirect: 'follow' }, timeoutMs);
+      const res = await biliFetch(env, url, { method: 'GET', headers, redirect: 'follow' }, timeoutMs);
       if (res.status === 412) {
         if (res.body) await res.body.cancel().catch(() => undefined);
         throw new HttpError('请求被 B 站风控拦截，请稍后重试', 502, 'bilibili_error');
@@ -321,13 +324,13 @@ async function biliRawResponse(url: string, headers: Headers, options: FetchOpti
   throw new HttpError(`网络请求失败：${errorMessage(lastError).slice(0, 120)}`, 502, 'bilibili_error');
 }
 
-async function fetchJsonWithHeaders(url: string, headers: Headers, options: FetchOptions = {}): Promise<Record<string, any>> {
-  const res = await biliRawResponse(url, headers, options);
+async function fetchJsonWithHeaders(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Record<string, any>> {
+  const res = await biliRawResponse(env, url, headers, options);
   return readJsonPayload(res);
 }
 
 const fetchBiliRaw = (ctx: BiliCtx, url: string, options: FetchOptions = {}): Promise<Record<string, any>> =>
-  fetchJsonWithHeaders(url, buildHeaders(ctx, options.headers), options);
+  fetchJsonWithHeaders(ctx.env, url, buildHeaders(ctx, options.headers), options);
 
 /** 上游 code !== 0 时保留业务 code，便于 playurl 的 -403 分支处理。 */
 class BiliUpstreamError extends HttpError {
@@ -978,7 +981,7 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
   void env;
   const raw = str(source);
   if (!raw) throw new HttpError('请输入视频链接或 BV 号', 400, 'bad_source');
-  const ctx = await makeCtx(cookie);
+  const ctx = await makeCtx(env, cookie);
   let text = raw;
 
   const shortPattern = /(?:https?:\/\/)?(?:b23\.tv|bili2233\.cn)\/[^\s"'<>]+/i;
@@ -986,7 +989,8 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
     const matched = text.match(shortPattern)?.[0] || text;
     const target = /^https?:\/\//i.test(matched) ? matched : 'https://' + matched.replace(/^\/+/, '');
     try {
-      const res = await fetchUpstream(
+      const res = await biliFetch(
+        env,
         target,
         {
           method: 'GET',
@@ -999,8 +1003,9 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
         if (res.body) await res.body.cancel().catch(() => undefined);
         throw new HttpError('请求被 B 站风控拦截，请稍后重试', 502, 'bilibili_error');
       }
+      const finalUrl = relayFinalUrl(res, target);
       if (res.body) await res.body.cancel().catch(() => undefined);
-      text = res.url || target;
+      text = finalUrl || target;
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError('短链展开失败：' + errorMessage(error).slice(0, 100), 502, 'bilibili_error');
@@ -1074,7 +1079,7 @@ export async function biliPlayinfo(env: Env, cookie: string, params: BiliPlayinf
   const cid = parsePositiveInt(params.cid, 'cid');
   if (params.kind === 'bangumi') parsePositiveInt(params.ep_id, 'ep_id');
   else if (!str(params.bvid)) throw new HttpError('缺少 bvid', 400, 'bad_request');
-  const ctx = await makeCtx(cookie);
+  const ctx = await makeCtx(env, cookie);
   return playinfoInternal(ctx, { ...params, cid });
 }
 
@@ -1082,7 +1087,7 @@ export async function biliPlayinfo(env: Env, cookie: string, params: BiliPlayinf
 export async function biliSearch(env: Env, cookie: string, params: BiliSearchParams): Promise<any> {
   void env;
   if (!str(params.keyword).trim()) throw new HttpError('请输入搜索关键词', 400, 'bad_request');
-  const ctx = await makeCtx(cookie);
+  const ctx = await makeCtx(env, cookie);
   return searchInternal(ctx, params);
 }
 
@@ -1090,7 +1095,7 @@ export async function biliSearch(env: Env, cookie: string, params: BiliSearchPar
 export async function biliCollection(env: Env, cookie: string, query: Record<string, string | number | undefined>): Promise<any> {
   void env;
   const kind = str(query.kind) || 'season';
-  const ctx = await makeCtx(cookie);
+  const ctx = await makeCtx(env, cookie);
 
   if (kind === 'season') {
     if (!query.season_id || !query.mid) throw new HttpError('合集需要 season_id 和 mid', 400, 'bad_request');
@@ -1145,7 +1150,7 @@ export async function biliSubtitles(env: Env, cookie: string, params: BiliSubtit
   void env;
   const aid = parsePositiveInt(params.aid, 'aid');
   const cid = parsePositiveInt(params.cid, 'cid');
-  const ctx = await makeCtx(cookie);
+  const ctx = await makeCtx(env, cookie);
   const payload = await fetchWbiJson(ctx, API_PLAYER_V2, { aid, cid });
   const data = asRecord(payload.data);
   const subtitle = asRecord(data.subtitle);
@@ -1172,6 +1177,7 @@ export async function biliDanmaku(env: Env, cid: number): Promise<string> {
   void env;
   const id = parsePositiveInt(cid, 'cid');
   const res = await biliRawResponse(
+    env,
     DANMAKU_URL + '/' + str(id) + '.xml',
     makeHeaders('', { accept: 'application/xml,text/xml,*/*' }),
     { timeoutMs: 20000 },
@@ -1199,14 +1205,14 @@ export async function biliDanmaku(env: Env, cid: number): Promise<string> {
 /** 账号资料：ok 表示登录态有效；游客/无效 Cookie 返回 ok:false + message。 */
 export async function biliNav(env: Env, cookie: string): Promise<BiliNavResult> {
   void env;
-  const ctx = await makeCtx(cookie);
+  const ctx = await makeCtx(env, cookie);
   return navInternal(ctx);
 }
 
 /** 申请登录二维码，并把生成响应里的 Set-Cookie 一起存进 KV（供轮询复用）。 */
 export async function createBiliQr(env: Env): Promise<BiliQrCreateResult> {
   const url = appendQuery(API_QR_GENERATE, buildQuery({ source: QR_SOURCE }));
-  const res = await biliRawResponse(url, makeHeaders(''), { timeoutMs: 20000 });
+  const res = await biliRawResponse(env, url, makeHeaders(''), { timeoutMs: 20000 });
   const payload = await readJsonPayload(res);
   if (toNumber(payload.code, 0) !== 0) {
     throw new BiliUpstreamError(toNumber(payload.code, -1), cleanText(payload.message) || '二维码生成失败');
@@ -1240,7 +1246,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<BiliQrPollResul
   let res: Response;
   let payload: Record<string, any>;
   try {
-    res = await biliRawResponse(url, makeHeaders(cookieString(cookies)), { timeoutMs: 20000 });
+    res = await biliRawResponse(env, url, makeHeaders(cookieString(cookies)), { timeoutMs: 20000 });
     payload = await readJsonPayload(res);
   } catch (error) {
     return { state: 'error', message: '轮询失败：' + errorMessage(error).slice(0, 80) };
@@ -1257,7 +1263,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<BiliQrPollResul
       return { state: 'error', message: '登录成功但没有拿到 SESSDATA' };
     }
     if (!cookies.buvid3) {
-      const { b3, b4 } = await getBuvid();
+      const { b3, b4 } = await getBuvid(env);
       if (b3) cookies.buvid3 = b3;
       if (b4 && !cookies.buvid4) cookies.buvid4 = b4;
     }

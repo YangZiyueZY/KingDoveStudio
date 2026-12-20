@@ -165,7 +165,16 @@ if (process.env.SEED === '1') {
     await kv.put('default:bilibili', 'bl_test');
   }
 }
-const env = { ASSETS: assets, KV: kv, STATS: makeStats(), ADMIN_PASSWORD: vars.ADMIN_PASSWORD, SESSION_SECRET: vars.SESSION_SECRET, PROXY_SECRET: vars.PROXY_SECRET };
+const env = {
+  ASSETS: assets,
+  KV: kv,
+  STATS: makeStats(),
+  ADMIN_PASSWORD: vars.ADMIN_PASSWORD,
+  SESSION_SECRET: vars.SESSION_SECRET,
+  PROXY_SECRET: vars.PROXY_SECRET,
+  BILI_RELAY_URL: process.env.BILI_RELAY_URL || '',
+  BILI_RELAY_SECRET: process.env.BILI_RELAY_SECRET || '',
+};
 
 const server = http.createServer(async (req, res) => {
   try {
