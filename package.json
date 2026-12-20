@@ -8,9 +8,16 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "tail": "wrangler tail",
-    "dev:node": "node tools/local-runner.mjs"
+    "dev:node": "node tools/local-runner.mjs",
+    "build:audio": "esbuild src/client/audio-convert.js --bundle --format=esm --minify --target=es2020 --legal-comments=inline --outfile=public/assets/vendor/audio-convert.js"
   },
   "dependencies": {
+    "@audio/decode-flac": "^2.0.0",
+    "@audio/decode-mp3": "^1.3.1",
+    "@audio/decode-wav": "^2.0.1",
+    "@audio/encode-flac": "^1.4.4",
+    "@audio/encode-mp3": "^2.0.2",
+    "@audio/encode-wav": "^1.5.4",
     "fflate": "^0.8.2",
     "js-md5": "^0.11.0",
     "mediabunny": "^1.66.8",
@@ -18,6 +25,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261214.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "wrangler": "^4.173.1"
   }

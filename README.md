@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **网易云音乐**：歌曲 / 歌单 / 专辑 / 声音节目（电台）链接或 ID 解析、关键词搜索（最多返回 100 首）、音质切换（标准 / 极高 / 无损 / Hi-Res / 环绕 / 沉浸 / 母带 / 杜比）、歌词、试听（自绘播放器：播放/暂停、进度拖动、上一首/下一首、顺序播放 / 单曲循环 / 随机播放、歌单/专辑/搜索结果连播、音量/静音、歌词同步）、单曲下载、歌单/专辑批量下载（逐文件把封面/歌词写入音频元数据；或 ZIP 把歌词/封面作为文件一起打包）。
+- **网易云音乐**：歌曲 / 歌单 / 专辑 / 声音节目（电台）链接或 ID 解析、关键词搜索（最多返回 100 首）、音质切换（标准 / 极高 / 无损 / Hi-Res / 环绕 / 沉浸 / 母带 / 杜比）、歌词、试听（自绘播放器：播放/暂停、进度拖动、上一首/下一首、顺序播放 / 单曲循环 / 随机播放、歌单/专辑/搜索结果连播、音量/静音、歌词同步）、单曲下载、歌单/专辑批量下载（逐文件把封面/歌词写入音频元数据；或 ZIP 把歌词/封面作为文件一起打包）；新增工作台「设置」页，可选择转发下载的保存格式（原始 / MP3 / FLAC / WAV，默认原始），转换在浏览器本地完成。
 - **哔哩哔哩**：BV / av / 短链 / 番剧 ep·ss / 合集 / 收藏夹 / UP 主投稿解析，清晰度档位、视频/番剧搜索、MP4 单文件（含音轨）与 DASH 高清流、字幕、弹幕；B 站 API 经 EdgeOne 海外中转（见下文），媒体 CDN 仍由 Worker 直接 Range 转发；1080P 及以上在浏览器内把 DASH 音视频轨重封装为 MP4（不重新编码）。
 - **下载不落服务端**：每条流既返回上游直链，也返回带 HMAC 签名的 `/api/proxy` 转发链接；界面上的「直链」按钮可复制/打开上游 CDN 地址，「转发下载」走 Worker 流式转发（支持 Range），用户自行选择。
 - **浏览器 ZIP**：歌单、专辑、合集、多 P 批量下载在浏览器内用 `fflate` 流式打包，优先 File System Access API 边下边写盘，不支持时回退为 Blob 下载；有进度、速度与取消。
@@ -21,6 +21,7 @@
 - Workers KV（账号库、设置）
 - Durable Object（SQLite 后端，用量统计 `Stats`）
 - 前端 ZIP：`fflate`（已本地化到 `public/assets/vendor/fflate.js`）
+- 浏览器音频转换：`@audio/decode-*` / `@audio/encode-*`（使用 esbuild 打包到 `public/assets/vendor/audio-convert.js`，按需动态加载）
 - 二维码：`qrcode-generator`（服务端生成 SVG）
 - 加密：WebCrypto + `js-md5`（网易云 eapi AES-ECB / 签名、管理员会话 HMAC）
 
@@ -102,21 +103,23 @@ Cloudflare Worker 没有持久磁盘，所以本项目只保留两种交付方�
 1. **直链**：接口返回上游 CDN 的原始 URL（网易云音频 CDN、B 站 CDN）。能否直接下载取决于上游的 Referer/CORS 策略与网络环境。
 2. **Worker 转发**：返回带签名与过期时间的 `/api/proxy?...` 链接。Worker 校验签名与域名白名单后，带正确的 Referer/UA 流式转发，支持 Range；下载时附 `Content-Disposition`。签名使用 `PROXY_SECRET`（或回退密钥），2 小时过期。
 
-**界面选择**：网易云歌曲卡与 B 站视频详情都有「直链」入口，列出当前音质/清晰度下可用的上游地址；「转发下载 / 转发下载 DASH」才走 Worker。ZIP 打包必须走 Worker 转发（浏览器跨域与 Referer 限制），这些说明也写在界面里。
+**界面选择**：网易云歌曲卡与 B 站视频详情都有「直链」入口，列出当前音质/清晰度下可用的上游地址；「转发下载 / 转发下载 DASH」才走 Worker。ZIP 打包必须走 Worker 转发（浏览器跨域与 Referer 限制），这些说明也写在界面里。工作台「设置」页（`#settings`）可设置网易云转发下载的保存格式：默认「原始格式」不转换；可选 MP3（320 kbps）、FLAC（24-bit）、WAV（24-bit PCM），在浏览器内本地转换，设置只保存在当前浏览器（localStorage）。
 
 ZIP 打包全部在浏览器内完成：
 
 - 歌单 / 专辑：逐首取播放地址 → 通过代理流式读取 → 按 `序号 - 歌名 - 歌手.扩展名` 写入 ZIP；同时附带 `.lrc` 歌词（有译文时一并附上）、专辑/歌单封面（`专辑封面.jpg` / `歌单封面.jpg`）、`covers/` 曲目封面（400px，可选，获取失败会跳过）与 `歌单信息.txt`。
 - 逐文件下载（单曲「转发下载」与「逐文件下载选中」）：不再另存 `.lrc` / 封面文件，而是把 `TITLE / ARTIST / ALBUM`、完整歌词、封面图片写进音频元数据本身。MP3 用 ID3v2.3（`TIT2`、`TPE1`、`TALB`、`USLT`、`APIC`）；FLAC 用 `VORBIS_COMMENT`（`TITLE`、`ARTIST`、`ALBUM`、`LYRICS`）与 `PICTURE`。写标签只改文件头、音频帧原样流式拷贝；解析失败时原样透传，不影响下载。当前支持 MP3 / FLAC；其它容器（如 Dolby MP4）会跳过写入，可改用 ZIP 模式附带独立歌词与封面。
+- 在工作台「设置」页选择非原始保存格式时，单曲「转发下载」与「逐文件下载选中」会先在浏览器内解码源音频、重编码为目标格式，再写入元数据。MP3 / FLAC 仍走上面的标签流程；WAV 不写标签。ZIP 打包与「加入打包」保持原始格式，不应用该设置。源格式已经是目标格式时直接保存原文件，不重复编码。M4A/AAC 目标未提供（涉及额外 AAC 专利与 GPL 解码组件）；实际支持目标为 MP3 / FLAC / WAV。
 - 单曲：歌曲卡另提供「ZIP（含封面/歌词）」；「加入打包」的网易云条目也会附带歌词与封面（若可用）。
 - 逐文件与 ZIP 的音频、歌词、封面文件名统一使用「序号 - 歌名 - 歌手」等可读名称（单曲为「歌名 - 歌手」），不再暴露 `netease_<id>` 占位名。
 - 试听：试听面板是自绘播放器（隐藏 `<audio>` + `/api/proxy` 的 `dl=0` 内联流），不显示浏览器默认控件、不跳转、不弹新标签页；提供播放/暂停、进度拖动、上一首/下一首（专辑/歌单）、音量与静音，并同步高亮歌词。
 - B 站合集 / 多 P：逐条解析并下载。默认用 `format=mp4` 的单文件 MP4（含音轨，清晰度受账号权限限制）；选择「高清 DASH」时，视频轨与音频轨会分别放入同一个文件夹（如 `001_标题/001_标题.video.m4s` + `.audio.m4a`），并在 `说明.txt` 里给出 ffmpeg 合并命令。单个视频选择 1080P 及以上点「转发下载 MP4」时，浏览器会用纯 JS 重封装 DASH 为 MP4；批量高清仍用 DASH ZIP + ffmpeg 说明。
 - 大文件建议优先用浏览器自带的单文件下载（直链或代理），ZIP 受浏览器内存限制。
+- 网易云本地格式转换：目标格式 MP3 / FLAC / WAV；转换在浏览器内完成（WASM/JS），不上传音频。源格式 MP3 / FLAC / WAV 使用内置解码器，其他源格式（如 M4A/AAC、Ogg）尝试浏览器原生解码；不支持时请保持原始格式。首次转换会加载约 0.6MB 本地脚本；大文件在移动端可能耗时较长。修改 `src/client/audio-convert.js` 后需运行 `npm run build:audio` 重新生成 `public/assets/vendor/audio-convert.js`。
 
 ## 界面主题
 
-沿用终末地（endfield-ui）视觉规范，变体卡：**standard**（强调 yellow / 纸色 neutral / 切角 standard / 等高线 / 密度 standard / 动效 full）。页面类型：工作台为控制台，管理后台为登录页 + 控制台。主视觉：服务/任务概览 + 网易云与 B 站双解析台 + 打包清单与任务队列；管理后台为真实用量大数字 + 自绘请求/失败趋势。所有数字来自真实接口与统计，无外部字体/图表/图标 CDN。工作台不展示账号状态与后台入口；移动端底部标签栏固定为 **网易云 / B 站 / 打包 / 任务** 四项，不提供「更多」抽屉。
+沿用终末地（endfield-ui）视觉规范，变体卡：**standard**（强调 yellow / 纸色 neutral / 切角 standard / 等高线 / 密度 standard / 动效 full）。页面类型：工作台为控制台，管理后台为登录页 + 控制台。主视觉：服务/任务概览 + 网易云与 B 站双解析台 + 打包清单与任务队列；管理后台为真实用量大数字 + 自绘请求/失败趋势。所有数字来自真实接口与统计，无外部字体/图表/图标 CDN。工作台不展示账号状态与后台入口；移动端底部标签栏固定为 **网易云 / B 站 / 打包 / 任务 / 设置** 五项，不提供「更多」抽屉。设置页（`#settings`）用于网易云转发下载保存格式；设置只存于当前浏览器 localStorage。
 
 - 表单控件：`<select>` 保留原生元素与表单语义，由 `theme-controls.css` + `theme-select.js` 改造成主题触发的自绘下拉菜单（细线边框、原生箭头替换为 CSS 折角、当前项与悬停项用墨块/强调黄区分、支持键盘、触屏、定位翻转与外部点击关闭）。工作台与管理后台共用；复选框、分段单选与开关沿用 `bs-check`、`ef-seg`、`ef-switch`。
 
@@ -146,13 +149,14 @@ BetterStudio/
 │   ├── stats.ts            # 统计写入客户端
 │   ├── lib/                # crypto、cookie、http、sign、proxy、qr、upstream
 │   ├── services/           # netease.ts / bilibili.ts 上游客户端
+│   ├── client/             # audio-convert.js：浏览器音频转换源码（esbuild 打包到 vendor）
 │   ├── routes/             # netease / bilibili / admin / proxy 路由
 │   └── durable/stats.ts    # SQLite Durable Object
 ├── edgeone/bili-relay/     # EdgeOne B 站 API 中转源码与部署说明
 ├── public/
 │   ├── index.html          # 工作台
 │   ├── admin.html          # 管理后台
-│   └── assets/             # endfield 主题、应用样式与脚本、fflate、图标
+│   └── assets/             # endfield 主题、应用样式与脚本、settings、fflate/Mediabunny/audio-convert、图标
 └── docs/API.md             # 完整接口契约（团队协作基准）
 ```
 
@@ -182,5 +186,6 @@ BetterStudio/
 - 网易云解析、eapi/扫码登录逻辑移植自同工作区的 `WangYiMusic`（原始项目 [Suxiaoqinx/Netease_url](https://github.com/Suxiaoqinx/Netease_url)，MIT）。
 - 哔哩哔哩解析、WBI 签名、扫码与下载模型移植自同工作区的 `BiliBiliDown`（MIT）。
 - 界面依据 [endfield-ui](https://github.com/hhikr/endfield-ui-skill) 规范实现，Saira 字体随仓库自托管（SIL OFL 1.1）。
-- B 站高清 MP4 浏览器内重封装使用 [Mediabunny](https://mediabunny.dev/)（MPL-2.0），许可文本见 `public/assets/vendor/mediabunny.LICENSE.txt`。
+- B 站高清 MP4 浏览器内重封装使用 [Mediabunny](https://mediabunny.dev)（MPL-2.0），许可文本见 `public/assets/vendor/mediabunny.LICENSE.txt`。
+- 网易云本地音频转换使用 `@audio/decode-mp3`、`@audio/decode-flac`、`@audio/decode-wav`、`@audio/encode-mp3`、`@audio/encode-flac`、`@audio/encode-wav`（含 LAME、libFLAC、mpg123 等组件）；许可与版权文本见 `public/assets/vendor/audio-convert.LICENSES.txt`。
 - 本项目的改造点：把两套 Flask 服务改写成 Cloudflare Worker + KV + SQLite Durable Object；移除服务器落盘/任务队列；所有 ZIP 改为浏览器流式生成；新增统一管理后台与用量统计。

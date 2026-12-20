@@ -44,6 +44,43 @@ function emitSoon() {
   }, 140);
 }
 
+async function readResponseBlob(response, onProgress) {
+  const total = Number(response.headers.get('content-length') || 0);
+  const type = response.headers.get('content-type') || 'application/octet-stream';
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.length) {
+        chunks.push(value);
+        loaded += value.length;
+        if (typeof onProgress === 'function') onProgress(loaded, total);
+      }
+    }
+    return new Blob(chunks, { type });
+  }
+  const buf = new Uint8Array(await response.arrayBuffer());
+  if (typeof onProgress === 'function') onProgress(buf.length, total || buf.length);
+  return new Blob([buf], { type });
+}
+
+async function writeBodyToSink(body, write, { filename, tag, signal } = {}) {
+  if (!body) return;
+  if (tag) {
+    for await (const value of streamAudioWithTags(body, { filename, tag, signal })) await write(value);
+    return;
+  }
+  const reader = body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    await write(value);
+  }
+}
+
 function newTask(patch) {
   return {
     id: 't' + (++seq) + '_' + Date.now().toString(36),
@@ -299,7 +336,7 @@ export function cancelTask(id) {
 
 // ---------- 单文件下载 ----------
 
-export async function startFileTask({ title, filename, url, size = 0, tag = null }) {
+export async function startFileTask({ title, filename, url, size = 0, tag = null, transform = null }) {
   if (!url) {
     toast('没有可用的下载地址', 2400);
     return null;
@@ -318,7 +355,11 @@ export async function startFileTask({ title, filename, url, size = 0, tag = null
   if (picked.mode === 'blob' && Number(size) > BLOB_WARN_BYTES) {
     toast('文件超过 1.5GB，浏览器内存模式可能失败；建议用 Chrome / Edge 选择保存位置。', 4800);
   }
-  runFileTask(task, url, picked, tag).catch((error) => failTask(task, error));
+  if (typeof transform === 'function') {
+    runTransformedFileTask(task, url, picked, tag, transform).catch((error) => failTask(task, error));
+  } else {
+    runFileTask(task, url, picked, tag).catch((error) => failTask(task, error));
+  }
   return task;
 }
 
@@ -405,6 +446,93 @@ async function runFileTask(task, url, picked, tag) {
       toast('下载失败：' + task.title, 3000);
     }
   } finally {
+    task.controller = null;
+    recompute(task);
+    emit();
+  }
+}
+
+// 带浏览器本地转换的单文件下载：先拉源文件，转换，再按目标文件名写入并套用标签。
+async function runTransformedFileTask(task, url, picked, tag, transform) {
+  const controller = new AbortController();
+  task.controller = controller;
+  task.status = 'running';
+  const entry = task.entries[0];
+  entry.status = 'running';
+  emit();
+  const sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
+  const writeChunk = async (value) => {
+    if (task._cancel) throw abortError();
+    if (!value || !value.length) return;
+    await sink.write(value);
+    entry.loaded += value.length;
+    recompute(task);
+    touchSpeed(task);
+    emitSoon();
+  };
+  try {
+    const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
+    if (!response.ok) throw new Error('下载失败：' + await responseError(response));
+    const sourceBlob = await readResponseBlob(response, (loaded, total) => {
+      if (total > 0) entry.total = total;
+      entry.loaded = loaded;
+      recompute(task);
+      touchSpeed(task);
+      emitSoon();
+    });
+    if (!entry.total || sourceBlob.size > entry.total) entry.total = sourceBlob.size;
+    entry.loaded = entry.total;
+    recompute(task);
+    emitSoon();
+    if (task._cancel) throw abortError();
+    task.converting = true;
+    emitSoon();
+    let converted;
+    try {
+      converted = await transform(sourceBlob, { filename: task.filename, tag, signal: controller.signal });
+    } finally {
+      task.converting = false;
+      emitSoon();
+    }
+    if (task._cancel) throw abortError();
+    const outBlob = converted instanceof Blob ? converted : new Blob([converted]);
+    if (!outBlob.size) throw new Error('转换后的文件为空');
+    entry.loaded = 0;
+    entry.total = outBlob.size;
+    recompute(task);
+    emitSoon();
+    const body = typeof outBlob.stream === 'function' ? outBlob.stream() : new Response(outBlob).body;
+    await writeBodyToSink(body, writeChunk, { filename: task.filename, tag, signal: controller.signal });
+    if (task._cancel) throw abortError();
+    await sink.close();
+    if (!entry.total || entry.loaded > entry.total) entry.total = entry.loaded;
+    entry.loaded = entry.total;
+    entry.status = 'done';
+    task.status = 'done';
+    task.finishedAt = Date.now();
+    task.speed = 0;
+    task.progress = 1;
+    toast('已下载：' + task.filename, 2400);
+  } catch (error) {
+    await sink.abort();
+    if (task._cancel || (error && error.name === 'AbortError')) {
+      entry.status = 'cancelled';
+      task.status = 'cancelled';
+      task.error = '';
+      task.finishedAt = Date.now();
+      task.speed = 0;
+      toast('已取消：' + task.title, 2200);
+    } else {
+      entry.status = 'error';
+      entry.error = error && error.message ? error.message : String(error);
+      task.status = 'error';
+      task.error = entry.error;
+      task.finishedAt = Date.now();
+      task.speed = 0;
+      toast('下载失败：' + task.title, 3000);
+    }
+  } finally {
+    task.converting = false;
     task.controller = null;
     recompute(task);
     emit();
@@ -501,25 +629,60 @@ async function runFilesTask(task, picked, prepare) {
         sink = blobSink(ui.name);
       }
       try {
+        const writeChunk = async (value) => {
+          if (task._cancel) throw abortError();
+          if (!value || !value.length) return;
+          await sink.write(value);
+          ui.loaded += value.length;
+          recompute(task);
+          touchSpeed(task);
+          emitSoon();
+        };
         if (file.text !== undefined) {
           const bytes = new TextEncoder().encode(String(file.text));
           await sink.write(bytes);
           ui.total = bytes.length;
           ui.loaded = bytes.length;
+        } else if (typeof file.transform === 'function') {
+          const response = await fetch(file.url, { signal: controller.signal, credentials: 'same-origin' });
+          if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
+          const sourceBlob = await readResponseBlob(response, (loaded, total) => {
+            if (total > 0) ui.total = total;
+            ui.loaded = loaded;
+            recompute(task);
+            touchSpeed(task);
+            emitSoon();
+          });
+          if (!ui.total || sourceBlob.size > ui.total) ui.total = sourceBlob.size;
+          ui.loaded = ui.total;
+          recompute(task);
+          emitSoon();
+          if (task._cancel) throw abortError();
+          task.converting = true;
+          ui.converting = true;
+          emitSoon();
+          let converted;
+          try {
+            converted = await file.transform(sourceBlob, { filename: ui.name, tag: file.tag, signal: controller.signal });
+          } finally {
+            task.converting = false;
+            ui.converting = false;
+            emitSoon();
+          }
+          if (task._cancel) throw abortError();
+          const outBlob = converted instanceof Blob ? converted : new Blob([converted]);
+          if (!outBlob.size) throw new Error(ui.name + '：转换后的文件为空');
+          ui.loaded = 0;
+          ui.total = outBlob.size;
+          recompute(task);
+          emitSoon();
+          const body = typeof outBlob.stream === 'function' ? outBlob.stream() : new Response(outBlob).body;
+          await writeBodyToSink(body, writeChunk, { filename: ui.name, tag: file.tag, signal: controller.signal });
         } else {
           const response = await fetch(file.url, { signal: controller.signal, credentials: 'same-origin' });
           if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
           const headerLen = Number(response.headers.get('content-length') || 0);
           if (headerLen > 0) ui.total = headerLen;
-          const writeChunk = async (value) => {
-            if (task._cancel) throw abortError();
-            if (!value || !value.length) return;
-            await sink.write(value);
-            ui.loaded += value.length;
-            recompute(task);
-            touchSpeed(task);
-            emitSoon();
-          };
           const options = { filename: file.name, tag: file.tag, signal: controller.signal };
           if (response.body) {
             if (file.tag) {
@@ -790,6 +953,7 @@ export function kindLabel(kind) {
 function statusMeta(task) {
   if (task.status === 'preparing') return task.kind === 'zip' ? ['准备打包', 'is-draft', 'Preparing'] : ['获取地址', 'is-draft', 'Preparing'];
   if (task.status === 'running') {
+    if (task.converting) return ['转换中', '', 'Converting'];
     if (task.kind === 'zip') return ['打包中', '', 'Packing'];
     if (task.kind === 'text') return ['写入中', '', 'Writing'];
     return ['下载中', '', 'Downloading'];
@@ -818,8 +982,8 @@ function taskRowHtml(task) {
   if (showEntries && task.entries.length) {
     const listHtml = '<ul class="bs-task-entries">' + task.entries.map((entry) => {
       const ep = entry.total > 0 ? Math.min(100, Math.round((entry.loaded / entry.total) * 100)) : (entry.status === 'done' ? 100 : 0);
-      const stateText = entry.status === 'done' ? '完成' : entry.status === 'skipped' ? '已跳过' : entry.status === 'running' ? String(ep).padStart(3, '0') + '%' : entry.status === 'error' ? '失败' : entry.status === 'cancelled' ? '已取消' : '等待';
-      const barP = entry.total > 0 ? Math.min(1, entry.loaded / entry.total) : (entry.status === 'done' ? 1 : 0);
+      const stateText = entry.converting ? '转换中' : entry.status === 'done' ? '完成' : entry.status === 'skipped' ? '已跳过' : entry.status === 'running' ? String(ep).padStart(3, '0') + '%' : entry.status === 'error' ? '失败' : entry.status === 'cancelled' ? '已取消' : '等待';
+      const barP = entry.converting ? 1 : (entry.total > 0 ? Math.min(1, entry.loaded / entry.total) : (entry.status === 'done' ? 1 : 0));
       return '<li class="bs-task-entry"><span class="bs-entry-name">' + esc(entry.name) + '</span><span class="ef-field bs-entry-meta">' + esc(stateText) + (entry.total ? ' / ' + esc(fmtSize(entry.total)) : '') + '</span><i class="bs-entry-bar" style="--p:' + barP.toFixed(3) + '" aria-hidden="true"></i></li>';
     }).join('') + '</ul>';
     // 已结束的任务把文件清单折叠起来，列表更清爽；进行中的任务直接展开显示每个条目的进度。

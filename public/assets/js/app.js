@@ -6,20 +6,22 @@ import { initBilibili } from './bilibili.js';
 import { initPackView, packCount, subscribePack } from './pack.js';
 import { initTasksView, subscribeTasks, activeCount, taskList } from './downloads.js';
 import { enhanceSelects } from './theme-select.js';
+import { initSettings } from './settings.js';
 
 wireTheme();
 wireDialogs();
 wireReadouts(document);
 
-const VIEWS = ['netease', 'bilibili', 'pack', 'tasks'];
-const VIEW_TITLES = { netease: '网易云', bilibili: 'B 站', pack: '打包清单', tasks: '下载任务' };
+const VIEWS = ['netease', 'bilibili', 'pack', 'tasks', 'settings'];
+const VIEW_TITLES = { netease: '网易云', bilibili: 'B 站', pack: '打包清单', tasks: '下载任务', settings: '设置' };
 let currentView = 'netease';
 
 const netease = initNetease();
 const bilibili = initBilibili();
+initSettings();
 enhanceSelects(document);
 
-// ---------- 视图切换（hash 可直接定位：#netease / #bilibili / #pack / #tasks） ----------
+// ---------- 视图切换（hash 可直接定位：#netease / #bilibili / #pack / #tasks / #settings） ----------
 
 function viewFromHash() {
   const hash = location.hash.replace(/^#\/?/, '');

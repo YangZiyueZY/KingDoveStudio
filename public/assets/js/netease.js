@@ -6,6 +6,7 @@ import {
 } from './common.js';
 import { startFileTask, startFilesTask, startZipTask } from './downloads.js';
 import { addPackItem } from './pack.js';
+import { getNeteaseSaveFormat, neteaseFormatShort } from './settings.js';
 
 function abortError() {
   try {
@@ -95,6 +96,23 @@ function audioTagOf(song, lyric, fallbackCover) {
   };
 }
 
+// 转发下载的保存格式：默认 original 不改格式；源文件已经是目标格式时直接原样保存。
+function resolveNeteaseTarget(sourceExt, saveFormat) {
+  const source = String(sourceExt || 'mp3').toLowerCase();
+  const setting = String(saveFormat || 'original');
+  if (setting === 'original' || setting === source) return { ext: source, convert: false, format: 'original', sourceExt: source };
+  return { ext: setting, convert: true, format: setting, sourceExt: source };
+}
+
+// 在下载任务里交给 downloads.js 调用：拿到源音频 Blob 后转成目标格式。
+// 转换器按需加载，默认原始格式时不会加载。
+function conversionTransform(sourceType, targetFormat, tag) {
+  return async (sourceBlob, { signal } = {}) => {
+    const { convertAudioBlob } = await import('/assets/vendor/audio-convert.js');
+    return convertAudioBlob({ sourceBlob, sourceType, targetFormat, tag, signal });
+  };
+}
+
 function looksLikeSource(text) {
   const value = String(text || '').trim();
   if (/^\d+$/.test(value)) return true;
@@ -114,6 +132,10 @@ export function initNetease() {
   const searchBtn = document.getElementById('ne-search-btn');
   const levelSelect = document.getElementById('ne-level');
   const notice = document.getElementById('ne-notice');
+  const formatValue = document.getElementById('ne-format-value');
+  const updateFormatHint = () => { if (formatValue) formatValue.textContent = neteaseFormatShort(getNeteaseSaveFormat()); };
+  updateFormatHint();
+  window.addEventListener('bs-settings-change', updateFormatHint);
   const loading = document.getElementById('ne-loading');
   const empty = document.getElementById('ne-empty');
   const result = document.getElementById('ne-result');
@@ -513,7 +535,10 @@ export function initNetease() {
       const lyrics = await fetchNeteaseLyrics([song.id]);
       const lyric = lyrics.get(Number(song.id)) || null;
       const fallbackCover = (state.album && state.album.cover) || (state.playlist && state.playlist.cover) || '';
-      const filename = cleanTrackBase(song) + '.' + audioExtOf(data.type, data.proxyUrl);
+      const sourceExt = audioExtOf(data.type, data.proxyUrl);
+      const target = resolveNeteaseTarget(sourceExt, getNeteaseSaveFormat());
+      const filename = cleanTrackBase(song) + '.' + target.ext;
+      const tag = audioTagOf(song, lyric, fallbackCover);
       const downgradeNote = qualityFallbackNote(data);
       setNotice(notice, downgradeNote, downgradeNote ? '音质降级' : '提示');
       await startFileTask({
@@ -521,7 +546,8 @@ export function initNetease() {
         filename,
         url: data.proxyUrl,
         size: Number(data.size) || 0,
-        tag: audioTagOf(song, lyric, fallbackCover),
+        tag,
+        transform: target.convert ? conversionTransform(sourceExt, target.format, tag) : undefined,
       });
     } catch (error) {
       setNotice(notice, error && error.message ? error.message : String(error), '下载失败');
@@ -622,6 +648,7 @@ export function initNetease() {
     const collCover = (isPlaylist ? (state.playlist && state.playlist.cover) : (state.album && state.album.cover)) || (songs[0] && songs[0].picUrl) || '';
     const ids = songs.map((song) => song.id);
     const level = state.level;
+    const saveFormat = getNeteaseSaveFormat();
     setNotice(notice, '');
     await startFilesTask({
       title: '网易云 · ' + collName + '（' + songs.length + ' 首）',
@@ -638,12 +665,15 @@ export function initNetease() {
           const item = byId.get(Number(song.id));
           if (!item || !item.proxyUrl || item.error) { failed.push(song.name); continue; }
           const baseName = String(index).padStart(2, '0') + ' - ' + cleanTrackBase(song);
-          const name = baseName + '.' + audioExtOf(item.type, item.proxyUrl);
+          const tag = audioTagOf(song, lyrics.get(Number(song.id)), collCover);
+          const sourceExt = audioExtOf(item.type, item.proxyUrl);
+          const target = resolveNeteaseTarget(sourceExt, saveFormat);
           files.push({
-            name,
+            name: baseName + '.' + target.ext,
             url: item.proxyUrl,
             size: Number(item.size) || 0,
-            tag: audioTagOf(song, lyrics.get(Number(song.id)), collCover),
+            tag,
+            transform: target.convert ? conversionTransform(sourceExt, target.format, tag) : undefined,
           });
           audioCount += 1;
         }

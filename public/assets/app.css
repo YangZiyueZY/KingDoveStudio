@@ -1186,6 +1186,27 @@ button.bs-qchip:disabled:hover {
 
 .bs-tabbar { display: none; }
 
+/* ---------- 设置 ---------- */
+
+.bs-settings { display: grid; gap: 0.75rem; }
+
+.bs-setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.bs-setting-row select.bs-select {
+  width: auto;
+  min-width: 16rem;
+  max-width: 100%;
+  min-height: 2.75rem;
+  font-size: 1rem;
+}
+
+.bs-settings-status { min-height: 1.2em; color: var(--ef-ink-2); }
+
 .bs-tab-label {
   display: inline-flex;
   align-items: center;
@@ -1240,6 +1261,10 @@ button.bs-qchip:disabled:hover {
   .bs-tabbar { display: grid; }
   .bs-tabbar a { min-width: 0; padding-inline: 2px; }
   .bs-tabbar small { white-space: nowrap; }
+
+  .bs-setting-row { align-items: stretch; }
+  .bs-setting-row select.bs-select { flex: 1 1 100%; width: 100%; min-width: 0; }
+  .bs-setting-row .ef-btn { width: 100%; }
 
   .bs-main { padding-bottom: 1.25rem; }
   .bs-foot { padding-bottom: 1.5rem; }
