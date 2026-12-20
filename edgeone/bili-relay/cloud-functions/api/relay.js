@@ -124,8 +124,15 @@ export async function onRequest(context) {
     }
   }
   for (const cookie of upstream.setCookies) outHeaders.append('set-cookie', cookie);
-  // 某些运行时/网关只保留第一个 Set-Cookie；用自定义头把完整列表带过去，Worker 端优先读取。
-  outHeaders.set('x-bili-set-cookie', encodeURIComponent(JSON.stringify(upstream.setCookies)));
+  // 某些运行时/网关只保留第一个 Set-Cookie；用自定义头把 name=value 列表带过去（去掉属性以缩小体积），Worker 端优先读取。
+  const cookieMap = new Map();
+  for (const line of upstream.setCookies) {
+    const pair = String(line).split(';')[0].trim();
+    const eq = pair.indexOf('=');
+    if (eq > 0) cookieMap.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+  const compactCookies = Array.from(cookieMap.entries()).map(([name, value]) => name + '=' + value);
+  outHeaders.set('x-bili-set-cookie', encodeURIComponent(JSON.stringify(compactCookies)));
   outHeaders.set('cache-control', 'no-store');
   outHeaders.set('x-bili-final-url', encodeURIComponent(upstream.finalUrl || target));
   outHeaders.set('x-bili-relay', 'edgeone');
