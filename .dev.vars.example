@@ -5,5 +5,5 @@ PROXY_SECRET=replace-with-another-long-random-string
 
 # 可选：B 站 EdgeOne 中转。生产由 wrangler.jsonc vars.BILI_RELAY_URL 指定；本地可用环境变量覆盖。
 # 未设置 BILI_RELAY_SECRET 时，Worker 与 relay 都从 PROXY_SECRET 派生；EdgeOne 侧需配置同名 env。
-# BILI_RELAY_URL=https://betterstudio-bili-relay-overseas.edgeone.dev
+# BILI_RELAY_URL=https://bilibili-proxy.sumuxi.cfd
 # BILI_RELAY_SECRET=

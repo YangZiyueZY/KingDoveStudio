@@ -67,11 +67,11 @@ npx wrangler deploy
 Cloudflare Worker 出口直连 B 站 API 可能被 412 风控；本项目把一个最小中转函数部署在 EdgeOne Makers 海外区，只负责把 B 站 API / 登录 / 弹幕 / 短链请求从 EdgeOne 出口发出，媒体 CDN 仍由 Worker `/api/proxy` 直取。
 
 - relay 源码：[`edgeone/bili-relay/`](edgeone/bili-relay/)，部署在 EdgeOne 项目 `betterstudio-bili-relay-overseas`（overseas 区）。
-- Worker 通过 `wrangler.jsonc` 的 `vars.BILI_RELAY_URL` 指向 EdgeOne 预设域名 `https://betterstudio-bili-relay-overseas.edgeone.dev`。
+- Worker 通过 `wrangler.jsonc` 的 `vars.BILI_RELAY_URL` 指向自定义域 `https://bilibili-proxy.sumuxi.cfd`（EdgeOne 项目 `betterstudio-bili-relay-overseas` 的海外区中转，HTTPS 已生效）。预设域名 `https://betterstudio-bili-relay-overseas.edgeone.dev` 仍可作为备用入口。
 - EdgeOne relay 的 `BILI_RELAY_SECRET` 与 Worker 使用同一派生值：`hex(HMAC-SHA256(PROXY_SECRET, "betterstudio-bili-relay-v1"))`；Worker 自动派生，无需新增 Worker secret。轮换 `PROXY_SECRET` 后要重新设置 EdgeOne env 并重新部署 relay。
 - 当前已验证：解析、搜索、playinfo（登录后 1080P+/DASH）、字幕、弹幕、扫码登录创建、b23 短链、CDN Range 转发。
 - 本项目线上 B 站账号库中需要至少一个有效 B 站账号（Cookie 或扫码）才能拿到登录态高清；账号保存在 Cloudflare KV，不在仓库中。
-- 若 relay 不可用或 `BILI_RELAY_URL` 未配置，Worker 会回退直连 B 站（可能重新遇到 412）。`*.edgeone.dev` 预设域名在中国大陆可能 401；Worker 出口在海外，不受此限制。如果未来要让中国大陆网络直接访问 relay，需要绑定自定义域名并配好 HTTPS 证书/备案。
+- 若 relay 不可用或 `BILI_RELAY_URL` 未配置，Worker 会回退直连 B 站（可能重新遇到 412）。当前生产使用自定义域 `https://bilibili-proxy.sumuxi.cfd`，HTTPS 已生效；旧预设域名 `*.edgeone.dev` 在中国大陆可能 401，但 Worker 出口在海外可用。若自定义域异常，可临时把 `BILI_RELAY_URL` 切回预设域名。
 
 详细信息与部署命令见 [`edgeone/bili-relay/README.md`](edgeone/bili-relay/README.md)。
 
