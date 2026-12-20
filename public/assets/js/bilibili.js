@@ -5,7 +5,7 @@ import {
   coverHtml, bindCovers, filenameFromProxy, setNotice, setBusy,
   biliQualityLabel, biliQualityShort, scrollToEl, openLinkDialog,
 } from './common.js';
-import { startFileTask, startTextFileTask, startZipTask } from './downloads.js';
+import { startFileTask, startTextFileTask, startZipTask, subscribeTasks } from './downloads.js';
 import { addPackItem } from './pack.js';
 
 function abortError() {
@@ -100,6 +100,12 @@ function pickAudioStream(play) {
   const pool = [...(dash.audio || []), ...(dash.flac || []), ...(dash.dolby || [])].filter((s) => s.proxyUrl);
   if (!pool.length) return null;
   return pool.reduce((best, item) => (!best || item.bandwidth > best.bandwidth ? item : best), null);
+}
+
+function pickAacAudioStream(play) {
+  const list = ((play && play.dash && play.dash.audio) || []).filter((s) => s && s.proxyUrl && /mp4a|aac/i.test(s.codecs || ''));
+  if (!list.length) return null;
+  return list.reduce((best, item) => (!best || item.bandwidth > best.bandwidth ? item : best), null);
 }
 
 function dashEntries(play, title, qn) {
@@ -353,14 +359,14 @@ export function initBilibili() {
     const ownerMid = detail.owner && detail.owner.mid;
     return '<p class="ef-actions">' +
       '<button class="ef-btn go" type="button" data-bi-action="play">本页播放</button>' +
-      '<button class="ef-btn" type="button" data-bi-action="mp4" title="B 站单文件 MP4 最高 720P；更高清晰度请用转发下载 DASH">转发下载 MP4（≤720P）</button>' +
+      '<button class="ef-btn" type="button" data-bi-action="mp4" title="720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）">转发下载 MP4</button>' +
       '<button class="ef-btn" type="button" data-bi-action="dash" title="通过本站 /api/proxy 转发下载 DASH 音视频轨，在浏览器内打成 ZIP">转发下载 DASH</button>' +
       '<button class="ef-btn" type="button" data-bi-action="pack">加入打包</button>' +
       '<button class="ef-btn small" type="button" data-bi-action="direct" title="查看 MP4 / DASH 上游直链，可复制或直接打开">直链</button>' +
       (ownerMid ? '<button class="ef-btn small" type="button" data-bi-action="space" data-mid="' + esc(ownerMid) + '">UP 投稿</button>' : '') +
       (detail.url ? '<a class="ef-btn small" href="' + esc(detail.url) + '" target="_blank" rel="noopener noreferrer">B 站原页</a>' : '') +
     '</p>' +
-    '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；1080P / 4K 请用「转发下载 DASH」或「加入打包」。</p>';
+    '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；选中 1080P 及以上时，会在浏览器内把 DASH 音视频轨合并为 MP4（不重新编码）。文件过大或编码不支持时请用「转发下载 DASH」或「加入打包」。</p>';
   }
 
   function renderDetailView(detail) {
@@ -771,17 +777,103 @@ export function initBilibili() {
     }
   }
 
+  async function fetchMediaBlob(url, onProgress) {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).slice(0, 120); } catch (error) { /* 忽略 */ }
+      throw new Error('下载音视频轨失败（HTTP ' + res.status + '）' + (detail ? '：' + detail : ''));
+    }
+    const total = Number(res.headers.get('content-length') || 0);
+    const type = res.headers.get('content-type') || 'application/octet-stream';
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let loaded = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.length) {
+          chunks.push(value);
+          loaded += value.length;
+          if (typeof onProgress === 'function') onProgress(loaded, total);
+        }
+      }
+      return new Blob(chunks, { type });
+    }
+    const buf = await res.arrayBuffer();
+    if (typeof onProgress === 'function') onProgress(buf.byteLength, total);
+    return new Blob([buf], { type });
+  }
+
+  async function downloadMp4Remux(button) {
+    const title = state.fileTitle;
+    const requestedQn = Number(state.qn) || 0;
+    setBusy(button, true, '准备合并…');
+    setNotice(qualityNote, '');
+    let lastLabelAt = 0;
+    const stage = (label, ratio) => {
+      const now = Date.now();
+      if (now - lastLabelAt < 120 && ratio < 1) return;
+      lastLabelAt = now;
+      const pct = typeof ratio === 'number' && ratio >= 0 && ratio <= 1 ? ' ' + Math.round(ratio * 100) + '%' : '';
+      setBusy(button, true, label + pct);
+    };
+    try {
+      const raw = await fetchPlayinfoRaw({ bvid: state.bvid, cid: state.cid, qn: requestedQn, epId: state.epId, kind: state.kind === 'bangumi' ? 'bangumi' : 'video', title, format: 'dash' }, null);
+      const play = normalizePlay(raw);
+      const video = pickVideoStream(play, requestedQn);
+      const audio = pickAacAudioStream(play);
+      if (!video || !video.proxyUrl || !audio || !audio.proxyUrl) throw new Error('当前清晰度没有可合并的视频轨和 AAC 音频轨');
+      const actualQn = Number(video.id) || requestedQn;
+      const quality = ((play.qualities || []).find((q) => Number(q.qn) === actualQn) || {}).label || biliQualityLabel(actualQn);
+      stage('下载视频轨', 0);
+      const videoBlob = await fetchMediaBlob(video.proxyUrl, (loaded, total) => stage('下载视频轨', total > 0 ? loaded / total : undefined));
+      stage('下载音频轨', 0);
+      const audioBlob = await fetchMediaBlob(audio.proxyUrl, (loaded, total) => stage('下载音频轨', total > 0 ? loaded / total : undefined));
+      const totalBytes = videoBlob.size + audioBlob.size;
+      const memoryGb = typeof navigator !== 'undefined' ? Number(navigator.deviceMemory) || 0 : 0;
+      const limitBytes = (memoryGb > 0 && memoryGb < 4 ? 200 : 400) * 1024 * 1024;
+      if (totalBytes > limitBytes) throw new Error('音视频轨合计 ' + fmtSize(totalBytes) + '，超过浏览器合并建议上限；请改用「转发下载 DASH」或「加入打包」');
+      stage('合并 MP4', 0);
+      const { remuxToMp4 } = await import('./mp4-remux.js');
+      const mp4 = await remuxToMp4({ videoBlob, audioBlob, onProgress: (ratio, label) => stage(label || '合并 MP4', ratio) });
+      stage('保存 MP4', 1);
+      const base = safeName(title, 'bilibili', 70);
+      const short = ((play.qualities || []).find((q) => Number(q.qn) === actualQn) || {}).short || biliQualityShort(actualQn) || 'video';
+      const filename = base + '_' + short + '.mp4';
+      const objectUrl = URL.createObjectURL(mp4);
+      const task = await startFileTask({ title: 'B 站 MP4 · ' + title, filename, url: objectUrl, size: mp4.size });
+      if (task) {
+        const revoke = () => URL.revokeObjectURL(objectUrl);
+        const off = subscribeTasks((all) => {
+          const current = all.find((item) => item.id === task.id);
+          if (!current || !current.finishedAt) return;
+          off();
+          revoke();
+        });
+        setTimeout(revoke, 10 * 60 * 1000);
+        setNotice(qualityNote, '已在浏览器内合并为 MP4（' + quality + '，H.264 + AAC，未重新编码）；可在下载任务里查看保存进度。', '完成');
+      } else {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (error) {
+      setNotice(qualityNote, '合并 MP4 失败：' + (error && error.message ? error.message : String(error)) + '；可改用「转发下载 DASH」或「加入打包」。', '合并失败');
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
   async function downloadMp4(button) {
+    const requestedQn = Number(state.qn) || 0;
+    if (requestedQn > 64) {
+      await downloadMp4Remux(button);
+      return;
+    }
     setBusy(button, true, '获取中…');
     setNotice(qualityNote, '');
     try {
       const play = await fetchMp4Play(state.qn, state.fileTitle, null);
-      const requestedQn = Number(state.qn) || 0;
-      const actualQn = play ? Number(play.qn) || 0 : 0;
-      if (play && requestedQn > 64 && actualQn && actualQn < requestedQn) {
-        setNotice(qualityNote, 'B 站单文件 MP4 最高只提供 720P（实际返回 ' + (play.qualityLabel || biliQualityLabel(actualQn)) + '）；当前选择 ' + (biliQualityLabel(requestedQn) || requestedQn) + '，请改用「转发下载 DASH」或先切到 720P 再下载 MP4。', '清晰度');
-        return;
-      }
       const durl = play ? (play.durl || []).filter((d) => d.proxyUrl) : [];
       if (!play || !durl.length) {
         setNotice(qualityNote, '该视频暂时没有可用的 MP4 直链（高清档位通常只提供 DASH）。请改用「转发下载 DASH」或「加入打包」；如果所有方式都失败，请稍后重试或换一个视频。', '无 MP4 直链');

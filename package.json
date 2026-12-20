@@ -13,6 +13,7 @@
   "dependencies": {
     "fflate": "^0.8.2",
     "js-md5": "^0.11.0",
+    "mediabunny": "^1.66.8",
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
