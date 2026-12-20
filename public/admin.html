@@ -104,7 +104,7 @@
       <section class="view" data-view="announcement" aria-labelledby="annTitle" hidden>
         <header class="ef-head">
           <h1 id="annTitle">公告 <small>Announcement</small></h1>
-          <p>发布后，用户进入工作台时会看到最新公告弹窗。修改并重新发布会生成新版本，已关闭旧公告的用户也会再次看到。</p>
+          <p>发布后，用户每次进入工作台都会看到最新公告弹窗；修改保存后立即生效。</p>
         </header>
         <div class="view-error" id="annLoadErrorWrap" hidden>
           <p class="ef-notice" id="annLoadError" data-flag="出错" role="alert"></p>
@@ -124,7 +124,7 @@
                   <span class="ef-field">公告正文</span>
                   <textarea id="annContentInput" name="content" rows="9" maxlength="4000" placeholder="正文会显示在工作台弹窗中，支持换行。"></textarea>
                 </label>
-                <p class="ef-field bs-hint">保存后立即生效。正文按纯文本展示，支持换行；不要填写敏感信息。发布新内容会更新公告版本，已关闭旧公告的用户会再次看到。</p>
+                <p class="ef-field bs-hint">保存后立即生效。正文按纯文本展示，支持换行；不要填写敏感信息。用户每次进入工作台都会看到当前公告。</p>
               </fieldset>
               <p class="ef-notice" id="annError" data-flag="出错" role="alert" hidden></p>
               <p class="ef-actions">
@@ -141,7 +141,7 @@
               <b class="ann-preview-title" id="annPreviewTitleText">公告标题</b>
               <span class="ann-preview-body" id="annPreviewBody">公告正文会显示在这里。</span>
             </div>
-            <p class="ef-field">用户关闭弹窗后，当前公告版本不会再打扰；重新发布或修改后会再次弹出。</p>
+            <p class="ef-field">用户每次进入工作台都会看到这个弹窗；点击「我知道了」只关闭本次显示。</p>
           </section>
         </div>
       </section>
