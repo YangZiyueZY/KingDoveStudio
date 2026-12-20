@@ -7,7 +7,7 @@
 ## 功能
 
 - **网易云音乐**：歌曲 / 歌单 / 专辑 / 声音节目（电台）链接或 ID 解析、关键词搜索（最多返回 100 首）、音质切换（标准 / 极高 / 无损 / Hi-Res / 环绕 / 沉浸 / 母带 / 杜比）、歌词、试听（自绘播放器：播放/暂停、进度拖动、上一首/下一首、顺序播放 / 单曲循环 / 随机播放、歌单/专辑/搜索结果连播、音量/静音、歌词同步）、单曲下载、歌单/专辑批量下载（逐文件把封面/歌词写入音频元数据；或 ZIP 把歌词/封面作为文件一起打包）。
-- **哔哩哔哩**：BV / av / 短链 / 番剧 ep·ss / 合集 / 收藏夹 / UP 主投稿解析，清晰度档位、视频/番剧搜索、MP4 单文件（含音轨）与 DASH 高清流、字幕、弹幕。
+- **哔哩哔哩**：BV / av / 短链 / 番剧 ep·ss / 合集 / 收藏夹 / UP 主投稿解析，清晰度档位、视频/番剧搜索、MP4 单文件（含音轨）与 DASH 高清流、字幕、弹幕；B 站 API 经 EdgeOne 海外中转（见下文），媒体 CDN 仍由 Worker 直接 Range 转发。
 - **下载不落服务端**：每条流既返回上游直链，也返回带 HMAC 签名的 `/api/proxy` 转发链接；界面上的「直链」按钮可复制/打开上游 CDN 地址，「转发下载」走 Worker 流式转发（支持 Range），用户自行选择。
 - **浏览器 ZIP**：歌单、专辑、合集、多 P 批量下载在浏览器内用 `fflate` 流式打包，优先 File System Access API 边下边写盘，不支持时回退为 Blob 下载；有进度、速度与取消。
 - **管理后台 `/admin`**：密码登录、今日/近 14 天用量看板（请求、失败、下载、流量、动作分布、最近活动）、检测页（最近 100 个用户解析/搜索任务：原始输入、成功/失败、错误码、错误原因，支持结果/服务/关键词快速筛选）、多账号 Cookie 管理（添加、扫码登录、验证、设为默认、启用/停用、重命名、删除）、服务开关与默认音质/清晰度。
@@ -61,6 +61,19 @@ npx wrangler deploy
 - `CLOUDFLARE_ACCOUNT_ID`：目标 Cloudflare 账户 ID
 
 > Cloudflare 原生的 Workers Builds（Git 集成）API 需要**用户级（User-owned）API Token**并先在 Cloudflare 安装/授权 GitHub App；账户级 Token 会返回 `Invalid token`。因此本仓库使用 GitHub Actions 实现 push 自动部署。
+
+### B 站 EdgeOne 中转
+
+Cloudflare Worker 出口直连 B 站 API 可能被 412 风控；本项目把一个最小中转函数部署在 EdgeOne Makers 海外区，只负责把 B 站 API / 登录 / 弹幕 / 短链请求从 EdgeOne 出口发出，媒体 CDN 仍由 Worker `/api/proxy` 直取。
+
+- relay 源码：[`edgeone/bili-relay/`](edgeone/bili-relay/)，部署在 EdgeOne 项目 `betterstudio-bili-relay-overseas`（overseas 区）。
+- Worker 通过 `wrangler.jsonc` 的 `vars.BILI_RELAY_URL` 指向 EdgeOne 预设域名 `https://betterstudio-bili-relay-overseas.edgeone.dev`。
+- EdgeOne relay 的 `BILI_RELAY_SECRET` 与 Worker 使用同一派生值：`hex(HMAC-SHA256(PROXY_SECRET, "betterstudio-bili-relay-v1"))`；Worker 自动派生，无需新增 Worker secret。轮换 `PROXY_SECRET` 后要重新设置 EdgeOne env 并重新部署 relay。
+- 当前已验证：解析、搜索、playinfo（登录后 1080P+/DASH）、字幕、弹幕、扫码登录创建、b23 短链、CDN Range 转发。
+- 本项目线上 B 站账号库中需要至少一个有效 B 站账号（Cookie 或扫码）才能拿到登录态高清；账号保存在 Cloudflare KV，不在仓库中。
+- 若 relay 不可用或 `BILI_RELAY_URL` 未配置，Worker 会回退直连 B 站（可能重新遇到 412）。`*.edgeone.dev` 预设域名在中国大陆可能 401；Worker 出口在海外，不受此限制。如果未来要让中国大陆网络直接访问 relay，需要绑定自定义域名并配好 HTTPS 证书/备案。
+
+详细信息与部署命令见 [`edgeone/bili-relay/README.md`](edgeone/bili-relay/README.md)。
 
 ### 本地开发
 
@@ -135,6 +148,7 @@ BetterStudio/
 │   ├── services/           # netease.ts / bilibili.ts 上游客户端
 │   ├── routes/             # netease / bilibili / admin / proxy 路由
 │   └── durable/stats.ts    # SQLite Durable Object
+├── edgeone/bili-relay/     # EdgeOne B 站 API 中转源码与部署说明
 ├── public/
 │   ├── index.html          # 工作台
 │   ├── admin.html          # 管理后台
@@ -160,7 +174,7 @@ BetterStudio/
 - 网易云高音质依赖会员 Cookie；无版权/无权限曲目不会伪造音源。
 - B 站 1080P+ / 4K / HDR / 杜比对账号与大会员有要求；游客通常只有 360P/480P。浏览器内不做音视频混流（见下载模型）。
 - 播放/下载受上游 CDN 策略影响；直链失败时用 Worker 转发链接。
-- **B 站接口可能被 Cloudflare 出口 IP 的 412 风控拦截**：这是 B 站 WAF 对部分数据中心网段的限制，本项目线上部署实测解析、搜索、扫码登录都会返回 412；当前 Worker 未内置出网代理，因此 B 站功能在这种网络环境下不可用（NetEase 接口不受影响）。需要自建可用的中转/代理出口后再接入。
+- **B 站 API 的 Cloudflare 出口可能被 412 风控**：已通过 EdgeOne 海外中转解决。需要正确配置 `BILI_RELAY_URL` 与 relay 的 `BILI_RELAY_SECRET`；relay 不可用或未配置时会回退直连。EdgeOne 预设域名在中国大陆可能 401（Worker 海外出口可用）；若需大陆直连 relay，需要自定义域名 + HTTPS 证书/备案。B 站 CDN 媒体目前由 Cloudflare 直取（已实测 Range 206）；如果 CDN 也被封，需要再增加媒体中转。
 - Worker 单次请求有子请求与 CPU 时间限制；歌单最多 500 首、批量歌词 200 首，超出请分批。
 - 用量统计按请求写入 Durable Object，不计 CDN 直链下载的字节数（只统计代理转发的 `Content-Length`/实际流字节）。
 ## 来源与致谢

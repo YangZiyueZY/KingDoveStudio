@@ -999,11 +999,15 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
         },
         25000,
       );
-      if (res.status === 412) {
-        if (res.body) await res.body.cancel().catch(() => undefined);
-        throw new HttpError('请求被 B 站风控拦截，请稍后重试', 502, 'bilibili_error');
-      }
       const finalUrl = relayFinalUrl(res, target);
+      if (res.status === 412) {
+        const targetBiliUrl = /^https:\/\/(?:[a-z0-9-]+\.)*bilibili\.com\//i.test(finalUrl || '');
+        if (!targetBiliUrl || finalUrl === target) {
+          if (res.body) await res.body.cancel().catch(() => undefined);
+          throw new HttpError('请求被 B 站风控拦截，请稍后重试', 502, 'bilibili_error');
+        }
+        // b23.tv 已成功跳到 www.bilibili.com，但目标页本身 412：短链展开已经拿到最终地址。
+      }
       if (res.body) await res.body.cancel().catch(() => undefined);
       text = finalUrl || target;
     } catch (error) {
