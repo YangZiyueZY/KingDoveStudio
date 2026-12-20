@@ -825,6 +825,7 @@ export function initBilibili() {
       const video = pickVideoStream(play, requestedQn);
       const audio = pickAacAudioStream(play);
       if (!video || !video.proxyUrl || !audio || !audio.proxyUrl) throw new Error('当前清晰度没有可合并的视频轨和 AAC 音频轨');
+      if (!/avc1/i.test(String(video.codecs || ''))) throw new Error('当前清晰度只有 HEVC/AV1 视频轨，浏览器合并 MP4 的兼容性不足；请改用「转发下载 DASH」或换一个清晰度');
       const actualQn = Number(video.id) || requestedQn;
       const quality = ((play.qualities || []).find((q) => Number(q.qn) === actualQn) || {}).label || biliQualityLabel(actualQn);
       stage('下载视频轨', 0);
