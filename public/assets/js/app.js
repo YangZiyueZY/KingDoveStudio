@@ -35,7 +35,7 @@ function showAnnouncement(announcement) {
 wireReadouts(document);
 
 const VIEWS = ['netease', 'bilibili', 'pack', 'tasks', 'settings'];
-const VIEW_TITLES = { netease: '网易云', bilibili: 'B 站', pack: '打包清单', tasks: '下载任务', settings: '设置' };
+const VIEW_TITLES = { netease: '网易云解析工作台', bilibili: '哔哩哔哩解析工作台', pack: '打包清单', tasks: '下载任务', settings: '设置' };
 let currentView = 'netease';
 
 const netease = initNetease();
@@ -61,7 +61,9 @@ function applyView(name, { scroll = false } = {}) {
     if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  document.title = (VIEW_TITLES[view] || '工作台') + ' · KingDove Studio';
+  document.title = (VIEW_TITLES[view] || '解析工作台') + ' · KingDove Studio';
+  const viewHeading = document.getElementById('view-heading');
+  if (viewHeading) viewHeading.textContent = VIEW_TITLES[view] || '解析工作台';
   if (scroll) window.scrollTo(0, 0);
 }
 
