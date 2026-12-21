@@ -1,4 +1,4 @@
-/* BetterStudio 主工作台版式。
+/* KingDove Studio 主工作台版式。
    颜色、字体、按钮、面板、进度、提示等部件全部来自 /assets/endfield/endfield.css 与 --ef-* 变量；
    这里只写网格、间距与响应式，不新增第二种强调色，不用圆角 / 投影 / 渐变装饰。 */
 
@@ -1198,6 +1198,76 @@ button.bs-qchip:disabled:hover {
 }
 
 .bs-foot .ef-field { overflow-wrap: anywhere; }
+
+.bs-foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1rem;
+}
+.bs-foot-links a {
+  color: inherit;
+  border-bottom: 1px solid var(--ef-rule);
+}
+.bs-foot-links a:is(:hover, :focus-visible) {
+  color: var(--ef-ink);
+  border-color: var(--ef-ink);
+}
+
+/* ---------- 使用指南入口 ---------- */
+
+.bs-guides {
+  width: 100%;
+  max-width: var(--bs-max);
+  margin-inline: auto;
+  padding: 0 var(--ef-pad) 0.5rem;
+}
+.bs-guides-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--ef-rule);
+}
+.bs-guides-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.bs-guides-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.75rem;
+}
+.bs-guide {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s;
+}
+.bs-guide b {
+  font-size: 0.95rem;
+}
+.bs-guide span {
+  color: var(--ef-ink-2);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+.bs-guide:is(:hover, :focus-visible) {
+  border-color: var(--ef-ink);
+}
+.bs-guide:is(:hover, :focus-visible) b {
+  text-decoration: underline;
+  text-decoration-color: var(--ef-signal);
+  text-decoration-thickness: 0.35em;
+  text-underline-offset: -0.15em;
+}
 
 /* ---------- 移动端底部标签栏与抽屉 ---------- */
 

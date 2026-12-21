@@ -1,4 +1,4 @@
-// BetterStudio 工作台公共工具：接口信封、格式化、转义与常量。
+// KingDove Studio 工作台公共工具：接口信封、格式化、转义与常量。
 // 只依赖浏览器原生 API；不引入任何框架或 CDN。
 import { toast } from '/assets/endfield/fx.js';
 

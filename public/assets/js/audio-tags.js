@@ -242,7 +242,7 @@ function parseVorbisComment(block) {
 
 function encodeVorbisComment(vendor, entries) {
   const encoder = new TextEncoder();
-  const vendorBytes = encoder.encode(vendor || 'BetterStudio');
+  const vendorBytes = encoder.encode(vendor || 'KingDove Studio');
   const chunks = [u32le(vendorBytes.length), vendorBytes, u32le(entries.length)];
   for (const entry of entries) {
     const bytes = encoder.encode(String(entry.key) + '=' + String(entry.value));
@@ -264,10 +264,10 @@ function buildFlacPicture(cover) {
 
 function buildFlacHeader(blocks, tag, cover) {
   if (!blocks.length || blocks[0].type !== 0) throw new Error('FLAC STREAMINFO 缺失');
-  let old = { vendor: 'BetterStudio', entries: [] };
+  let old = { vendor: 'KingDove Studio', entries: [] };
   const found = blocks.find((block) => block.type === 4);
   if (found) {
-    try { old = parseVorbisComment(found.data); } catch (error) { old = { vendor: 'BetterStudio', entries: [] }; }
+    try { old = parseVorbisComment(found.data); } catch (error) { old = { vendor: 'KingDove Studio', entries: [] }; }
   }
   const replaced = new Set(['TITLE', 'ARTIST', 'ALBUM', 'LYRICS', 'UNSYNCEDLYRICS', 'LYRIC']);
   const entries = old.entries.filter((entry) => !replaced.has(String(entry.key || '').toUpperCase()));
@@ -279,7 +279,7 @@ function buildFlacHeader(blocks, tag, cover) {
   add('ARTIST', tag.artist);
   add('ALBUM', tag.album);
   add('LYRICS', tag.lyrics);
-  const commentData = encodeVorbisComment(old.vendor || 'BetterStudio', entries);
+  const commentData = encodeVorbisComment(old.vendor || 'KingDove Studio', entries);
   const outBlocks = [{ type: 0, data: blocks[0].data }];
   for (const block of blocks.slice(1)) {
     if (block.type === 1 || block.type === 4) continue;

@@ -1,6 +1,11 @@
-# BetterStudio
+# KingDove Studio
 
-整合**网易云音乐解析**与**哔哩哔哩解析**的 Cloudflare Worker 单页应用：浏览器直接解析、试听/预览、下载；不再把文件保存到服务端，合集由浏览器流式打包成 ZIP。附带一个终末地风格的管理后台，用来维护账号 Cookie 与查看用量统计。
+> 网站展示品牌为 **KingDove Studio**（原名 BetterStudio）。为避免破坏线上部署与已有数据，仓库目录 `BetterStudio/`、Worker 名 `betterstudio`、KV 名 `betterstudio-kv`、EdgeOne 项目名 `betterstudio-bili-relay-overseas`、relay 密钥派生标签 `betterstudio-bili-relay-v1` 以及浏览器 localStorage 键 `betterstudio.*` 均保持原样。
+
+- 生产访问地址：`https://studio.sumuxi.cfd`（工作台），`https://studio.sumuxi.cfd/admin`（管理后台）。
+- SEO 与收录：见 [`docs/SEO.md`](docs/SEO.md)。其中「Cloudflare Managed robots.txt 屏蔽 Baiduspider」是百度收录的前置阻塞项，需要在 Cloudflare 控制台放行。
+
+KingDove Studio 整合**网易云音乐解析**与**哔哩哔哩解析**的 Cloudflare Worker 单页应用：浏览器直接解析、试听/预览、下载；不再把文件保存到服务端，合集由浏览器流式打包成 ZIP。附带一个终末地风格的管理后台，用来维护账号 Cookie 与查看用量统计。
 
 > 仅供个人学习与备份自己有权访问的内容使用。请遵守网易云音乐、哔哩哔哩的用户协议与当地法律，不要用于分发或商业用途。
 
@@ -50,7 +55,7 @@ npx wrangler deploy
 
 - Durable Object 迁移 `v1` 会自动创建 SQLite 类 `Stats`，无需手工建表。**Workers 免费计划即可使用 SQLite-backed Durable Objects**；免费计划每次调用有 50 个子请求上限，批量操作请按前端提示分批。
 - 当前 `wrangler.jsonc` 已填入本项目的生产 KV（`betterstudio-kv`，id 见文件）。如果你把仓库 fork 到自己的 Cloudflare 账号，需要重新创建 KV 并替换 `kv_namespaces[0].id` / `preview_id`。
-- 部署后打开 `https://<你的 worker 域名>/` 是工作台，`/admin` 是管理后台。工作台界面**不展示管理后台入口，也不展示账号/登录状态**；需要进入后台时请直接访问 `/admin`。
+- 部署后打开 `https://studio.sumuxi.cfd/` 是工作台，`https://studio.sumuxi.cfd/admin` 是管理后台（其它域名下为 `<你的 worker 域名>`）。工作台界面**不展示管理后台入口，也不展示账号/登录状态**；需要进入后台时请直接访问 `/admin`。
 - 第一次使用：进入管理后台登录 → 「账号」里粘贴 Cookie 或扫码登录（网易云 / B 站各一块）→ 回到工作台。
 
 ### 自动部署（GitHub Actions）

@@ -1,0 +1,81 @@
+/* KingDove Studio 内容页（使用指南 / FAQ / 关于 / 更新日志）：只写布局与阅读版式，颜色、字体、面板、按钮沿用 endfield.css。 */
+
+[hidden] { display: none !important; }
+
+html { scrollbar-color: var(--ef-rule) transparent; }
+
+/* ---------- 顶栏（与工作台 / 管理后台一致） ---------- */
+
+.ef-cmdbar { position: sticky; top: 0; z-index: 30; }
+.ef-cmdbar .brand { font-size: 0.95rem; }
+.ef-cmdbar .brand-sub {
+  margin-left: 0.15em;
+  color: #8f8f8f;
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+}
+.ef-cmdbar nav { margin-right: 0; margin-left: 0.35rem; }
+.ef-cmdbar .util { margin-left: auto; gap: 0.75rem; font-size: 0.8rem; }
+.ef-cmdbar .util a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  color: #c9c9c9;
+}
+.ef-cmdbar .util a:is(:hover, :focus-visible) { color: #ffffff; text-decoration: underline; text-underline-offset: 0.25em; }
+.ef-cmdbar .util .ef-btn { --fill: #282828; color: #ededed; }
+
+/* ---------- 阅读页 ---------- */
+
+.cg-spread { width: 100%; max-width: 88rem; margin: 0 auto; min-height: calc(100dvh - 3.5rem); }
+.cg-sheet { padding-top: clamp(1.75rem, 4vw, 3rem); }
+.cg-sheet .ef-crumb { margin-bottom: 1rem; }
+.cg-prose { margin-top: 1.5rem; }
+.cg-prose h2 { font-size: 1.25rem; }
+.cg-prose h3 { font-size: 1.02rem; font-weight: 700; margin: 1.8em 0 0.5em; }
+.cg-prose p { margin: 0.9em 0; }
+.cg-prose ul, .cg-prose ol { margin: 0.8em 0; padding-left: 1.4em; }
+.cg-prose li { margin: 0.3em 0; }
+.cg-prose li::marker { color: var(--ef-ink-2); }
+.cg-prose table { width: 100%; margin: 1.2em 0; border-collapse: collapse; font-size: 0.92em; }
+.cg-prose th, .cg-prose td { padding: 0.55em 0.7em; border-bottom: 1px solid var(--ef-rule); text-align: left; vertical-align: top; }
+.cg-prose th { border-bottom-color: var(--ef-ink); font-weight: 700; }
+.cg-prose pre { margin: 1.2em 0; padding: 0.85em 1em; overflow-x: auto; border: 1px solid var(--ef-rule); background: var(--ef-paper); font-family: var(--ef-font-mono); font-size: 0.85em; line-height: 1.6; }
+.cg-prose pre code { padding: 0; border: 0; background: none; font-size: 1em; }
+.cg-prose blockquote { margin: 1.2em 0; padding: 0.2em 0 0.2em 1.1em; border-left: 3px solid var(--ef-signal); color: var(--ef-ink-2); }
+.cg-prose hr { margin: 2em 0; border: 0; border-top: 1px solid var(--ef-rule); }
+.cg-cta { margin-top: 2.2rem; padding-top: 1.25rem; border-top: 1px solid var(--ef-rule); }
+
+.cg-aside { display: grid; gap: 1.25rem; align-content: start; }
+.cg-aside .ef-eyebrow { display: block; margin-bottom: 0.35rem; }
+.cg-aside .ef-ledger a { border-bottom: 1px solid transparent; }
+.cg-aside .ef-ledger a:is(:hover, :focus-visible) { border-bottom-color: var(--ef-ink); }
+.cg-aside-note { margin: 0; color: var(--ef-ink-2); font-size: 0.8rem; line-height: 1.7; }
+
+/* ---------- 页脚 ---------- */
+
+.cg-foot { margin-top: 2rem; border-top: 1px solid var(--ef-rule); color: var(--ef-ink-2); }
+.cg-foot-inner { display: grid; gap: 0.75rem; max-width: 88rem; margin: 0 auto; padding: 1.25rem var(--ef-pad) 2.5rem; }
+.cg-foot-links { display: flex; flex-wrap: wrap; gap: 0.35rem 1.1rem; }
+.cg-foot-links a { color: inherit; border-bottom: 1px solid var(--ef-rule); }
+.cg-foot-links a:is(:hover, :focus-visible) { color: var(--ef-ink); border-color: var(--ef-ink); }
+.cg-foot-note { max-width: 52rem; margin: 0; line-height: 1.7; }
+
+/* ---------- 响应式 ---------- */
+
+@media (max-width: 959px) {
+  .cg-sheet { border-right: 0; border-bottom: 1px solid var(--ef-rule); }
+  .cg-aside { padding-top: 0; }
+}
+@media (max-width: 720px) {
+  .ef-cmdbar { gap: 0 0.5rem; padding-inline: 1rem; }
+  .ef-cmdbar .brand { gap: 0.5rem; padding-block: 0.55rem; font-size: 0.92rem; }
+  .ef-cmdbar .seal { width: 1.8rem; height: 1.8rem; font-size: 1rem; }
+  .ef-cmdbar .brand-sub { display: none; }
+  .ef-cmdbar nav { display: none; }
+  .ef-cmdbar .util { gap: 0.4rem; font-size: 0.76rem; }
+  .ef-cmdbar .util a { min-height: 44px; }
+  .cg-spread { min-height: auto; }
+  .cg-prose table { display: block; overflow-x: auto; }
+}

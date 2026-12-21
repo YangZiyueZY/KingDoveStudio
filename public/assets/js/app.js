@@ -61,7 +61,7 @@ function applyView(name, { scroll = false } = {}) {
     if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  document.title = (VIEW_TITLES[view] || '工作台') + ' · BetterStudio';
+  document.title = (VIEW_TITLES[view] || '工作台') + ' · KingDove Studio';
   if (scroll) window.scrollTo(0, 0);
 }
 
@@ -151,7 +151,7 @@ function applyConfig(cfg) {
   const util = document.getElementById('util-status');
   if (util) util.textContent = 'v' + (cfg.version || '—');
   const foot = document.getElementById('foot-status');
-  if (foot) foot.textContent = 'BetterStudio v' + (cfg.version || '—');
+  if (foot) foot.textContent = 'KingDove Studio v' + (cfg.version || '—');
   setNotice(document.getElementById('config-notice'), '');
   netease.applyConfig(cfg);
   bilibili.applyConfig(cfg);
@@ -171,7 +171,7 @@ async function loadConfig() {
     const util = document.getElementById('util-status');
     if (util) util.textContent = '服务配置读取失败';
     const foot = document.getElementById('foot-status');
-    if (foot) foot.textContent = 'BetterStudio · 服务配置读取失败：' + message;
+    if (foot) foot.textContent = 'KingDove Studio · 服务配置读取失败：' + message;
     setNotice(document.getElementById('config-notice'), '读取服务配置失败（' + message + '）。页面仍可使用，若接口持续失败请检查后端部署或稍后刷新。', '配置');
     netease.applyConfig(null);
     bilibili.applyConfig(null);

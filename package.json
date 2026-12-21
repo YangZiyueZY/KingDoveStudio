@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "tail": "wrangler tail",
     "dev:node": "node tools/local-runner.mjs",
+    "indexnow": "node tools/indexnow.mjs",
     "build:audio": "esbuild src/client/audio-convert.js --bundle --format=esm --minify --target=es2020 --legal-comments=inline --outfile=public/assets/vendor/audio-convert.js"
   },
   "dependencies": {

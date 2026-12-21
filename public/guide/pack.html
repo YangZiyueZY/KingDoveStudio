@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="standard">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ZIP 打包与浏览器格式转换指南｜KingDove Studio</title>
+  <meta name="description" content="了解 KingDove Studio 的打包清单、ZIP 下载、文件命名与内容，以及浏览器内 MP3 / FLAC / WAV 格式转换与元数据写入规则。" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <link rel="canonical" href="https://studio.sumuxi.cfd/guide/pack" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:site_name" content="KingDove Studio" />
+  <meta property="og:title" content="ZIP 打包与浏览器格式转换指南｜KingDove Studio" />
+  <meta property="og:description" content="了解 KingDove Studio 的打包清单、ZIP 下载、文件命名与内容，以及浏览器内 MP3 / FLAC / WAV 格式转换与元数据写入规则。" />
+  <meta property="og:url" content="https://studio.sumuxi.cfd/guide/pack" />
+  <meta property="og:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="KingDove Studio — 网易云音乐与哔哩哔哩解析工作台" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ZIP 打包与浏览器格式转换指南｜KingDove Studio" />
+  <meta name="twitter:description" content="了解 KingDove Studio 的打包清单、ZIP 下载、文件命名与内容，以及浏览器内 MP3 / FLAC / WAV 格式转换与元数据写入规则。" />
+  <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://studio.sumuxi.cfd/guide/pack#webpage","url":"https://studio.sumuxi.cfd/guide/pack","name":"ZIP 打包与格式转换指南","description":"了解 KingDove Studio 的打包清单、ZIP 下载、文件命名与内容，以及浏览器内 MP3 / FLAC / WAV 格式转换与元数据写入规则。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"}}</script>
+  <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+  <script>
+    try {
+      var bsTheme = localStorage.getItem('theme');
+      if (bsTheme === 'light' || bsTheme === 'dark') document.documentElement.dataset.theme = bsTheme;
+    } catch (e) { /* 无存储权限时跟随系统 */ }
+  </script>
+  <script src="/assets/endfield/variant.js"></script>
+  <link rel="stylesheet" href="/assets/endfield/fonts.css" />
+  <link rel="stylesheet" href="/assets/endfield/endfield.css" />
+  <link rel="stylesheet" href="/assets/content.css" />
+</head>
+
+<body class="ef ef-contours">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="ef-cmdbar cg-cmdbar">
+    <a class="brand" href="/" aria-label="KingDove Studio 首页">
+      <span class="seal" aria-hidden="true">K</span>KingDove<span class="brand-sub">Studio</span>
+    </a>
+    <nav aria-label="站内导航">
+      <a href="/guide/netease">网易云指南<small>Guide</small></a>
+      <a href="/guide/bilibili">B 站指南<small>Guide</small></a>
+      <a href="/guide/pack" aria-current="page">打包转换<small>Package</small></a>
+      <a href="/faq">常见问题<small>FAQ</small></a>
+      <a href="/about">关于<small>About</small></a>
+    </nav>
+    <div class="util">
+      <a href="/">进入工作台</a>
+      <button class="ef-btn small" type="button" data-theme-toggle aria-pressed="false">深浅</button>
+    </div>
+  </header>
+
+  <div class="ef-spread cg-spread">
+    <main class="ef-sheet cg-sheet">
+      <nav class="ef-crumb" aria-label="面包屑"><a href="/">首页</a><span>打包与格式转换</span></nav>
+      <header class="ef-sheet-head">
+        <h1>ZIP 打包与格式转换指南</h1>
+        <p class="ef-field">Guide / Package</p>
+      </header>
+      <div class="ef-prose cg-prose">
+        <p class="ef-lede">「打包」页把网易云与 B 站的条目集中成一份清单，在浏览器内一次生成 ZIP。本页说明打包流程、文件命名与内容、格式转换，以及常见限制。</p>
+        <h2 id="list">打包清单怎么用</h2>
+        <ul>
+        <li>在网易云或 B 站的解析结果里点「加入打包」，条目会收进清单。</li>
+        <li>「打包」页显示每个条目的服务、标题、文件列表与总大小，可以单独移除或清空清单。</li>
+        <li>点「ZIP 打包下载」后，打包进度、速度、已写入大小与取消按钮会出现在「任务」页。</li>
+        </ul>
+        <h2 id="zip">ZIP 生成方式</h2>
+        <p>ZIP 完全在浏览器内生成（使用 fflate 流式写入；音视频本身已压缩，采用不压缩存储）：</p>
+        <ul>
+        <li>Chrome / Edge 等支持 File System Access API 的浏览器会先让你选择保存位置，边下载边写入磁盘。</li>
+        <li>其他浏览器会先在内存中生成 Blob 再下载；ZIP 超过约 1.5GB 时可能失败。</li>
+        <li>所有文件都通过 <code>/api/proxy</code>（Worker 转发）读取，因为上游 CDN 的跨域与 Referer 限制使直链不能用于打包。</li>
+        </ul>
+        <h2 id="contents">ZIP 里有什么</h2>
+        <ul>
+        <li><strong>网易云歌单 / 专辑</strong>：按「序号 - 歌名 - 歌手.扩展名」保存音频，附 <code>.lrc</code> 歌词（有译文时一并附上）、专辑 / 歌单封面、<code>covers/</code> 曲目封面与 <code>歌单信息.txt</code>。</li>
+        <li><strong>网易云单曲</strong>：可选择「ZIP（含封面/歌词）」，或直接转发下载并把标签写入音频。</li>
+        <li><strong>B 站合集 / 多 P</strong>：每个视频一个目录；DASH 高清为 <code>.video.m4s</code> + <code>.audio.m4a</code>，附 <code>说明.txt</code> 与 ffmpeg 合并命令。</li>
+        <li><strong>字幕 / 弹幕</strong>：在视频详情里手动获取后可加入打包。</li>
+        </ul>
+        <h2 id="convert">保存格式转换</h2>
+        <p>工作台「设置」页可选择网易云转发下载的保存格式：</p>
+        <table>
+        <thead><tr><th>格式</th><th>规格</th></tr></thead>
+        <tbody>
+        <tr><td>原始格式（默认）</td><td>不转换，直接保存源文件</td></tr>
+        <tr><td>MP3</td><td>320 kbps</td></tr>
+        <tr><td>FLAC</td><td>24-bit</td></tr>
+        <tr><td>WAV</td><td>24-bit PCM</td></tr>
+        </tbody>
+        </table>
+        <p>转换只在浏览器本地完成，音频不会上传。MP3 / FLAC 会写入标题、歌手、专辑、歌词与封面；WAV 不写标签。该设置只作用于单曲「转发下载」与「逐文件下载选中」；ZIP 打包与「加入打包」始终使用原始格式。设置只保存在当前浏览器。</p>
+        <h2 id="limits">限制与建议</h2>
+        <ul>
+        <li>大文件优先使用浏览器自带的单文件下载（直链或代理下载），ZIP 受浏览器内存限制。</li>
+        <li>批量高清视频使用 DASH ZIP，下载后用 ffmpeg 合并，避免在浏览器内对超大文件重封装。</li>
+        <li>首次格式转换需要加载本地转换组件，移动端或大文件耗时更长。</li>
+        </ul>
+      </div>
+      <p class="ef-actions cg-cta">
+        <a class="ef-btn go" href="/">打开工作台</a>
+        <a class="ef-btn" href="/guide/netease">网易云解析指南</a>
+        <a class="ef-btn" href="/guide/bilibili">B 站解析指南</a>
+      </p>
+    </main>
+
+    <aside class="ef-margin">
+      <div class="cg-aside">
+        <div>
+          <span class="ef-eyebrow slash">On this page</span>
+          <ul class="ef-ledger">
+            <li><a href="#list">打包清单怎么用</a></li>
+            <li><a href="#zip">ZIP 生成方式</a></li>
+            <li><a href="#contents">ZIP 里有什么</a></li>
+            <li><a href="#convert">保存格式转换</a></li>
+            <li><a href="#limits">限制与建议</a></li>
+          </ul>
+        </div>
+        <div>
+          <span class="ef-eyebrow slash">Related</span>
+          <ul class="ef-ledger">
+            <li><a href="/guide/netease">网易云音乐解析指南</a></li>
+            <li><a href="/guide/bilibili">哔哩哔哩视频解析指南</a></li>
+            <li><a href="/faq">常见问题</a></li>
+          </ul>
+        </div>
+        <p class="cg-aside-note">更新于 2026-12-21 · 适用版本 v1.0.0</p>
+      </div>
+    </aside>
+
+  </div>
+
+  <footer class="cg-foot">
+    <div class="cg-foot-inner">
+      <div class="ef-field">KingDove Studio · 网易云音乐与哔哩哔哩解析工作台</div>
+      <nav class="cg-foot-links" aria-label="页脚导航">
+        <a href="/">工作台</a>
+        <a href="/guide/netease">网易云指南</a>
+        <a href="/guide/bilibili">B 站指南</a>
+        <a href="/guide/pack">打包与格式转换</a>
+        <a href="/faq">常见问题</a>
+        <a href="/changelog">更新日志</a>
+        <a href="/about">关于</a>
+      </nav>
+      <p class="ef-field cg-foot-note">仅供个人学习与备份自己有权访问的内容使用，请遵守相关平台用户协议与当地法律。</p>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/content.js"></script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # EdgeOne Bilibili relay
 
-BetterStudio 的 B 站 API / 登录 / 弹幕 / 短链中转（EdgeOne Makers Cloud Function，Node.js 20）。
+KingDove Studio 的 B 站 API / 登录 / 弹幕 / 短链中转（EdgeOne Makers Cloud Function，Node.js 20）。
 
 ## 当前部署
 

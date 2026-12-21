@@ -73,7 +73,7 @@ function itemsSize(entries) {
 function buildNote(snapshot) {
   const files = snapshot.reduce((sum, item) => sum + item.entries.length, 0);
   const lines = [
-    'BetterStudio 打包说明',
+    'KingDove Studio 打包说明',
     '生成时间：' + fmtDateTime(new Date()),
     '项目：' + snapshot.length + ' 项 / 文件：' + files + ' 个',
     '打包方式：ZIP（store 不压缩；音视频本身已压缩）',
@@ -106,7 +106,7 @@ export async function packZip() {
     for (const entry of item.entries) entries.push({ ...entry });
   }
   entries.push({ name: '说明.txt', text: buildNote(snapshot) });
-  const filename = 'BetterStudio_打包_' + stampCompact(new Date()) + '.zip';
+  const filename = 'KingDove Studio_打包_' + stampCompact(new Date()) + '.zip';
   const keys = new Set(snapshot.map((item) => item.key));
   const task = await startZipTask({
     title: '打包 ' + snapshot.length + ' 项 / ' + entries.length + ' 个文件',

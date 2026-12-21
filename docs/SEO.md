@@ -1,0 +1,105 @@
+# KingDove Studio SEO 方案与实施记录
+
+> 主域：`https://studio.sumuxi.cfd`　｜　目标：中文优先（百度、必应），核心词「网易云解析」「哔哩哔哩解析」
+> 更新时间：2026-12-21
+
+## 一、最重要的发现（必做）
+
+线上 `https://studio.sumuxi.cfd/robots.txt` 当前由 Cloudflare 注入了一段 Managed robots.txt，其中包含：
+
+```txt
+User-agent: Baiduspider
+Disallow: /
+```
+
+**这会让百度爬虫直接放弃抓取整站**，是「百度搜不到本站」的直接原因之一。这段内容来自 Cloudflare 的 **AI Crawler and Agent access policies / Bot Preference Sync**（Training 策略设为 Disallow），即使站点自己的 `robots.txt` 写了 `Allow: /`，Cloudflare 也会把它前置合并，无法在本次代码改动中绕过。
+
+### 需要在 Cloudflare 控制台手动改一次（约 1 分钟）
+
+1. 打开 Cloudflare Dashboard → 选择域名 `sumuxi.cfd` → **Security** → **Settings**。
+2. 在 **Bot traffic** 中找到 **AI Crawler and Agent access policies**（旧称 Configure AI bot policies）。
+3. 把 **Training** 改为 **Allow (do not block)**（三个策略都为 Allow 时 Cloudflare 不再注入托管内容）。
+4. 如果设置里出现 **Enable Bot Preference Sync**，将其关闭并保存。
+5. 验证（浏览器打开或命令行）：
+
+```bash
+curl -s https://studio.sumuxi.cfd/robots.txt
+```
+
+确认返回内容中包含 `Sitemap: https://studio.sumuxi.cfd/sitemap.xml`，且**不再出现** `User-agent: Baiduspider` + `Disallow: /`。
+
+同时确认：
+
+- 没有开启覆盖整站的 Cloudflare Access（只应保护 `/admin`，或不使用 Access）。
+- WAF / Bot Fight Mode / 速率限制没有拦截 Baiduspider、Bingbot。部署后可用 `curl -A "Baiduspider" -I https://studio.sumuxi.cfd/` 确认返回 200。
+- 若以后需要华为 PetalBot 等其它搜索引擎，也要在同一个策略里放行（当前托管列表也会屏蔽 PetalBot）。
+
+## 二、已实施（本次代码已包含并推送）
+
+### 技术 SEO 基线
+
+- 主站固定 canonical 为 `https://studio.sumuxi.cfd`，所有页面（首页、6 个内容页）各自拥有唯一的 `title`、`description`、`canonical`、Open Graph 与 Twitter Card。
+- 首页 JSON-LD：`WebSite`（`alternateName: BetterStudio` 用于品牌过渡）+ `Organization` + `WebApplication`。
+- FAQ 页 JSON-LD：`FAQPage`（与页面可见问答一致）；其余内容页为 `WebPage` 结构化数据。
+- `public/robots.txt`：允许抓取，禁止 `/api/`、`/admin`、`/admin.html`，声明 Sitemap；并显式加入 `User-agent: Baiduspider / Allow: /`（但需先完成上面的 Cloudflare 设置才能生效）。
+- `public/sitemap.xml`：包含首页与 6 个内容页，绝对地址使用主域。
+- `/admin` 与 `/admin.html` 加 `<meta name="robots" content="noindex, nofollow">`。
+- `wrangler.jsonc` 的 `not_found_handling` 改为 `404-page`，未知路径返回带站内导航的 `404.html`（状态码 404，noindex）。
+- 分享图 `public/assets/og-image.png`（1200×630，品牌视觉）。
+- 首页：标题、描述、H1 更新为含核心关键词的文案；底部增加可见的「使用指南」入口与页脚内链（真实 `<a href>`，非 JS 路由）。
+
+### 可索引内容页
+
+| 页面 | 地址 | 目标意图 |
+| --- | --- | --- |
+| 网易云使用指南 | `/guide/netease` | 网易云音乐解析、歌单下载、音质与格式转换 |
+| B 站使用指南 | `/guide/bilibili` | 哔哩哔哩视频解析、清晰度、MP4/DASH 合并 |
+| 打包与格式转换指南 | `/guide/pack` | 歌单打包 ZIP、MP3 / FLAC / WAV 转换 |
+| 常见问题 | `/faq` | 解析失败、音质、隐私、版权 |
+| 关于本站 | `/about` | 品牌词、功能与技术说明、免责声明 |
+| 更新日志 | `/changelog` | 版本与功能变化，保持新鲜度 |
+
+所有内容页均为静态 HTML（不依赖 JS 渲染正文），复用 endfield 主题与 `/assets/content.css`，并共享站内导航、面包屑与页脚内链。
+
+### IndexNow（必应，无需 Webmaster 账号）
+
+- 校验文件：`public/55cb7a0f7e367e7781e8c5e41bb1f9e2.txt`。
+- GitHub Actions 在 `wrangler deploy` 成功后执行 `node tools/indexnow.mjs`，读取 `public/sitemap.xml` 中的 URL 并提交到 `https://api.indexnow.org/indexnow`（Bing / Yandex / Seznam 等共享通知）。
+- 本地可用 `npm run indexnow -- --dry-run` 查看将提交的负载；`npm run indexnow` 会实际发送。
+- 部署失败或 IndexNow 失败不会影响已完成的部署（该步骤设置了 `continue-on-error`）。
+
+## 三、还需你完成 / 建议做的事
+
+### 1. Cloudflare 设置（必须，见第一节）
+
+完成上面操作后，百度爬虫才能按 robots.txt 抓取本站。
+
+### 2. 百度收录（可选但推荐，只需注册一次）
+
+- 百度没有免账号的 IndexNow 等价接口。要让新站更快被百度发现，注册一次 **百度搜索资源平台**（`ziyuan.baidu.com`），验证域名后提交 `https://studio.sumuxi.cfd/sitemap.xml` 即可；后续可每月查看一次索引量。
+- 如果不注册，百度仍会通过 `sitemap.xml`、外链和自然爬取发现本站，但速度更慢，且无法看到抓取异常。
+- **Bing / Google 不需要注册**：Bing 已由 IndexNow 自动通知，Google 会通过 sitemap 与链接自行抓取。
+
+### 3. 外链与品牌曝光（对排名真正重要）
+
+- 在 GitHub 仓库 About/README、V2EX、知乎、掘金、少数派、B 站专栏等渠道发布 2–3 篇实用文章（例如「网易云歌单在浏览器里打包成 ZIP」「B站 DASH 音视频合并不用重编码」），链接到对应指南页。
+- 所有渠道统一使用「KingDove Studio」；旧名 BetterStudio 写成「曾用名」。
+- 不要购买链接或做站群。
+
+### 4. 监测（每周 10 分钟）
+
+- 百度搜索资源平台：抓取异常、索引量、普通收录提交；必应可用 Bing Webmaster（可选）或观察 IndexNow 提交结果。
+- 关注长期词：「网易云解析」「哔哩哔哩解析」竞争激烈，新站需要时间与内容积累；先用长尾词获取首批流量。
+- 可选接入 Cloudflare Web Analytics（无 Cookie、轻量）；现有 Durable Object 统计只覆盖 API。
+
+## 四、后续内容规划（可选）
+
+- 新增「浏览器内音频格式转换」「B 站字幕与弹幕」等专题页，围绕具体问题写 600–1200 字实用内容。
+- 根据真实查询词补充 FAQ；每 2–4 周更新一次内容页（更新 `lastmod` 与日期）。
+- 如果希望工具各视图也能被单独检索，可后续把 `#netease`、`#bilibili` 改为 `/netease`、`/bilibili` 等服务端可达路径；当前优先做内容页。
+
+## 五、风险与提醒
+
+- **合规风险**：解析 / 下载第三方音视频可能触发版权投诉、域名拦截或搜索降权。页面与页脚已注明「仅供个人学习与备份自己有权访问的内容使用」，请勿公开宣传绕过付费或会员限制。若只打算自用，最稳妥的是整站 Cloudflare Access + noindex，而非做 SEO。
+- **可达性**：`studio.sumuxi.cfd` 在 Cloudflare 海外节点；大陆访问速度与百度抓取稳定性需要持续观察。若百度抓取失败，优先检查 Cloudflare 是否放行 Baiduspider。
+- **内部标识保持原样**：Worker 名 `betterstudio`、KV 名 `betterstudio-kv`、EdgeOne 项目名、relay 密钥派生标签、localStorage 键未改名，避免破坏部署与数据。

@@ -1,4 +1,4 @@
-BetterStudio audio conversion third-party notices
+KingDove Studio audio conversion third-party notices
 
 The browser bundle public/assets/vendor/audio-convert.js bundles the following packages.
 Each package and its embedded codec libraries retain their own licenses.

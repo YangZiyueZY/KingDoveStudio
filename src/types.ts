@@ -72,7 +72,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  site: { title: 'BetterStudio' },
+  site: { title: 'KingDove Studio' },
   netease: { enabled: true, defaultLevel: 'lossless' },
   bilibili: { enabled: true, defaultQn: 80 },
   announcement: { title: '', content: '', active: false, updatedAt: 0 },

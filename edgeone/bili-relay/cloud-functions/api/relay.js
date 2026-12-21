@@ -1,4 +1,4 @@
-// BetterStudio Bilibili API relay (EdgeOne Makers Cloud Function, Node.js 20).
+// KingDove Studio Bilibili API relay (EdgeOne Makers Cloud Function, Node.js 20).
 // Only authenticated, signed GET requests to a small Bilibili host allowlist are forwarded.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import https from 'node:https';

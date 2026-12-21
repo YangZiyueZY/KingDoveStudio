@@ -10,7 +10,8 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "not_found_handling": "none",
+    // 未命中资源时返回 404.html（状态码 404），让错误页也带站内导航。
+    "not_found_handling": "404-page",
     // 只让 /api/* 进入 Worker；/admin 由 Assets 的 html_handling 直接映射到 admin.html，
     // 否则 Worker 内再 fetch /admin.html 会被 Assets 再次 307 回 /admin，形成重定向循环。
     "run_worker_first": ["/api/*"]

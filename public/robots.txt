@@ -1,0 +1,13 @@
+# KingDove Studio robots.txt
+# 主域：https://studio.sumuxi.cfd
+
+User-agent: Baiduspider
+Allow: /
+
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /admin.html
+
+Sitemap: https://studio.sumuxi.cfd/sitemap.xml

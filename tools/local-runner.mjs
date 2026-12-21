@@ -117,7 +117,12 @@ const assets = {
     const url = new URL(request.url);
     let p = decodeURIComponent(url.pathname);
     if (p === '/' || p === '') p = '/index.html';
-    const file = path.join(PUBLIC, p);
+    // 模拟 Workers Assets 的 html_handling：/about -> /about.html
+    let file = path.join(PUBLIC, p);
+    if (!/\.[a-zA-Z0-9]+$/.test(p) && !p.endsWith('/')) {
+      const htmlFile = path.join(PUBLIC, p + '.html');
+      if (fs.existsSync(htmlFile)) file = htmlFile;
+    }
     if (!file.startsWith(PUBLIC)) return new Response('forbidden', { status: 403 });
     try {
       const data = await fs.promises.readFile(file);
@@ -217,7 +222,7 @@ server.listen(PORT, HOST, () => {
       if (info.family === 'IPv4' && !info.internal) addresses.push(info.address);
     }
   }
-  console.log('BetterStudio local runner listening on port ' + PORT);
+  console.log('KingDove Studio local runner listening on port ' + PORT);
   console.log('  http://127.0.0.1:' + PORT + '/');
   for (const addr of addresses) console.log('  http://' + addr + ':' + PORT + '/');
   if (!vars.ADMIN_PASSWORD) console.warn('  ADMIN_PASSWORD 未设置，管理后台不可登录');

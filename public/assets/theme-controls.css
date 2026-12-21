@@ -1,4 +1,4 @@
-/* BetterStudio theme controls: dropdown selects (trigger + popup), shared by workbench and admin. */
+/* KingDove Studio theme controls: dropdown selects (trigger + popup), shared by workbench and admin. */
 /* The native <select> stays in the DOM for value/form semantics; JS opens .ef-select-menu instead of the OS menu. */
 
 select.ef-select,

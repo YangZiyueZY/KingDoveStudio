@@ -1,6 +1,6 @@
-# BetterStudio 接口契约（团队协作基准）
+# KingDove Studio 接口契约（团队协作基准）
 
-BetterStudio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`），合集由浏览器打包 ZIP。
+KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`），合集由浏览器打包 ZIP。
 
 ## 目录与分工（写作用域）
 
@@ -181,7 +181,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 - API 调用统一 `fetch('/api/...', { headers: { 'content-type': 'application/json' }, body: JSON.stringify(...) })`，解析 `{ok,data|error}`；把 `error.message` 用 `toast` 或不抢眼的提示展示。
 - 移动端 ≤720px 用底部标签栏（`.ef-tabbar`），处理 `viewport-fit=cover` 与 safe-area；360/390/430 宽不能横向滚动，触控目标 ≥44px，输入框字号 ≥16px。
 - 主工作台（`public/index.html`）需要覆盖：
-  1. 顶栏：BetterStudio 字标、服务切换（网易云/B 站）、下载任务入口（显示进行中数量）、管理后台链接、深浅切换；移动端底部标签栏。
+  1. 顶栏：KingDove Studio 字标、服务切换（网易云/B 站）、下载任务入口（显示进行中数量）、管理后台链接、深浅切换；移动端底部标签栏。
   2. 网易云台：输入框 + 类型选择（自动/单曲/歌单/专辑）+ 解析；没有协议/ID 时可当搜索用（搜索框单独或复用均可）；音质选择（来自 `NETEASE_LEVELS`）；结果区：单曲卡片（封面、歌名、歌手、专辑、时长、音质、试听、下载、加入打包），歌单/专辑列表（封面头图、歌曲复选列表、全选、下载选中/ZIP 打包）；搜索列表。
   3. 试听：原生 `<audio>` 用代理音频 URL；可选歌词（`/api/netease/lyric`），逐行高亮不做强制。注意浏览器 autoplay 限制。
   4. B 站台：输入框（链接/BV/av/短链/ep/ss/合集/收藏夹）+ 解析；视频详情（封面、标题、UP、播放/点赞/弹幕数、分P 选择、清晰度档位）；操作：播放（`format=mp4` 的 durl proxyUrl 给 `<video>`；没有 durl 时用最高可用档位就提示）、下载 MP4（durl，单文件）、下载高清（DASH：把视频+音频流加入打包或分别下载）、加入打包；番剧/合集/收藏夹/UP 主投稿：列表可勾选、打包下载；搜索：视频/番剧切换、结果列表可直接解析或加入打包。

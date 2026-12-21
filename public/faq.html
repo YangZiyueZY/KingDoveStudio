@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="standard">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>常见问题｜KingDove Studio</title>
+  <meta name="description" content="KingDove Studio 常见问题：解析失败、音质降级、B 站 412 风控、Cookie 与隐私、ZIP 打包、格式转换和版权说明。" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <link rel="canonical" href="https://studio.sumuxi.cfd/faq" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:site_name" content="KingDove Studio" />
+  <meta property="og:title" content="常见问题｜KingDove Studio" />
+  <meta property="og:description" content="KingDove Studio 常见问题：解析失败、音质降级、B 站 412 风控、Cookie 与隐私、ZIP 打包、格式转换和版权说明。" />
+  <meta property="og:url" content="https://studio.sumuxi.cfd/faq" />
+  <meta property="og:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="KingDove Studio — 网易云音乐与哔哩哔哩解析工作台" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="常见问题｜KingDove Studio" />
+  <meta name="twitter:description" content="KingDove Studio 常见问题：解析失败、音质降级、B 站 412 风控、Cookie 与隐私、ZIP 打包、格式转换和版权说明。" />
+  <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","@id":"https://studio.sumuxi.cfd/faq#webpage","url":"https://studio.sumuxi.cfd/faq","name":"常见问题","description":"KingDove Studio 常见问题：解析失败、音质降级、B 站 412 风控、Cookie 与隐私、ZIP 打包、格式转换和版权说明。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"},"mainEntity":[{"@type":"Question","name":"为什么解析失败或提示没有可用音源？","acceptedAnswer":{"@type":"Answer","text":"常见原因是曲目无版权或无权限、链接失效、账号 Cookie 过期，或上游接口临时变化。可以先换一个链接或稍后重试；若 B 站接口报 412 风控，请稍后重试。持续失败时需要管理员在后台更新账号 Cookie。"}},{"@type":"Question","name":"为什么选择的音质或清晰度没有生效？","acceptedAnswer":{"@type":"Answer","text":"音质由曲目可用音源与账号权限决定。网易云 SVIP 档位需要黑胶 SVIP 且曲目有对应音源；B 站 1080P 及以上需要登录账号及大会员权限。没有对应音源时会自动降级为实际可用档位。"}},{"@type":"Question","name":"「直链」和「转发下载」有什么区别？","acceptedAnswer":{"@type":"Answer","text":"直链是上游 CDN 地址，可能受网络环境、Referer 与 CORS 限制；转发下载通过本站签名的 /api/proxy 流式转发（2 小时过期），可在浏览器内直接保存或用于 ZIP 打包。ZIP 打包必须使用转发。"}},{"@type":"Question","name":"需要注册或登录本站吗？Cookie 存在哪里？","acceptedAnswer":{"@type":"Answer","text":"普通使用不需要注册或登录；解析使用管理员在后台维护的账号 Cookie。Cookie 只保存在 Cloudflare KV，浏览器端仅显示脱敏预览，不会返回完整值。管理后台 /admin 由管理员密码保护。"}},{"@type":"Question","name":"下载的文件会保存到服务器吗？","acceptedAnswer":{"@type":"Answer","text":"不会。站点没有持久磁盘：直链由你的浏览器向上游取文件，转发下载由 Worker 流式读取后立即发送，ZIP 打包与音频格式转换都在浏览器本地完成。"}},{"@type":"Question","name":"为什么 ZIP 打包失败或很慢？","acceptedAnswer":{"@type":"Answer","text":"ZIP 需要经代理读取全部文件并在浏览器中组装，速度受网络与设备性能影响。Chrome / Edge 支持边下边写盘；其他浏览器在内存中生成，超过约 1.5GB 可能失败。建议分批打包，或对单个大文件直接下载。"}},{"@type":"Question","name":"下载的音频可以再转成 MP3 吗？","acceptedAnswer":{"@type":"Answer","text":"可以。在工作台「设置」页把「保存文件格式」改为 MP3，之后对单曲使用「转发下载」或「逐文件下载选中」会在浏览器本地解码并重新编码为 320 kbps MP3。ZIP 打包保持原始格式。"}},{"@type":"Question","name":"本站可以用于商业用途或公开分发吗？","acceptedAnswer":{"@type":"Answer","text":"不可以。KingDove Studio 仅供个人学习与备份自己有权访问的内容使用，请遵守网易云音乐、哔哩哔哩的用户协议和当地法律。站点不存储音视频文件，也不提供绕过付费或会员权限的能力；解析功能依赖第三方接口，可能随时调整或失效。"}}]}</script>
+  <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+  <script>
+    try {
+      var bsTheme = localStorage.getItem('theme');
+      if (bsTheme === 'light' || bsTheme === 'dark') document.documentElement.dataset.theme = bsTheme;
+    } catch (e) { /* 无存储权限时跟随系统 */ }
+  </script>
+  <script src="/assets/endfield/variant.js"></script>
+  <link rel="stylesheet" href="/assets/endfield/fonts.css" />
+  <link rel="stylesheet" href="/assets/endfield/endfield.css" />
+  <link rel="stylesheet" href="/assets/content.css" />
+</head>
+
+<body class="ef ef-contours">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="ef-cmdbar cg-cmdbar">
+    <a class="brand" href="/" aria-label="KingDove Studio 首页">
+      <span class="seal" aria-hidden="true">K</span>KingDove<span class="brand-sub">Studio</span>
+    </a>
+    <nav aria-label="站内导航">
+      <a href="/guide/netease">网易云指南<small>Guide</small></a>
+      <a href="/guide/bilibili">B 站指南<small>Guide</small></a>
+      <a href="/guide/pack">打包转换<small>Package</small></a>
+      <a href="/faq" aria-current="page">常见问题<small>FAQ</small></a>
+      <a href="/about">关于<small>About</small></a>
+    </nav>
+    <div class="util">
+      <a href="/">进入工作台</a>
+      <button class="ef-btn small" type="button" data-theme-toggle aria-pressed="false">深浅</button>
+    </div>
+  </header>
+
+  <div class="ef-spread cg-spread">
+    <main class="ef-sheet cg-sheet">
+      <nav class="ef-crumb" aria-label="面包屑"><a href="/">首页</a><span>常见问题</span></nav>
+      <header class="ef-sheet-head">
+        <h1>常见问题</h1>
+        <p class="ef-field">FAQ / Support</p>
+      </header>
+      <div class="ef-prose cg-prose">
+        <p class="ef-lede">以下是使用 KingDove Studio 时最常见的问题。若这里没有覆盖你的情况，请先查看对应服务的<a href="/guide/netease">网易云指南</a>与<a href="/guide/bilibili">B 站指南</a>。</p>
+        <h2 id="q1">为什么解析失败或提示没有可用音源？</h2>
+        <p>常见原因是曲目无版权或无权限、链接失效、账号 Cookie 过期，或上游接口临时变化。可以先换一个链接或稍后重试；若 B 站接口报 412 风控，请稍后重试。持续失败时需要管理员在后台更新账号 Cookie。</p>
+        <h2 id="q2">为什么选择的音质或清晰度没有生效？</h2>
+        <p>音质由曲目可用音源与账号权限决定。网易云 SVIP 档位需要黑胶 SVIP 且曲目有对应音源；B 站 1080P 及以上需要登录账号及大会员权限。没有对应音源时会自动降级为实际可用档位。</p>
+        <h2 id="q3">「直链」和「转发下载」有什么区别？</h2>
+        <p>直链是上游 CDN 地址，可能受网络环境、Referer 与 CORS 限制；转发下载通过本站签名的 /api/proxy 流式转发（2 小时过期），可在浏览器内直接保存或用于 ZIP 打包。ZIP 打包必须使用转发。</p>
+        <h2 id="q4">需要注册或登录本站吗？Cookie 存在哪里？</h2>
+        <p>普通使用不需要注册或登录；解析使用管理员在后台维护的账号 Cookie。Cookie 只保存在 Cloudflare KV，浏览器端仅显示脱敏预览，不会返回完整值。管理后台 /admin 由管理员密码保护。</p>
+        <h2 id="q5">下载的文件会保存到服务器吗？</h2>
+        <p>不会。站点没有持久磁盘：直链由你的浏览器向上游取文件，转发下载由 Worker 流式读取后立即发送，ZIP 打包与音频格式转换都在浏览器本地完成。</p>
+        <h2 id="q6">为什么 ZIP 打包失败或很慢？</h2>
+        <p>ZIP 需要经代理读取全部文件并在浏览器中组装，速度受网络与设备性能影响。Chrome / Edge 支持边下边写盘；其他浏览器在内存中生成，超过约 1.5GB 可能失败。建议分批打包，或对单个大文件直接下载。</p>
+        <h2 id="q7">下载的音频可以再转成 MP3 吗？</h2>
+        <p>可以。在工作台「设置」页把「保存文件格式」改为 MP3，之后对单曲使用「转发下载」或「逐文件下载选中」会在浏览器本地解码并重新编码为 320 kbps MP3。ZIP 打包保持原始格式。</p>
+        <h2 id="q8">本站可以用于商业用途或公开分发吗？</h2>
+        <p>不可以。KingDove Studio 仅供个人学习与备份自己有权访问的内容使用，请遵守网易云音乐、哔哩哔哩的用户协议和当地法律。站点不存储音视频文件，也不提供绕过付费或会员权限的能力；解析功能依赖第三方接口，可能随时调整或失效。</p>
+      </div>
+      <p class="ef-actions cg-cta">
+        <a class="ef-btn go" href="/">打开工作台</a>
+        <a class="ef-btn" href="/guide/netease">网易云指南</a>
+        <a class="ef-btn" href="/guide/bilibili">B 站指南</a>
+      </p>
+    </main>
+
+    <aside class="ef-margin">
+      <div class="cg-aside">
+        <div>
+          <span class="ef-eyebrow slash">On this page</span>
+          <ul class="ef-ledger">
+            <li><a href="#q1">为什么解析失败或提示没有可用音…</a></li>
+            <li><a href="#q2">为什么选择的音质或清晰度没有生…</a></li>
+            <li><a href="#q3">「直链」和「转发下载」有什么区…</a></li>
+            <li><a href="#q4">需要注册或登录本站吗？Cook…</a></li>
+            <li><a href="#q5">下载的文件会保存到服务器吗？</a></li>
+            <li><a href="#q6">为什么 ZIP 打包失败或很慢？</a></li>
+            <li><a href="#q7">下载的音频可以再转成 MP3 …</a></li>
+            <li><a href="#q8">本站可以用于商业用途或公开分发…</a></li>
+          </ul>
+        </div>
+        <div>
+          <span class="ef-eyebrow slash">Related</span>
+          <ul class="ef-ledger">
+            <li><a href="/guide/netease">网易云音乐解析指南</a></li>
+            <li><a href="/guide/bilibili">哔哩哔哩视频解析指南</a></li>
+            <li><a href="/guide/pack">打包与格式转换指南</a></li>
+            <li><a href="/about">关于 KingDove Studio</a></li>
+          </ul>
+        </div>
+        <p class="cg-aside-note">更新于 2026-12-21 · 适用版本 v1.0.0</p>
+      </div>
+    </aside>
+
+  </div>
+
+  <footer class="cg-foot">
+    <div class="cg-foot-inner">
+      <div class="ef-field">KingDove Studio · 网易云音乐与哔哩哔哩解析工作台</div>
+      <nav class="cg-foot-links" aria-label="页脚导航">
+        <a href="/">工作台</a>
+        <a href="/guide/netease">网易云指南</a>
+        <a href="/guide/bilibili">B 站指南</a>
+        <a href="/guide/pack">打包与格式转换</a>
+        <a href="/faq">常见问题</a>
+        <a href="/changelog">更新日志</a>
+        <a href="/about">关于</a>
+      </nav>
+      <p class="ef-field cg-foot-note">仅供个人学习与备份自己有权访问的内容使用，请遵守相关平台用户协议与当地法律。</p>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/content.js"></script>
+</body>
+</html>
