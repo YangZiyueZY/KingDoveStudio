@@ -61,6 +61,15 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 
 所有内容页均为静态 HTML（不依赖 JS 渲染正文），复用 endfield 主题与 `/assets/content.css`，并共享站内导航、面包屑与页脚内链。
 
+### 关键词覆盖（已落到页面）
+
+- **品牌词**：KingDove Studio；`BetterStudio` 作为曾用名保留在 JSON-LD 的 `alternateName` 中。
+- **网易云音乐**：网易云音乐解析、网易云音乐会员解析 / 会员音质、专辑解析、歌单批量解析、无损音乐解析、MP3 / FLAC / WAV 转换。
+- **哔哩哔哩**：Bilibili、哔哩哔哩视频解析、B 站视频解析、番剧解析、大会员视频解析（需账号具备对应权限）、合集批量下载、DASH 合并。
+- **通用**：视频解析、歌单批量解析、浏览器 ZIP 打包。
+
+这些关键词已自然分布在页面 `<title>`、meta description、H1 / H2、正文、JSON-LD 与站内链接锚文本中（未使用已失效的 meta keywords 标签）。涉及「会员 / 大会员」的内容均明确注明需要对应账号权限、不会绕过会员或大会员限制，避免误导和合规风险。每次推送部署后，GitHub Actions 的 IndexNow 步骤会自动把最新 sitemap URL 再次通知必应。
+
 ### IndexNow（必应，无需 Webmaster 账号）
 
 - 校验文件：`public/55cb7a0f7e367e7781e8c5e41bb1f9e2.txt`。
