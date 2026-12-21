@@ -3,7 +3,7 @@
 > 主域：`https://studio.sumuxi.cfd`　｜　目标：中文优先（百度、必应），核心词「网易云解析」「哔哩哔哩解析」
 > 更新时间：2026-12-21
 
-## 一、最重要的发现（必做）
+## 一、Baiduspider 被 Cloudflare 屏蔽的问题（已解决）
 
 线上 `https://studio.sumuxi.cfd/robots.txt` 当前由 Cloudflare 注入了一段 Managed robots.txt，其中包含：
 
@@ -12,9 +12,11 @@ User-agent: Baiduspider
 Disallow: /
 ```
 
-**这会让百度爬虫直接放弃抓取整站**，是「百度搜不到本站」的直接原因之一。这段内容来自 Cloudflare 的 **AI Crawler and Agent access policies / Bot Preference Sync**（Training 策略设为 Disallow），即使站点自己的 `robots.txt` 写了 `Allow: /`，Cloudflare 也会把它前置合并，无法在本次代码改动中绕过。
+**这会让百度爬虫直接放弃抓取整站**，是「百度搜不到本站」的直接原因之一。这段内容来自 Cloudflare 的 **AI Crawler and Agent access policies / Bot Preference Sync**（Training 策略设为 Disallow），即使站点自己的 `robots.txt` 写了 `Allow: /`，Cloudflare 也会把它前置合并，无法在代码改动中绕过。
 
-### 需要在 Cloudflare 控制台手动改一次（约 1 分钟）
+> **状态更新（2026-12-21 22:50 已验证）**：Cloudflare 的托管段已移除。线上 `robots.txt` 现在只包含站点自己的规则：`User-agent: Baiduspider / Allow: /`、`User-agent: * / Allow: /`、`Disallow: /api/`、`/admin`、`/admin.html` 与 `Sitemap: https://studio.sumuxi.cfd/sitemap.xml`。Baiduspider、bingbot、Googlebot、PetalBot 的请求均返回 200。
+
+### 已在 Cloudflare 控制台完成的操作（留档）
 
 1. 打开 Cloudflare Dashboard → 选择域名 `sumuxi.cfd` → **Security** → **Settings**。
 2. 在 **Bot traffic** 中找到 **AI Crawler and Agent access policies**（旧称 Configure AI bot policies）。
