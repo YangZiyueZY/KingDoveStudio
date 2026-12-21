@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="standard">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>网易云歌单批量解析与专辑解析指南｜KingDove Studio</title>
+  <meta name="description" content="KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <link rel="canonical" href="https://studio.sumuxi.cfd/guide/netease-playlist" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:site_name" content="KingDove Studio" />
+  <meta property="og:title" content="网易云歌单批量解析与专辑解析指南｜KingDove Studio" />
+  <meta property="og:description" content="KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。" />
+  <meta property="og:url" content="https://studio.sumuxi.cfd/guide/netease-playlist" />
+  <meta property="og:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="KingDove Studio — 网易云音乐与哔哩哔哩解析工作台" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="网易云歌单批量解析与专辑解析指南｜KingDove Studio" />
+  <meta name="twitter:description" content="KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。" />
+  <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://studio.sumuxi.cfd/guide/netease-playlist#webpage","url":"https://studio.sumuxi.cfd/guide/netease-playlist","name":"网易云歌单批量解析与专辑解析","description":"KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"}}</script>
+  <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+  <script>
+    try {
+      var bsTheme = localStorage.getItem('theme');
+      if (bsTheme === 'light' || bsTheme === 'dark') document.documentElement.dataset.theme = bsTheme;
+    } catch (e) { /* 无存储权限时跟随系统 */ }
+  </script>
+  <script src="/assets/endfield/variant.js"></script>
+  <link rel="stylesheet" href="/assets/endfield/fonts.css" />
+  <link rel="stylesheet" href="/assets/endfield/endfield.css" />
+  <link rel="stylesheet" href="/assets/content.css" />
+</head>
+
+<body class="ef ef-contours">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="ef-cmdbar cg-cmdbar">
+    <a class="brand" href="/" aria-label="KingDove Studio 首页">
+      <span class="seal" aria-hidden="true">K</span>KingDove<span class="brand-sub">Studio</span>
+    </a>
+    <nav aria-label="站内导航">
+      <a href="/guide/netease" aria-current="page">网易云指南<small>Guide</small></a>
+      <a href="/guide/bilibili">B 站指南<small>Guide</small></a>
+      <a href="/guide/pack">打包转换<small>Package</small></a>
+      <a href="/faq">常见问题<small>FAQ</small></a>
+      <a href="/about">关于<small>About</small></a>
+    </nav>
+    <div class="util">
+      <a href="/">进入工作台</a>
+      <button class="ef-btn small" type="button" data-theme-toggle aria-pressed="false">深浅</button>
+    </div>
+  </header>
+
+  <div class="ef-spread cg-spread">
+    <main class="ef-sheet cg-sheet">
+      <nav class="ef-crumb" aria-label="面包屑"><a href="/">首页</a><span>歌单与专辑批量解析</span></nav>
+      <header class="ef-sheet-head">
+        <h1>网易云歌单批量解析与专辑解析</h1>
+        <p class="ef-field">Guide / Playlist</p>
+      </header>
+      <div class="ef-prose cg-prose">
+        <p class="ef-lede">想一次处理整张歌单或整张专辑时，用「歌单 / 专辑」解析最省事：粘贴链接或纯数字 ID，展开全部曲目后可批量勾选下载，或加入打包清单生成 ZIP。本页只讲批量解析与下载流程，单曲试听、音质与转换等说明见 <a href="/guide/netease">网易云音乐解析指南</a>。</p>
+        <h2 id="playlist">网易云歌单批量解析步骤</h2>
+        <ol>
+        <li>复制歌单链接，或填写纯数字歌单 ID，粘贴到「网易云」页输入框。</li>
+        <li>「解析类型」保持「自动」即可，也可手动选择「歌单」。</li>
+        <li>点「解析」，页面会显示歌单封面与全部曲目列表。</li>
+        <li>勾选需要的曲目（支持全选），再点「逐文件下载选中」或「加入打包」。</li>
+        <li>加入打包的曲目会收进「打包」页，点「ZIP 打包下载」即可在浏览器内生成 ZIP。</li>
+        </ol>
+        <h2 id="album">网易云专辑解析</h2>
+        <p>专辑与歌单的流程一致：粘贴专辑链接或专辑 ID 后点「解析」，页面展开专辑内的全部曲目，可逐曲勾选。专辑与歌单都会在结果中展示封面；打包后，ZIP 内会按「序号 - 歌名 - 歌手.扩展名」命名音频，并附带专辑 / 歌单封面、<code>.lrc</code> 歌词与曲目封面文件。</p>
+        <h2 id="download">批量下载的两种方式</h2>
+        <ul>
+        <li><strong>逐文件下载选中</strong>：每个曲目单独保存为音频文件，经 <code>/api/proxy</code> 转发下载。MP3 会写入标题、歌手、专辑、歌词与封面标签，FLAC 写入 <code>VORBIS_COMMENT</code> 与 <code>PICTURE</code>，WAV 不写标签。</li>
+        <li><strong>ZIP 打包</strong>：把整张歌单或专辑勾选后加入打包清单，在「打包」页一次生成 ZIP；浏览器内流式打包，Chrome / Edge 支持边下边写盘。ZIP 保持原始音频格式，并附带歌词与封面文件。</li>
+        <li><strong>保存格式</strong>：在「设置」页可把转发下载的逐文件保存格式改为 MP3 320 kbps、FLAC 24-bit 或 WAV 24-bit；该设置只作用于逐文件下载，ZIP 打包仍保持原始格式。</li>
+        </ul>
+        <h2 id="tips">批量解析的小提示</h2>
+        <ul>
+        <li>先确定音质档位再勾选下载：会员 / SVIP 档位需要对应账号权限与音源，没有权限时会自动降级为实际可用音质。</li>
+        <li>大歌单建议分批：每次勾选一部分曲目下载或打包，避免浏览器内存和网络压力；ZIP 超过约 1.5GB 可能失败。</li>
+        <li>歌单或专辑中可能夹有下架、无版权或无权限的曲目，界面会单独提示，不影响其余曲目。</li>
+        <li>歌单内容更新后需要重新解析一次，才能拿到最新的曲目列表。</li>
+        </ul>
+        <h2 id="faq">常见问题</h2>
+        <ul>
+        <li><strong>展开的曲目为什么比歌单总数少？</strong>部分曲目可能已下架、无版权或当前账号无权限，解析结果会跳过或标记不可用。</li>
+        <li><strong>批量下载能只下载其中几首吗？</strong>可以，勾选所需曲目后再点「逐文件下载选中」或「加入打包」即可。</li>
+        <li><strong>为什么打包后 ZIP 里的音频没有转换格式？</strong>格式转换只作用于逐文件下载；如需 MP3 / FLAC / WAV，请在设置页修改后逐文件下载。</li>
+        </ul>
+      </div>
+      <p class="ef-actions cg-cta">
+        <a class="ef-btn go" href="/">打开工作台</a>
+        <a class="ef-btn" href="/guide/netease">网易云音乐解析指南</a>
+        <a class="ef-btn" href="/guide/pack">打包与格式转换</a>
+      </p>
+    </main>
+
+    <aside class="ef-margin">
+      <div class="cg-aside">
+        <div>
+          <span class="ef-eyebrow slash">On this page</span>
+          <ul class="ef-ledger">
+            <li><a href="#playlist">歌单批量解析步骤</a></li>
+            <li><a href="#album">网易云专辑解析</a></li>
+            <li><a href="#download">批量下载的两种方式</a></li>
+            <li><a href="#tips">批量解析的小提示</a></li>
+            <li><a href="#faq">常见问题</a></li>
+          </ul>
+        </div>
+        <div>
+          <span class="ef-eyebrow slash">Related</span>
+          <ul class="ef-ledger">
+            <li><a href="/guide/netease">网易云音乐解析指南</a></li>
+            <li><a href="/guide/netease-vip">网易云会员音质解析</a></li>
+            <li><a href="/guide/pack">打包与格式转换指南</a></li>
+            <li><a href="/faq">常见问题</a></li>
+          </ul>
+        </div>
+        <p class="cg-aside-note">更新于 2026-12-21 · 适用版本 v1.0.0</p>
+      </div>
+    </aside>
+
+  </div>
+
+  <footer class="cg-foot">
+    <div class="cg-foot-inner">
+      <div class="ef-field">KingDove Studio · 网易云音乐与哔哩哔哩解析工作台</div>
+      <nav class="cg-foot-links" aria-label="页脚导航">
+        <a href="/">工作台</a>
+        <a href="/guide/netease">网易云音乐解析</a>
+        <a href="/guide/bilibili">哔哩哔哩视频解析</a>
+        <a href="/guide/pack">打包与格式转换</a>
+        <a href="/faq">常见问题</a>
+        <a href="/changelog">更新日志</a>
+        <a href="/about">关于</a>
+      </nav>
+      <p class="ef-field cg-foot-note">仅供个人学习与备份自己有权访问的内容使用，请遵守相关平台用户协议与当地法律。</p>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/content.js"></script>
+</body>
+</html>

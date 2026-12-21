@@ -40,11 +40,11 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 
 ### 技术 SEO 基线
 
-- 主站固定 canonical 为 `https://studio.sumuxi.cfd`，所有页面（首页、6 个内容页）各自拥有唯一的 `title`、`description`、`canonical`、Open Graph 与 Twitter Card。
+- 主站固定 canonical 为 `https://studio.sumuxi.cfd`，所有页面（首页、10 个内容页）各自拥有唯一的 `title`、`description`、`canonical`、Open Graph 与 Twitter Card。
 - 首页 JSON-LD：`WebSite`（`alternateName: BetterStudio` 用于品牌过渡）+ `Organization` + `WebApplication`。
 - FAQ 页 JSON-LD：`FAQPage`（与页面可见问答一致）；其余内容页为 `WebPage` 结构化数据。
-- `public/robots.txt`：允许抓取，禁止 `/api/`、`/admin`、`/admin.html`，声明 Sitemap；并显式加入 `User-agent: Baiduspider / Allow: /`（但需先完成上面的 Cloudflare 设置才能生效）。
-- `public/sitemap.xml`：包含首页与 6 个内容页，绝对地址使用主域。
+- `public/robots.txt`：允许抓取，禁止 `/api/`、`/admin`、`/admin.html`，声明 Sitemap；并显式加入 `User-agent: Baiduspider / Allow: /`。
+- `public/sitemap.xml`：包含首页与 10 个内容页，绝对地址使用主域。
 - `/admin` 与 `/admin.html` 加 `<meta name="robots" content="noindex, nofollow">`。
 - `wrangler.jsonc` 的 `not_found_handling` 改为 `404-page`，未知路径返回带站内导航的 `404.html`（状态码 404，noindex）。
 - 分享图 `public/assets/og-image.png`（1200×630，品牌视觉）。
@@ -56,12 +56,27 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 | --- | --- | --- |
 | 网易云使用指南 | `/guide/netease` | 网易云音乐解析、歌单下载、音质与格式转换 |
 | B 站使用指南 | `/guide/bilibili` | 哔哩哔哩视频解析、清晰度、MP4/DASH 合并 |
+| 歌单与专辑批量解析 | `/guide/netease-playlist` | 网易云歌单批量解析、专辑解析、批量下载与 ZIP |
+| 网易云会员音质解析 | `/guide/netease-vip` | 无损 FLAC、Hi-Res、SVIP 档位与账号权限条件 |
+| 哔哩哔哩番剧解析 | `/guide/bilibili-bangumi` | 番剧 ep / ss 链接、剧集列表、字幕与批量下载 |
+| B 站大会员高清解析 | `/guide/bilibili-vip` | 1080P+、大会员权限、DASH 与浏览器重封装 |
 | 打包与格式转换指南 | `/guide/pack` | 歌单打包 ZIP、MP3 / FLAC / WAV 转换 |
 | 常见问题 | `/faq` | 解析失败、音质、隐私、版权 |
 | 关于本站 | `/about` | 品牌词、功能与技术说明、免责声明 |
 | 更新日志 | `/changelog` | 版本与功能变化，保持新鲜度 |
 
 所有内容页均为静态 HTML（不依赖 JS 渲染正文），复用 endfield 主题与 `/assets/content.css`，并共享站内导航、面包屑与页脚内链。
+
+### 参考「不用 SSR 不配有 SEO？」文章的落地
+
+该文章的核心思路是：**爬虫需要的是可读的静态 HTML，而不是 JS 渲染出来的空壳**；工具类页面只需要标题与描述即可满足 SEO，真正能拿流量的还是内容驱动的页面（文章 / 帖子），可以静态生成或由独立端点输出，不需要 SSR 框架。
+
+对应到本站：
+
+- 本站首页与所有内容页原本就是 Workers Assets 直出的静态 HTML，不经过 Worker 运行时（只计静态资源，不消耗 Worker 免费请求额度），因此**不需要 SSR，也不需要按 User-Agent 给爬虫返回另一套 HTML**。
+- 没有采用「爬虫 / 浏览器返回不同内容」的动态重写：那属于动态渲染，维护成本高且存在 cloaking 风险；本站直接用同一份静态 HTML 服务用户和爬虫。
+- 按文章「内容驱动页面才能拿搜索流量」的思路，本次新增 4 个专题内容页（歌单批量 / 专辑、网易云会员音质、番剧解析、B 站大会员高清），作为长尾关键词的落地页；首页「使用指南」卡片从 4 个扩展到 8 个，父级指南与相关链接也互相打通。
+- 工具页面本身（解析表单、播放器）仍然依赖 JS 交互，这是工具属性决定的；按文章观点，这类页面有独立标题与描述即可，长尾内容交给上面的专题页承担。
 
 ### 关键词覆盖（已落到页面）
 
@@ -81,9 +96,9 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 
 ## 三、还需你完成 / 建议做的事
 
-### 1. Cloudflare 设置（必须，见第一节）
+### 1. Cloudflare 设置（已完成，见第一节）
 
-完成上面操作后，百度爬虫才能按 robots.txt 抓取本站。
+已按第一节完成设置并验证：Cloudflare 托管段已移除，百度爬虫可按 robots.txt 抓取本站。
 
 ### 2. 百度收录（可选但推荐，只需注册一次）
 
@@ -105,7 +120,7 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 
 ## 四、后续内容规划（可选）
 
-- 新增「浏览器内音频格式转换」「B 站字幕与弹幕」等专题页，围绕具体问题写 600–1200 字实用内容。
+- 可继续新增「浏览器内音频格式转换」「B 站字幕与弹幕」等专题页，围绕具体问题写 600–1200 字实用内容。
 - 根据真实查询词补充 FAQ；每 2–4 周更新一次内容页（更新 `lastmod` 与日期）。
 - 如果希望工具各视图也能被单独检索，可后续把 `#netease`、`#bilibili` 改为 `/netease`、`/bilibili` 等服务端可达路径；当前优先做内容页。
 

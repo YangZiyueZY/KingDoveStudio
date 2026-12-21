@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="standard">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>B站大会员高清视频解析指南：1080P+、DASH 与重封装｜KingDove Studio</title>
+  <meta name="description" content="KingDove Studio B站大会员高清视频解析说明：1080P 高码率、60 帧、4K、HDR、杜比视界等档位的大会员权限说明，DASH 下载、浏览器重封装与 ffmpeg 合并。" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <link rel="canonical" href="https://studio.sumuxi.cfd/guide/bilibili-vip" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:site_name" content="KingDove Studio" />
+  <meta property="og:title" content="B站大会员高清视频解析指南：1080P+、DASH 与重封装｜KingDove Studio" />
+  <meta property="og:description" content="KingDove Studio B站大会员高清视频解析说明：1080P 高码率、60 帧、4K、HDR、杜比视界等档位的大会员权限说明，DASH 下载、浏览器重封装与 ffmpeg 合并。" />
+  <meta property="og:url" content="https://studio.sumuxi.cfd/guide/bilibili-vip" />
+  <meta property="og:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="KingDove Studio — 网易云音乐与哔哩哔哩解析工作台" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="B站大会员高清视频解析指南：1080P+、DASH 与重封装｜KingDove Studio" />
+  <meta name="twitter:description" content="KingDove Studio B站大会员高清视频解析说明：1080P 高码率、60 帧、4K、HDR、杜比视界等档位的大会员权限说明，DASH 下载、浏览器重封装与 ffmpeg 合并。" />
+  <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://studio.sumuxi.cfd/guide/bilibili-vip#webpage","url":"https://studio.sumuxi.cfd/guide/bilibili-vip","name":"B站大会员高清视频解析指南","description":"KingDove Studio B站大会员高清视频解析说明：1080P 高码率、60 帧、4K、HDR、杜比视界等档位的大会员权限说明，DASH 下载、浏览器重封装与 ffmpeg 合并。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"}}</script>
+  <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+  <script>
+    try {
+      var bsTheme = localStorage.getItem('theme');
+      if (bsTheme === 'light' || bsTheme === 'dark') document.documentElement.dataset.theme = bsTheme;
+    } catch (e) { /* 无存储权限时跟随系统 */ }
+  </script>
+  <script src="/assets/endfield/variant.js"></script>
+  <link rel="stylesheet" href="/assets/endfield/fonts.css" />
+  <link rel="stylesheet" href="/assets/endfield/endfield.css" />
+  <link rel="stylesheet" href="/assets/content.css" />
+</head>
+
+<body class="ef ef-contours">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="ef-cmdbar cg-cmdbar">
+    <a class="brand" href="/" aria-label="KingDove Studio 首页">
+      <span class="seal" aria-hidden="true">K</span>KingDove<span class="brand-sub">Studio</span>
+    </a>
+    <nav aria-label="站内导航">
+      <a href="/guide/netease">网易云指南<small>Guide</small></a>
+      <a href="/guide/bilibili" aria-current="page">B 站指南<small>Guide</small></a>
+      <a href="/guide/pack">打包转换<small>Package</small></a>
+      <a href="/faq">常见问题<small>FAQ</small></a>
+      <a href="/about">关于<small>About</small></a>
+    </nav>
+    <div class="util">
+      <a href="/">进入工作台</a>
+      <button class="ef-btn small" type="button" data-theme-toggle aria-pressed="false">深浅</button>
+    </div>
+  </header>
+
+  <div class="ef-spread cg-spread">
+    <main class="ef-sheet cg-sheet">
+      <nav class="ef-crumb" aria-label="面包屑"><a href="/">首页</a><span>B 站大会员高清</span></nav>
+      <header class="ef-sheet-head">
+        <h1>B站大会员高清视频解析指南</h1>
+        <p class="ef-field">Guide / Bilibili HD</p>
+      </header>
+      <div class="ef-prose cg-prose">
+        <p class="ef-lede">Bilibili（哔哩哔哩）1080P 及以上多为大会员高清档位，能否解析到该清晰度取决于登录账号权益、Cookie 与视频片源。本页说明大会员高清的权限规则、为什么需要 DASH、如何下载与合并；本工具不会绕过大会员或付费限制。</p>
+        <h2 id="levels">大会员高清档位</h2>
+        <table>
+        <thead><tr><th>清晰度</th><th>常见权益要求</th></tr></thead>
+        <tbody>
+        <tr><td>1080P 高清</td><td>通常需要登录账号；部分片源需要大会员</td></tr>
+        <tr><td>1080P 高码率 / 1080P 60 帧</td><td>大会员 + 对应片源</td></tr>
+        <tr><td>4K 超清</td><td>大会员 + 对应片源</td></tr>
+        <tr><td>HDR 真彩 / 杜比视界</td><td>大会员 + 对应片源与设备支持</td></tr>
+        <tr><td>8K 超高清</td><td>大会员 + 对应片源</td></tr>
+        </tbody>
+        </table>
+        <p>清晰度档位以解析结果中显示的可用档位为准；无权限或无片源时会自动降级到实际可用清晰度。</p>
+        <h2 id="why-dash">为什么 1080P 及以上需要 DASH</h2>
+        <ul>
+        <li>B 站的单文件 MP4（durl）最高通常只有 720P，不包含 1080P 及以上的高清流。</li>
+        <li>1080P 及以上通常以 DASH 形式提供分离的视频轨与音频轨，因此需要分别获取再合并。</li>
+        <li><strong>单个视频</strong>：选择 1080P 及以上点「转发下载 MP4」时，浏览器会用 Mediabunny 在本地重封装为 MP4（不重新编码，支持 AVC + AAC；默认建议上限 400MB，低内存设备 200MB）。</li>
+        <li><strong>批量视频</strong>：用 DASH 形式保存视频轨 <code>.m4s</code> 与音频轨 <code>.m4a</code>，ZIP 内附 <code>说明.txt</code> 与合并命令，可用 ffmpeg 无损合并：</li>
+        </ul>
+        <pre><code>ffmpeg -i video.m4s -i audio.m4a -c copy out.mp4</code></pre>
+        <p>编码不受支持或文件过大时，浏览器重封装可能失败；请改用「转发下载 DASH」或「加入打包」，再用 ffmpeg 合并。</p>
+        <h2 id="steps">使用步骤</h2>
+        <ol>
+        <li>管理员在管理后台「账号」里维护一个有效的 B 站账号 Cookie（如需大会员清晰度，账号本身需具备大会员权益）。</li>
+        <li>在「B 站」页粘贴视频链接 / BV 号 / av 号并点「解析」。</li>
+        <li>在结果中选择清晰度；页面会显示实际可用的档位。</li>
+        <li>单个视频选择「转发下载 MP4」（浏览器内重封装）或「转发下载 DASH」；批量视频加入打包清单生成 DASH ZIP。</li>
+        </ol>
+        <h2 id="why-not">清晰度没有生效的原因</h2>
+        <ul>
+        <li>账号不是大会员、会员已过期，或 Cookie 失效需要后台更新。</li>
+        <li>视频本身最高只有较低清晰度，或该清晰度需要特定的片源 / 编码支持。</li>
+        <li>默认清晰度在管理后台设置得较低；解析结果里显示的才是当前实际可用档位。</li>
+        <li>B 站接口触发 412 风控时，稍后重试即可。</li>
+        </ul>
+        <h2 id="faq">常见问题</h2>
+        <ul>
+        <li><strong>大会员高清视频解析是破解吗？</strong>不是。工具只使用管理员维护的账号本身具备的权限，没有权限或片源时不会伪造高清流。</li>
+        <li><strong>4K / HDR / 杜比视界能浏览器重封装吗？</strong>浏览器重封装仅支持 AVC + AAC；其它编码或超大文件请用 DASH 保存后配合 ffmpeg 处理。</li>
+        <li><strong>为什么下载高清后得到多个文件？</strong>DASH 会分别保存视频轨与音频轨，按 ZIP 内 <code>说明.txt</code> 的 ffmpeg 命令合并即可。</li>
+        </ul>
+      </div>
+      <p class="ef-actions cg-cta">
+        <a class="ef-btn go" href="/">打开工作台</a>
+        <a class="ef-btn" href="/guide/bilibili">哔哩哔哩视频解析指南</a>
+        <a class="ef-btn" href="/guide/bilibili-bangumi">哔哩哔哩番剧解析</a>
+      </p>
+    </main>
+
+    <aside class="ef-margin">
+      <div class="cg-aside">
+        <div>
+          <span class="ef-eyebrow slash">On this page</span>
+          <ul class="ef-ledger">
+            <li><a href="#levels">大会员高清档位</a></li>
+            <li><a href="#why-dash">为什么 1080P+ 需要 DASH</a></li>
+            <li><a href="#steps">使用步骤</a></li>
+            <li><a href="#why-not">清晰度没有生效的原因</a></li>
+            <li><a href="#faq">常见问题</a></li>
+          </ul>
+        </div>
+        <div>
+          <span class="ef-eyebrow slash">Related</span>
+          <ul class="ef-ledger">
+            <li><a href="/guide/bilibili">哔哩哔哩视频解析指南</a></li>
+            <li><a href="/guide/bilibili-bangumi">哔哩哔哩番剧解析</a></li>
+            <li><a href="/guide/pack">打包与格式转换指南</a></li>
+            <li><a href="/faq">常见问题</a></li>
+          </ul>
+        </div>
+        <p class="cg-aside-note">更新于 2026-12-21 · 适用版本 v1.0.0</p>
+      </div>
+    </aside>
+
+  </div>
+
+  <footer class="cg-foot">
+    <div class="cg-foot-inner">
+      <div class="ef-field">KingDove Studio · 网易云音乐与哔哩哔哩解析工作台</div>
+      <nav class="cg-foot-links" aria-label="页脚导航">
+        <a href="/">工作台</a>
+        <a href="/guide/netease">网易云音乐解析</a>
+        <a href="/guide/bilibili">哔哩哔哩视频解析</a>
+        <a href="/guide/pack">打包与格式转换</a>
+        <a href="/faq">常见问题</a>
+        <a href="/changelog">更新日志</a>
+        <a href="/about">关于</a>
+      </nav>
+      <p class="ef-field cg-foot-note">仅供个人学习与备份自己有权访问的内容使用，请遵守相关平台用户协议与当地法律。</p>
+    </div>
+  </footer>
+
+  <script type="module" src="/assets/js/content.js"></script>
+</body>
+</html>
