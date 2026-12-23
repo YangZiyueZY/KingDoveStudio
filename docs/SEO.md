@@ -111,9 +111,9 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 
 已按第一节完成设置并验证：Cloudflare 托管段已移除，百度爬虫可按 robots.txt 抓取本站。
 
-### 1b. Cloudflare 待配置：HTTPS 强制、HSTS、尾斜杠 301
+### 1b. Cloudflare 配置：HTTPS 强制、HSTS、尾斜杠 301（已完成）
 
-以下三项属于 Cloudflare 控制台设置，代码侧无法代改（`npm run check:seo:live` 会把它们列为 WARN，配置完成后可用 `npm run check:seo:live -- --strict` 验证）：
+> **状态更新（2026-12-23 23:43 已验证）**：三项配置已由域名所有者在 Cloudflare 控制台完成。`npm run check:seo:live -- --strict` 全部 PASS、无警告：`http://` 301 到 https，HSTS `max-age=15552000`，`/about/`、`/guide/netease/`、`/guides/` 等尾斜杠 URL 均 301 到无斜杠地址。以下操作步骤留档。
 
 1. **Always Use HTTPS**：Cloudflare Dashboard → 域名 `sumuxi.cfd` → **SSL/TLS** → **Edge Certificates** → 开启 **Always Use HTTPS**。
    验证：`curl -sI http://studio.sumuxi.cfd/ | head -3` 应返回 301/308 且 `Location: https://studio.sumuxi.cfd/`。
@@ -121,7 +121,7 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 3. **尾斜杠 301**：Cloudflare Dashboard → **Rules** → **Overview** → **Create rule** → **Redirect Rule**。
    - 规则名：`Trailing slash to canonical`；匹配 **Request URL**：`https://studio.sumuxi.cfd/*/`；Target URL：`https://studio.sumuxi.cfd/${1}`；Status code：**301**；Preserve query string：开启。
    - 也可用静态重定向列表逐一配置 `/about/` → `/about` 等 12 个地址。
-   - 验证：`curl -sI https://studio.sumuxi.cfd/about/ | grep -Ei 'HTTP/|location'` 应返回 301 到 `/about`（当前为 307）。
+   - 验证：`curl -sI https://studio.sumuxi.cfd/about/ | grep -Ei 'HTTP/|location'` 返回 301 到 `/about`。
 4. 可选：如 `betterstudio.*.workers.dev` 仍可直接访问，建议在 Workers 的 Domains & Routes 中关闭 workers.dev 路由，或 301 到主域，避免重复主机名。
 
 ### 2. 百度收录（可选但推荐，只需注册一次）
