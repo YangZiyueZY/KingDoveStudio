@@ -7,6 +7,7 @@ import { initPackView, packCount, subscribePack } from './pack.js';
 import { initTasksView, subscribeTasks, activeCount, taskList } from './downloads.js';
 import { enhanceSelects } from './theme-select.js';
 import { initSettings } from './settings.js';
+import { HOME_VIEW_META } from './seo-meta.js';
 
 wireTheme();
 wireDialogs();
@@ -35,7 +36,7 @@ function showAnnouncement(announcement) {
 wireReadouts(document);
 
 const VIEWS = ['netease', 'bilibili', 'pack', 'tasks', 'settings'];
-const VIEW_TITLES = { netease: '网易云解析工作台', bilibili: '哔哩哔哩解析工作台', pack: '打包清单', tasks: '下载任务', settings: '设置' };
+const FALLBACK_VIEW_META = { title: '解析工作台', heading: '解析工作台' };
 let currentView = 'netease';
 
 const netease = initNetease();
@@ -61,9 +62,10 @@ function applyView(name, { scroll = false } = {}) {
     if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  document.title = (VIEW_TITLES[view] || '解析工作台') + ' · KingDove Studio';
+  const viewMeta = HOME_VIEW_META[view] || FALLBACK_VIEW_META;
+  document.title = (viewMeta.title || viewMeta.heading || '解析工作台') + ' · KingDove Studio';
   const viewHeading = document.getElementById('view-heading');
-  if (viewHeading) viewHeading.textContent = VIEW_TITLES[view] || '解析工作台';
+  if (viewHeading) viewHeading.textContent = viewMeta.heading || viewMeta.title || '解析工作台';
   if (scroll) window.scrollTo(0, 0);
 }
 

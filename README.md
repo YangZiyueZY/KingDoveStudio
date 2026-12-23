@@ -94,6 +94,14 @@ npm run typecheck
 >
 > 本机应急预览可用 `SEED=1 PORT=8792 npm run dev:node`（即 `node tools/local-runner.mjs`）：它用 esbuild 打包同一份 `src/index.ts`，在 Node 上模拟 KV 与用量统计（内存，不持久化），仅用于本地/局域网预览，**不能替代真实的 Cloudflare 运行时**。`SEED=1` 会尝试从相邻的 `WangYiMusic/accounts/*.cookie`、`BiliBiliDown/accounts/*.cookie` 读取 Cookie 放入内存（也可用 `NETEASE_COOKIE_FILE` / `BILIBILI_COOKIE_FILE` 指定），这些 Cookie 不会写入仓库。
 
+### SEO 构建与校验
+
+- 元数据单一数据源：`seo/routes.mjs`（12 个可索引路由的标题、描述、日期、面包屑、JSON-LD 类型、sitemap/RSS 配置）。
+- `npm run build:seo`：生成/更新各页 `<!-- seo:start -->` ~ `<!-- seo:end -->` 区块、`public/sitemap.xml`、`public/rss.xml`、`public/llms.txt`、`public/assets/js/seo-meta.js`。
+- `npm run check:seo`：静态校验（唯一 title/description、canonical、JSON-LD、sitemap/rss/llms、死链、noindex）。
+- `npm run check:seo:live`：线上冒烟；Cloudflare 的 HTTPS/HSTS/尾斜杠 301 配置完成后可用 `npm run check:seo:live -- --strict`。
+- GitHub Actions 在部署前自动执行 `build:seo` + 生成物检查 + `check:seo`，部署后执行 live smoke。详见 [`docs/SEO.md`](docs/SEO.md)。
+
 ## 获取 Cookie
 
 - **管理后台扫码（推荐）**：`/admin` → 账号 → 「扫码添加」，网易云用网易云音乐 APP、B 站用哔哩哔哩 APP 扫码确认，账号自动入库并验证。

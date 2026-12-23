@@ -36,15 +36,15 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 - WAF / Bot Fight Mode / 速率限制没有拦截 Baiduspider、Bingbot。部署后可用 `curl -A "Baiduspider" -I https://studio.sumuxi.cfd/` 确认返回 200。
 - 若以后需要华为 PetalBot 等其它搜索引擎，也要在同一个策略里放行（当前托管列表也会屏蔽 PetalBot）。
 
-## 二、已实施（本次代码已包含并推送）
+## 二、已实施（含 2026-12-23 SEO 重做）
 
 ### 技术 SEO 基线
 
-- 主站固定 canonical 为 `https://studio.sumuxi.cfd`，所有页面（首页、10 个内容页）各自拥有唯一的 `title`、`description`、`canonical`、Open Graph 与 Twitter Card。
+- 主站固定 canonical 为 `https://studio.sumuxi.cfd`，所有页面（首页、`/guides` 与 10 个内容页，共 12 个可索引路由）各自拥有唯一的 `title`、`description`、`canonical`、Open Graph 与 Twitter Card。
 - 首页 JSON-LD：`WebSite`（`alternateName: BetterStudio` 用于品牌过渡）+ `Organization` + `WebApplication`。
-- FAQ 页 JSON-LD：`FAQPage`（与页面可见问答一致）；其余内容页为 `WebPage` 结构化数据。
+- JSON-LD（2026-12-23 重做）：首页 `WebSite` + `Organization` + `WebApplication`；FAQ 页 `FAQPage` + `BreadcrumbList`；指南页 `WebPage` + `TechArticle` + `BreadcrumbList`；关于 / 更新日志 / 全部指南为 `WebPage` + `BreadcrumbList`。
 - `public/robots.txt`：允许抓取，禁止 `/api/`、`/admin`、`/admin.html`，声明 Sitemap；并显式加入 `User-agent: Baiduspider / Allow: /`。
-- `public/sitemap.xml`：包含首页与 10 个内容页，绝对地址使用主域。
+- `public/sitemap.xml`：包含 12 个可索引 URL（首页、`/guides`、10 个内容页），绝对地址使用主域。
 - `/admin` 与 `/admin.html` 加 `<meta name="robots" content="noindex, nofollow">`。
 - `wrangler.jsonc` 的 `not_found_handling` 改为 `404-page`，未知路径返回带站内导航的 `404.html`（状态码 404，noindex）。
 - 分享图 `public/assets/og-image.png`（1200×630，品牌视觉）。
@@ -54,6 +54,7 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 
 | 页面 | 地址 | 目标意图 |
 | --- | --- | --- |
+| 全部指南 | `/guides` | 指南聚合页、站内导航与长尾入口 |
 | 网易云使用指南 | `/guide/netease` | 网易云音乐解析、歌单下载、音质与格式转换 |
 | B 站使用指南 | `/guide/bilibili` | 哔哩哔哩视频解析、清晰度、MP4/DASH 合并 |
 | 歌单与专辑批量解析 | `/guide/netease-playlist` | 网易云歌单批量解析、专辑解析、批量下载与 ZIP |
@@ -66,6 +67,16 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 | 更新日志 | `/changelog` | 版本与功能变化，保持新鲜度 |
 
 所有内容页均为静态 HTML（不依赖 JS 渲染正文），复用 endfield 主题与 `/assets/content.css`，并共享站内导航、面包屑与页脚内链。
+
+### 2026-12-23 SEO 重做（参考 2x.nz 两篇文章）
+
+- **单一数据源**：新增 `seo/routes.mjs`（12 个路由的标题、描述、日期、面包屑、结构化数据类型、sitemap/RSS 配置），新增 `tools/build-seo.mjs` 生成各页 `<!-- seo:start -->` ~ `<!-- seo:end -->` 区块、`sitemap.xml`、`rss.xml`、`llms.txt` 与客户端 `assets/js/seo-meta.js`；`app.js` 的视图标题也改由 `seo-meta.js` 提供。
+- **结构化数据补全**：所有内容页补 `BreadcrumbList`；指南页增加 `TechArticle`（含日期、作者、发布者、主图）；FAQ 保留 `FAQPage`；首页保留 `WebSite`/`Organization`/`WebApplication`。
+- **无 JS 可用性**：内容页禁用 JS 仍完整可读；首页加入 `<noscript>` 提示与 `/guides`、`/faq` 链接；`/guides` 聚合页列出全部 10 个内容页，首页与所有页面的 header/footer 增加真实链接。
+- **RSS 与 llms.txt**：生成 `public/rss.xml`（8 条：7 个指南 + 更新日志）与 `public/llms.txt`；所有可索引页加入 RSS alternate 链接。
+- **自动化校验**：新增 `npm run check:seo`（静态校验：唯一 title/description、canonical、JSON-LD、sitemap/rss/llms、死链、noindex）与 `npm run check:seo:live`（线上冒烟，支持 `--strict`）；GitHub Actions 在部署前运行 `build:seo` + 生成物检查 + `check:seo`，部署后运行 live smoke。
+- **仍然不迁 SSR**：本站不是 React SPA，内容页已静态直出；不引入 React Router 7 / Next.js / VPS，也不做按 UA 分流（避免 cloaking 与运维复杂度）。采纳的是文章的方法论：单一元数据源、真实链接、无 JS 验收、结构化数据、构建期生成与自动化校验。
+- **维护约定**：修改页面正文或元数据后，同步更新 `seo/routes.mjs` 中对应路由的 `dateModified` / `lastmod`，再运行 `npm run build:seo`；提交前运行 `npm run check:seo`。
 
 ### 参考「不用 SSR 不配有 SEO？」文章的落地
 
@@ -99,6 +110,19 @@ curl -s https://studio.sumuxi.cfd/robots.txt
 ### 1. Cloudflare 设置（已完成，见第一节）
 
 已按第一节完成设置并验证：Cloudflare 托管段已移除，百度爬虫可按 robots.txt 抓取本站。
+
+### 1b. Cloudflare 待配置：HTTPS 强制、HSTS、尾斜杠 301
+
+以下三项属于 Cloudflare 控制台设置，代码侧无法代改（`npm run check:seo:live` 会把它们列为 WARN，配置完成后可用 `npm run check:seo:live -- --strict` 验证）：
+
+1. **Always Use HTTPS**：Cloudflare Dashboard → 域名 `sumuxi.cfd` → **SSL/TLS** → **Edge Certificates** → 开启 **Always Use HTTPS**。
+   验证：`curl -sI http://studio.sumuxi.cfd/ | head -3` 应返回 301/308 且 `Location: https://studio.sumuxi.cfd/`。
+2. **HSTS**：同一 **Edge Certificates** 页面 → **HTTP Strict Transport Security (HSTS)** → 启用；Max Age 建议先设 6 个月（15552000）；Include subdomains 请先确认 `bilibili-proxy.sumuxi.cfd` 等子域都支持 HTTPS 后再开；Preload 暂不勾选。
+3. **尾斜杠 301**：Cloudflare Dashboard → **Rules** → **Overview** → **Create rule** → **Redirect Rule**。
+   - 规则名：`Trailing slash to canonical`；匹配 **Request URL**：`https://studio.sumuxi.cfd/*/`；Target URL：`https://studio.sumuxi.cfd/${1}`；Status code：**301**；Preserve query string：开启。
+   - 也可用静态重定向列表逐一配置 `/about/` → `/about` 等 12 个地址。
+   - 验证：`curl -sI https://studio.sumuxi.cfd/about/ | grep -Ei 'HTTP/|location'` 应返回 301 到 `/about`（当前为 307）。
+4. 可选：如 `betterstudio.*.workers.dev` 仍可直接访问，建议在 Workers 的 Domains & Routes 中关闭 workers.dev 路由，或 301 到主域，避免重复主机名。
 
 ### 2. 百度收录（可选但推荐，只需注册一次）
 

@@ -3,10 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- seo:start -->
   <title>KingDove Studio · 网易云音乐解析与哔哩哔哩视频解析工作台</title>
   <meta name="description" content="KingDove Studio 工作台：网易云音乐解析与 Bilibili（哔哩哔哩）视频解析，支持歌单批量解析、专辑与番剧解析，在线试听、下载与浏览器内 ZIP 打包。" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <link rel="canonical" href="https://studio.sumuxi.cfd/" />
+  <link rel="alternate" type="application/rss+xml" title="KingDove Studio RSS" href="https://studio.sumuxi.cfd/rss.xml" />
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:site_name" content="KingDove Studio" />
@@ -22,6 +24,7 @@
   <meta name="twitter:description" content="KingDove Studio 工作台：网易云音乐解析与 Bilibili（哔哩哔哩）视频解析，支持歌单批量解析、专辑与番剧解析，在线试听、下载与浏览器内 ZIP 打包。" />
   <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
   <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://studio.sumuxi.cfd/#website","url":"https://studio.sumuxi.cfd/","name":"KingDove Studio","alternateName":"BetterStudio","description":"KingDove Studio 工作台：网易云音乐解析与 Bilibili（哔哩哔哩）视频解析，支持歌单批量解析、专辑与番剧解析，在线试听、下载与浏览器内 ZIP 打包。","inLanguage":"zh-CN","publisher":{"@id":"https://studio.sumuxi.cfd/#organization"}},{"@type":"Organization","@id":"https://studio.sumuxi.cfd/#organization","name":"KingDove Studio","url":"https://studio.sumuxi.cfd/","logo":"https://studio.sumuxi.cfd/assets/icon.svg"},{"@type":"WebApplication","@id":"https://studio.sumuxi.cfd/#app","name":"KingDove Studio","url":"https://studio.sumuxi.cfd/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web browser","browserRequirements":"Requires JavaScript","isAccessibleForFree":true,"inLanguage":"zh-CN","description":"KingDove Studio 工作台：网易云音乐解析与 Bilibili（哔哩哔哩）视频解析，支持歌单批量解析、专辑与番剧解析，在线试听、下载与浏览器内 ZIP 打包。","featureList":["网易云音乐解析与歌曲搜索","歌单批量解析与专辑解析","Bilibili / 哔哩哔哩视频解析","番剧解析与大会员高清（需账号权限）","浏览器内 ZIP 打包与音频格式转换","字幕与弹幕获取"],"offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"}}]}</script>
+  <!-- seo:end -->
   <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
@@ -66,6 +69,9 @@
     </header>
 
     <p class="ef-notice" id="config-notice" data-flag="配置" role="status" hidden></p>
+    <noscript>
+      <p class="ef-notice" data-flag="提示" role="status">解析工具需要启用 JavaScript；仍可查看 <a href="/guides">全部指南</a> 与 <a href="/faq">常见问题</a>。</p>
+    </noscript>
 
     <section class="bs-overview" aria-label="服务与任务概览">
       <div class="bs-ov">
@@ -340,7 +346,7 @@
   <section class="bs-guides" aria-label="使用指南与帮助">
     <div class="bs-guides-head">
       <h2>使用指南</h2>
-      <span class="ef-field">GUIDES</span>
+      <a class="ef-field" href="/guides">全部指南 →</a>
     </div>
     <div class="bs-guides-grid">
       <a class="bs-guide" href="/guide/netease"><b>网易云音乐解析指南</b><span>歌曲、专辑、歌单批量解析与会员音质</span></a>
@@ -357,6 +363,7 @@
   <footer class="bs-foot">
     <div class="ef-field" id="foot-status">KingDove Studio · 服务配置读取中…</div>
     <nav class="bs-foot-links" aria-label="站内帮助">
+      <a href="/guides">全部指南</a>
       <a href="/guide/netease">网易云音乐解析</a>
       <a href="/guide/bilibili">哔哩哔哩视频解析</a>
       <a href="/guide/pack">打包与格式转换</a>

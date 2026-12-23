@@ -3,11 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- seo:start -->
   <title>歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio</title>
   <meta name="description" content="KingDove Studio 打包指南：网易云歌单批量解析、专辑与 B 站番剧 / 合集批量下载后的 ZIP 打包，文件命名、封面歌词写入与浏览器内 MP3 / FLAC / WAV 格式转换。" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <link rel="canonical" href="https://studio.sumuxi.cfd/guide/pack" />
-  <meta property="og:type" content="website" />
+  <link rel="alternate" type="application/rss+xml" title="KingDove Studio RSS" href="https://studio.sumuxi.cfd/rss.xml" />
+  <meta property="og:type" content="article" />
+  <meta property="article:published_time" content="2026-12-21" />
+  <meta property="article:modified_time" content="2026-12-23" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:site_name" content="KingDove Studio" />
   <meta property="og:title" content="歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio" />
@@ -21,7 +25,8 @@
   <meta name="twitter:title" content="歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio" />
   <meta name="twitter:description" content="KingDove Studio 打包指南：网易云歌单批量解析、专辑与 B 站番剧 / 合集批量下载后的 ZIP 打包，文件命名、封面歌词写入与浏览器内 MP3 / FLAC / WAV 格式转换。" />
   <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://studio.sumuxi.cfd/guide/pack#webpage","url":"https://studio.sumuxi.cfd/guide/pack","name":"歌单批量解析、ZIP 打包与格式转换指南","description":"KingDove Studio 打包指南：网易云歌单批量解析、专辑与 B 站番剧 / 合集批量下载后的 ZIP 打包，文件命名、封面歌词写入与浏览器内 MP3 / FLAC / WAV 格式转换。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://studio.sumuxi.cfd/guide/pack#webpage","url":"https://studio.sumuxi.cfd/guide/pack","name":"歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio","description":"KingDove Studio 打包指南：网易云歌单批量解析、专辑与 B 站番剧 / 合集批量下载后的 ZIP 打包，文件命名、封面歌词写入与浏览器内 MP3 / FLAC / WAV 格式转换。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"},"datePublished":"2026-12-21","dateModified":"2026-12-23","breadcrumb":{"@id":"https://studio.sumuxi.cfd/guide/pack#breadcrumb"}},{"@type":"TechArticle","@id":"https://studio.sumuxi.cfd/guide/pack#article","headline":"歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio","description":"KingDove Studio 打包指南：网易云歌单批量解析、专辑与 B 站番剧 / 合集批量下载后的 ZIP 打包，文件命名、封面歌词写入与浏览器内 MP3 / FLAC / WAV 格式转换。","inLanguage":"zh-CN","datePublished":"2026-12-21","dateModified":"2026-12-23","author":{"@type":"Organization","@id":"https://studio.sumuxi.cfd/#organization","name":"KingDove Studio","url":"https://studio.sumuxi.cfd/"},"publisher":{"@type":"Organization","@id":"https://studio.sumuxi.cfd/#organization","name":"KingDove Studio","url":"https://studio.sumuxi.cfd/","logo":"https://studio.sumuxi.cfd/assets/icon.svg"},"mainEntityOfPage":{"@id":"https://studio.sumuxi.cfd/guide/pack#webpage"},"image":"https://studio.sumuxi.cfd/assets/og-image.png"},{"@type":"BreadcrumbList","@id":"https://studio.sumuxi.cfd/guide/pack#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"首页","item":"https://studio.sumuxi.cfd/"},{"@type":"ListItem","position":2,"name":"打包与格式转换","item":"https://studio.sumuxi.cfd/guide/pack"}]}]}</script>
+  <!-- seo:end -->
   <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
@@ -45,6 +50,7 @@
       <span class="seal" aria-hidden="true">K</span>KingDove<span class="brand-sub">Studio</span>
     </a>
     <nav aria-label="站内导航">
+      <a href="/guides">全部指南<small>Guides</small></a>
       <a href="/guide/netease">网易云指南<small>Guide</small></a>
       <a href="/guide/bilibili">B 站指南<small>Guide</small></a>
       <a href="/guide/pack" aria-current="page">打包转换<small>Package</small></a>
@@ -145,6 +151,7 @@
       <div class="ef-field">KingDove Studio · 网易云音乐与哔哩哔哩解析工作台</div>
       <nav class="cg-foot-links" aria-label="页脚导航">
         <a href="/">工作台</a>
+        <a href="/guides">全部指南</a>
         <a href="/guide/netease">网易云音乐解析</a>
         <a href="/guide/bilibili">哔哩哔哩视频解析</a>
         <a href="/guide/pack">打包与格式转换</a>

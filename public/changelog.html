@@ -3,11 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- seo:start -->
   <title>更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析</title>
   <meta name="description" content="KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、B 站 DASH 浏览器重封装与管理后台。" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <link rel="canonical" href="https://studio.sumuxi.cfd/changelog" />
-  <meta property="og:type" content="website" />
+  <link rel="alternate" type="application/rss+xml" title="KingDove Studio RSS" href="https://studio.sumuxi.cfd/rss.xml" />
+  <meta property="og:type" content="article" />
+  <meta property="article:published_time" content="2026-12-21" />
+  <meta property="article:modified_time" content="2026-12-23" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:site_name" content="KingDove Studio" />
   <meta property="og:title" content="更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析" />
@@ -21,7 +25,8 @@
   <meta name="twitter:title" content="更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析" />
   <meta name="twitter:description" content="KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、B 站 DASH 浏览器重封装与管理后台。" />
   <meta name="twitter:image" content="https://studio.sumuxi.cfd/assets/og-image.png" />
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://studio.sumuxi.cfd/changelog#webpage","url":"https://studio.sumuxi.cfd/changelog","name":"更新日志","description":"KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、B 站 DASH 浏览器重封装与管理后台。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://studio.sumuxi.cfd/changelog#webpage","url":"https://studio.sumuxi.cfd/changelog","name":"更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析","description":"KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、B 站 DASH 浏览器重封装与管理后台。","inLanguage":"zh-CN","isPartOf":{"@id":"https://studio.sumuxi.cfd/#website"},"datePublished":"2026-12-21","dateModified":"2026-12-23","breadcrumb":{"@id":"https://studio.sumuxi.cfd/changelog#breadcrumb"}},{"@type":"BreadcrumbList","@id":"https://studio.sumuxi.cfd/changelog#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"首页","item":"https://studio.sumuxi.cfd/"},{"@type":"ListItem","position":2,"name":"更新日志","item":"https://studio.sumuxi.cfd/changelog"}]}]}</script>
+  <!-- seo:end -->
   <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
@@ -45,6 +50,7 @@
       <span class="seal" aria-hidden="true">K</span>KingDove<span class="brand-sub">Studio</span>
     </a>
     <nav aria-label="站内导航">
+      <a href="/guides">全部指南<small>Guides</small></a>
       <a href="/guide/netease">网易云指南<small>Guide</small></a>
       <a href="/guide/bilibili">B 站指南<small>Guide</small></a>
       <a href="/guide/pack">打包转换<small>Package</small></a>
@@ -66,6 +72,13 @@
       </header>
       <div class="ef-prose cg-prose">
         <p class="ef-lede">KingDove Studio 的功能更新记录。当前版本 v1.0.0，站点地址 <code>https://studio.sumuxi.cfd</code>。</p>
+        <h2 id="2026-12-23">2026-12-23 · SEO 重做</h2>
+        <ul>
+        <li>新增<a href="/guides">全部指南</a>聚合页，首页与所有页面的导航 / 页脚加入真实入口；首页加入无 JS 提示。</li>
+        <li>SEO 元数据改由单一数据源生成：<code>seo/routes.mjs</code> 与 <code>tools/build-seo.mjs</code> 统一生成 12 个页面的 head、<code>sitemap.xml</code>、<code>rss.xml</code>、<code>llms.txt</code> 与客户端视图标题。</li>
+        <li>结构化数据补全：指南页 <code>TechArticle</code>、所有内容页 <code>BreadcrumbList</code>、FAQ 保留 <code>FAQPage</code>；所有可索引页加入 RSS alternate。</li>
+        <li>新增 <code>npm run check:seo</code> 与 <code>check:seo:live</code>，GitHub Actions 部署前构建与校验、部署后线上冒烟。</li>
+        </ul>
         <h2 id="v1-0-0">2026-12-21 · v1.0.0</h2>
         <ul>
         <li>品牌更名为 <strong>KingDove Studio</strong>（原 BetterStudio），更新全站标题、字标、徽标、页脚与导出文件名。</li>
@@ -107,6 +120,7 @@
         <div>
           <span class="ef-eyebrow slash">On this page</span>
           <ul class="ef-ledger">
+            <li><a href="#2026-12-23">SEO 重做</a></li>
             <li><a href="#v1-0-0">v1.0.0</a></li>
             <li><a href="#2026-12-21">公告</a></li>
             <li><a href="#2026-12-20-convert">本地格式转换</a></li>
@@ -133,6 +147,7 @@
       <div class="ef-field">KingDove Studio · 网易云音乐与哔哩哔哩解析工作台</div>
       <nav class="cg-foot-links" aria-label="页脚导航">
         <a href="/">工作台</a>
+        <a href="/guides">全部指南</a>
         <a href="/guide/netease">网易云音乐解析</a>
         <a href="/guide/bilibili">哔哩哔哩视频解析</a>
         <a href="/guide/pack">打包与格式转换</a>

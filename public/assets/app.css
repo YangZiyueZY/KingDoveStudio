@@ -56,6 +56,10 @@ body { min-height: 100dvh; }
   margin-inline: auto;
   padding: clamp(1.25rem, 3vw, 2rem) var(--ef-pad) 2.25rem;
 }
+.bs-main .ef-notice a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
 
 .bs-head { margin-bottom: 0; }
 
@@ -1235,6 +1239,15 @@ button.bs-qchip:disabled:hover {
   margin: 0;
   font-size: 1.05rem;
   font-weight: 700;
+}
+.bs-guides-head a.ef-field {
+  color: var(--ef-ink-2);
+  border-bottom: 1px solid var(--ef-rule);
+  text-decoration: none;
+}
+.bs-guides-head a.ef-field:is(:hover, :focus-visible) {
+  color: var(--ef-ink);
+  border-color: var(--ef-ink);
 }
 .bs-guides-grid {
   display: grid;

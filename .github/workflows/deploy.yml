@@ -27,6 +27,14 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Build SEO artifacts
+        run: npm run build:seo
+      - name: Check SEO artifacts are committed
+        run: |
+          git add -N public
+          git diff --exit-code -- public
+      - name: Check SEO
+        run: npm run check:seo
       - name: Deploy to Cloudflare Workers
         run: npx wrangler deploy
         env:
@@ -34,4 +42,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Notify IndexNow (Bing / Yandex / Seznam)
         run: node tools/indexnow.mjs
+        continue-on-error: true
+      - name: SEO live smoke check
+        run: npm run check:seo:live
         continue-on-error: true
