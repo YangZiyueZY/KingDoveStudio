@@ -253,7 +253,7 @@ export function initNetease() {
       '<span class="bs-track-dur ef-field">' + esc(fmtMs(song.duration)) + '</span>' +
       '<div class="bs-track-acts">' +
         '<button class="ef-btn small" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面播放（自绘播放器）">试听</button>' +
-        '<button class="ef-btn small" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载，并把封面/歌词写入音频元数据">转发下载</button>' +
+        '<button class="ef-btn small" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="优先 302 直连下载，失败自动回退 /api/proxy；并把封面/歌词写入音频元数据">转发下载</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
         '<button class="ef-btn small" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
       '</div>' +
@@ -294,7 +294,7 @@ export function initNetease() {
           '<ul class="ef-facts ef-field"><li>' + esc(song.artists || '未知歌手') + '</li><li>' + esc((isProgram ? '电台：' : '') + (song.album || '未知专辑')) + '</li><li>' + esc(fmtMs(song.duration)) + '</li><li>所选音质 ' + esc(meta.label) + '</li></ul>' +
           '<p class="ef-actions">' +
             '<button class="ef-btn go" type="button" data-ne-action="play" data-id="' + esc(song.id) + '" title="在当前页面播放（自绘播放器）">试听</button>' +
-            '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="通过本站 /api/proxy 转发下载，并把封面/歌词写入音频元数据">转发下载</button>' +
+            '<button class="ef-btn" type="button" data-ne-action="download" data-id="' + esc(song.id) + '" title="优先 302 直连下载，失败自动回退 /api/proxy；并把封面/歌词写入音频元数据">转发下载</button>' +
             '<button class="ef-btn" type="button" data-ne-action="zip" data-id="' + esc(song.id) + '" title="打包本曲为 ZIP，包含歌词与封面（若可用）">ZIP（含封面/歌词）</button>' +
             '<button class="ef-btn" type="button" data-ne-action="direct" data-id="' + esc(song.id) + '" title="查看上游直链，可复制或直接打开">直链</button>' +
             '<button class="ef-btn" type="button" data-ne-action="pack" data-id="' + esc(song.id) + '">加入打包</button>' +
@@ -341,8 +341,8 @@ export function initNetease() {
           '<ul class="ef-facts ef-field">' + facts.map((fact) => '<li>' + esc(fact) + '</li>').join('') + '</ul>' +
           descHtml +
           '<p class="ef-actions">' +
-            '<button class="ef-btn go" type="button" data-ne-bulk="zip" disabled title="打包为 ZIP；歌词与封面作为独立文件放进压缩包">ZIP 打包选中</button>' +
-            '<button class="ef-btn" type="button" data-ne-bulk="download" disabled title="逐个保存音频；封面与歌词写入音频元数据（MP3/FLAC）">逐文件下载选中</button>' +
+            '<button class="ef-btn go" type="button" data-ne-bulk="zip" disabled title="打包为 ZIP；音频条目优先 302 直连，失败自动回退 /api/proxy；歌词与封面作为独立文件放进压缩包">ZIP 打包选中</button>' +
+            '<button class="ef-btn" type="button" data-ne-bulk="download" disabled title="逐个保存音频（优先 302 直连，失败自动回退 /api/proxy）；封面与歌词写入音频元数据（MP3/FLAC）">逐文件下载选中</button>' +
             '<button class="ef-btn small" type="button" data-ne-bulk="select-all">全选</button>' +
             '<span class="ef-field bs-selected" id="ne-selected-count" role="status">已选 0 / ' + tracks.length + ' 首</span>' +
           '</p>' +
@@ -472,7 +472,7 @@ export function initNetease() {
       openLinkDialog({
         eyebrow: 'Direct link',
         title: song.name + ' - ' + (song.artists || '未知歌手'),
-        desc: '直链是网易云上游地址，不经过本站代理，可能受 Referer / IP / 时效限制而失效；失败时请关闭本窗口改用「转发下载」。ZIP 打包仍必须走 Worker 转发。' + (downgradeNote ? ' ' + downgradeNote : ''),
+        desc: '直链是网易云上游地址，不经过本站代理，可能受 Referer / IP / 时效限制而失效；失败时请关闭本窗口改用「转发下载」。ZIP 打包中的音频条目同样优先 302 直连、失败回退 Worker 转发，不再强制全走代理。' + (downgradeNote ? ' ' + downgradeNote : ''),
         links,
       });
     } catch (error) {
@@ -492,7 +492,7 @@ export function initNetease() {
       if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
       const includeExtras = extrasEnabled();
       const fileName = cleanTrackBase(song) + '.' + audioExtOf(data.type, data.proxyUrl);
-      const entries = [{ name: '网易云音乐/' + fileName, url: data.proxyUrl, size: Number(data.size) || 0 }];
+      const entries = [{ name: '网易云音乐/' + fileName, url: data.proxyUrl, directUrl: data.directUrl || '', size: Number(data.size) || 0 }];
       if (includeExtras) {
         const stem = stemOf(fileName);
         if (song.picUrl) entries.push({ name: '网易云音乐/covers/' + stem + '.jpg', url: proxyImg(song.picUrl), size: 0, optional: true });
@@ -545,6 +545,7 @@ export function initNetease() {
         title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'),
         filename,
         url: data.proxyUrl,
+        directUrl: data.directUrl || '',
         size: Number(data.size) || 0,
         tag,
         transform: target.convert ? conversionTransform(sourceExt, target.format, tag) : undefined,
@@ -571,7 +572,7 @@ export function initNetease() {
           const item = (data.items || []).find((x) => Number(x.id) === Number(song.id));
           if (!item || !item.proxyUrl || item.error) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
           const audioName = base + '.' + audioExtOf(item.type, item.proxyUrl);
-          const entries = [{ name: folder + '/' + audioName, url: item.proxyUrl, size: Number(item.size) || 0 }];
+          const entries = [{ name: folder + '/' + audioName, url: item.proxyUrl, directUrl: item.directUrl || '', size: Number(item.size) || 0 }];
           const lyrics = await fetchNeteaseLyrics([song.id], signal);
           const lyricText = lyricFileText(lyrics.get(Number(song.id)));
           if (lyricText) entries.push({ name: folder + '/' + stemOf(audioName) + '.lrc', text: lyricText });
@@ -671,6 +672,7 @@ export function initNetease() {
           files.push({
             name: baseName + '.' + target.ext,
             url: item.proxyUrl,
+            directUrl: item.directUrl || '',
             size: Number(item.size) || 0,
             tag,
             transform: target.convert ? conversionTransform(sourceExt, target.format, tag) : undefined,
@@ -720,7 +722,7 @@ export function initNetease() {
           const item = byId.get(Number(song.id));
           if (!item || !item.proxyUrl || item.error) { failed.push(song.name); continue; }
           const baseName = no + ' - ' + safeName(song.name, 'song') + ' - ' + safeName(song.artists, 'artist');
-          audioEntries.push({ name: folder + '/' + baseName + '.' + audioExtOf(item.type, item.proxyUrl), url: item.proxyUrl, size: Number(item.size) || 0 });
+          audioEntries.push({ name: folder + '/' + baseName + '.' + audioExtOf(item.type, item.proxyUrl), url: item.proxyUrl, directUrl: item.directUrl || '', size: Number(item.size) || 0 });
           if (includeExtras) {
             const lyricText = lyricFileText(lyrics.get(Number(song.id)));
             if (lyricText) {
@@ -762,7 +764,7 @@ export function initNetease() {
           note.push('附带歌词/封面：未包含（已关闭「附带封面与歌词」）');
           note.push('文件合计：音频 ' + audioEntries.length + ' + 本说明 1');
         }
-        note.push('打包读取方式：所有条目由浏览器通过本站 /api/proxy（Worker 转发）读取；直链受跨域与 Referer 限制，不用于打包。', '', listing);
+        note.push('打包读取方式：网易云音频条目优先走 302 直连（浏览器直接读取上游 CDN），直连失败或返回异常时自动回退本站 /api/proxy（Worker 转发）；封面仍经 /api/img，歌词与说明文本在本地生成。', '', listing);
         entries.push({ name: folder + '/歌单信息.txt', text: note.join('\n') });
         return { entries };
       },

@@ -1,6 +1,6 @@
 # KingDove Studio 接口契约（团队协作基准）
 
-KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`），合集由浏览器打包 ZIP。
+KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`）；网易云下载另有 302 直连入口（`/api/dl`）优先、失败回退 `/api/proxy`，B 站仍只走 `/api/proxy`，合集由浏览器打包 ZIP。
 
 ## 目录与分工（写作用域）
 
@@ -27,10 +27,10 @@ KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态
 - 出站请求统一使用 `src/lib/upstream.ts` 的 `fetchUpstream(url, init, timeoutMs)`、`UA_PC`、`readJsonResponse`、`getSetCookies`、`applySetCookies`。
 - 密钥从 `env` 读取，绝不硬编码、绝不写入日志或返回给浏览器。
 - 每个公开 API 处理完成后调用 `recordStat(env, ctx, { service, action, ok, ms, bytes?, detail? })`（`src/stats.ts`）。`service` 取 `'netease'` / `'bilibili'`；失败也算一次，`ok:false`。`ms` 用 `Date.now() - started`。
-- 下载/流代理由 `src/routes/proxy.ts` 统计（`action: 'download' | 'stream'`），业务路由不用重复记 bytes。
+- 下载/流代理由 `src/routes/proxy.ts` 统计（`action: 'download' | 'stream'`）；网易云 302 直连由 `src/routes/dl.ts` 在发出 302 时记 `action: 'redirect'`、`bytes: 0`（仅 GET 成功时），业务路由不用重复记 bytes。
 - 公开业务路由始终使用「默认启用账号」的 Cookie：`const cookie = await getDefaultCookie(env, 'netease')`（`src/store.ts`）。没有账号也要返回清晰错误（例如 `fail('尚未配置网易云账号，请到管理后台添加', 503, 'no_account')`），游客可用的接口（B 站搜索/解析/低清）无 Cookie 也能继续。
 - 编解码用 `src/lib/crypto.ts`：`md5Hex`、`aesEcbEncrypt`、`toHex`、`hmacSha256Hex`、`base64UrlEncode/Decode`。
-- 代理链接（下载）必须用 `signProxyUrl`（`src/lib/sign.ts`）。不要把未签名的上游 URL 暴露成下载入口。
+- 代理链接（下载）必须用 `signProxyUrl`（`src/lib/sign.ts`）。不要把未签名的上游 URL 暴露成下载入口。下载直连入口 `/api/dl` 复用同一签名 query，由 `directUrlFromProxyUrl(proxyUrl)` 从签名代理链接派生（`/api/proxy?` → `/api/dl?`），不额外暴露未签名 URL。
 - 类型可用 `src/types.ts` 的 `NeteaseLevel`、`NETEASE_LEVELS`、`BILI_QUALITY_LABELS`、`BILI_QUALITY_SHORT`。
 
 ## NetEase 后端（`src/services/netease.ts` + `src/routes/netease.ts`）
@@ -72,14 +72,32 @@ export function parseNeteaseSource(source: string, kind?: 'song'|'playlist'|'alb
 | --- | --- | --- | --- |
 | POST | `/api/netease/search` | `{ keywords:string, limit?:number }`（limit 1–30，默认 10） | `{ songs: NeteaseSong[] }` |
 | POST | `/api/netease/parse` | `{ source:string, kind?:'song'|'playlist'|'album' }` | `{ kind, song?, playlist?, album? }` |
-| POST | `/api/netease/url` | `{ id:number, level?:string, filename?:string }` | `{ id, level, url, proxyUrl, size, br, type, md5?, qualityLabel }`；无 url 时 404 `no_url` |
-| POST | `/api/netease/urls` | `{ ids:number[], level?:string }`（最多 500 个） | `{ level, items: [{id,url,proxyUrl,size,br,type,level,error?}] }`；单曲无源不整体失败 |
+| POST | `/api/netease/url` | `{ id:number, level?:string, filename?:string }` | `{ id, level, url, proxyUrl, playUrl, directUrl, size, br, type, md5?, qualityLabel }`；无 url 时 404 `no_url` |
+| POST | `/api/netease/urls` | `{ ids:number[], level?:string }`（最多 500 个） | `{ level, items: [{id,url,proxyUrl,directUrl,size,br,type,level,error?}] }`；单曲无源不整体失败 |
 | POST | `/api/netease/lyrics` | `{ ids:number[] }`（最多 200） | `{ items: [{id,lrc,tlyric,error?}] }` |
 | GET | `/api/netease/lyric?id=` | — | `{ lrc, tlyric }` |
 
 - `level` 缺省用 `getSettings(env).netease.defaultLevel`；校验在 `NETEASE_LEVELS` 中，非法则 400。
 - `filename` 仅用于签名的 `Content-Disposition`；扩展名按返回 `type`（如 `mp3`/`flac`/`m4a`）追加。`proxyUrl` 用 `signProxyUrl(env, { url, service:'netease', kind:'audio', filename: safeName, download:true })`。
 - 路由要确保 `url` 是 `https://` 才签代理；否则 proxyUrl 给空字符串。
+- `directUrl`：仅当 `getSettings(env).netease.direct === true` 且上游音频 URL 的 host 通过 `isAllowedDirectHost(host, 'netease')`（仅 `music.126.net` 及其子域）时，由 `directUrlFromProxyUrl(proxyUrl)` 把 `/api/proxy?` 换成 `/api/dl?` 得到；否则为空字符串。`url` / `proxyUrl` / `playUrl` 字段语义不变；`playUrl` 仍指向 `/api/proxy`（试听不走直连）。
+
+### 下载直连入口 `/api/dl`（GET / HEAD）
+
+`/api/dl` 是网易云下载的 302 直连入口，与 `/api/proxy` 共用同一份签名 query（签名载荷不含 path，`/api/proxy?` 与 `/api/dl?` 通用）：
+
+1. 仅允许 `GET` / `HEAD`，其它方法 405 `method_not_allowed`。
+2. 用 `verifyProxyUrl(env, url)` 验签；失败 403 `bad_signature`（签名规则与 2 小时 TTL 与 `/api/proxy` 完全相同）。
+3. 仅允许 `service === 'netease'` 且 `download === true`：B 站 403 `not_supported`；`dl=0` 403 `not_download`。
+4. 目标 URL 额外校验（均 403）：解码后长度 ≤ 8192、`https:`、无 userinfo、端口为空或 443、无 CR/LF 等控制字符、host 通过 `isAllowedDirectHost(host, 'netease')`（仅 `music.126.net` 及子域；`163.com`、`b23.tv` 等代理白名单域名不放行）。
+5. 读 `getSettings(env)`：
+   - `netease.direct !== true`：302 到 `/api/proxy` + 原始 `url.search`（query 原样），不记 `redirect` 统计。
+   - `netease.direct === true`：302 到签名里的原始 `target.url`（不重建 query，保留 `+` / `=` / `%`）。
+   两种情况都带安全头 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Content-Length: 0`。
+6. 仅 `GET` 且已发出 302 时 `recordStat(env, ctx, { service:'netease', action:'redirect', ok:true, ms, bytes:0, detail:'<kind>:<hostname>' })`（经 `ctx.waitUntil`，不阻塞响应）；`HEAD` 不记。验签/校验失败返回 `{ ok:false, error }` JSON，不记统计。
+7. 不返回 CORS 头、不读写 Cookie、不打印 token。
+
+`/api/proxy` 与 `/api/img` 的行为不变；直连只影响网易云下载（单文件下载与 ZIP 打包的音频条目），试听/播放与 B 站仍走 `/api/proxy`。
 
 ## Bilibili 后端（`src/services/bilibili.ts` + `src/routes/bilibili.ts`）
 
@@ -140,7 +158,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
     recent: [{ ts, service, action, ok, ms, detail }] }
   }
   }
-- `requests` = 所有 inc 的次数；`errors` = ok=false 的次数；`downloads` = action==='download' 的次数；`bytes` = 字节总数（直接由 inc 的 bytes 累加，不要重复算）。`netease`/`bilibili`/`proxy` 为该服务请求数。
+- `requests` = 所有 inc 的次数；`errors` = ok=false 的次数；`downloads` = `action === 'download' || action === 'redirect'` 的次数（`redirect` 表示已发出 302 直连，未经过 Worker 传输字节，`bytes` 记 0）；`bytes` = 字节总数（直接由 inc 的 bytes 累加，不要重复算）。`netease`/`bilibili`/`proxy` 为该服务请求数。
 - 日期按 `Asia/Shanghai`（UTC+8）切日；`daily` 必须补齐最近 `days` 天的空格子（从 `today-(days-1)` 到 today），按日期升序。`days` 限制 1–90。
 - `actions` 按 count 倒序，最多 30 行。`recent` 为最近 50 条，时间倒序。`recent` 表只保留最近 500 行。
 - 用 `this.ctx.storage.sql.exec(...)`（SQLite DO）建表（`CREATE TABLE IF NOT EXISTS ...`），`state.blockConcurrencyWhile` 里初始化表。
@@ -169,8 +187,8 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 用量与设置：
 - `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`。
 - `GET /api/admin/settings` → `ok(await getSettings(env))`，包含 `announcement: { title, content, active, updatedAt }`。
-- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string }, bilibili?: { enabled?:boolean, defaultQn?:number }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`defaultQn` 必须为正整数；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`。公告内容/状态变化时 `updatedAt` 递增，记录最后更新时间（工作台每次进入都会显示当前生效公告）。
-- `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`）。
+- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string, direct?:boolean }, bilibili?: { enabled?:boolean, defaultQn?:number }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`direct` 必须为布尔值，`defaultQn` 必须为正整数；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`（含 `netease.direct`）。公告内容/状态变化时 `updatedAt` 递增，记录最后更新时间（工作台每次进入都会显示当前生效公告）。
+- `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`），以及 `services.netease: { enabled, defaultLevel, direct }`、`services.bilibili: { enabled, defaultQn }`。
 
 ## 前端约定（主工作台 + 管理后台）
 
@@ -185,7 +203,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
   2. 网易云台：输入框 + 类型选择（自动/单曲/歌单/专辑）+ 解析；没有协议/ID 时可当搜索用（搜索框单独或复用均可）；音质选择（来自 `NETEASE_LEVELS`）；结果区：单曲卡片（封面、歌名、歌手、专辑、时长、音质、试听、下载、加入打包），歌单/专辑列表（封面头图、歌曲复选列表、全选、下载选中/ZIP 打包）；搜索列表。
   3. 试听：原生 `<audio>` 用代理音频 URL；可选歌词（`/api/netease/lyric`），逐行高亮不做强制。注意浏览器 autoplay 限制。
   4. B 站台：输入框（链接/BV/av/短链/ep/ss/合集/收藏夹）+ 解析；视频详情（封面、标题、UP、播放/点赞/弹幕数、分P 选择、清晰度档位）；操作：播放（`format=mp4` 的 durl proxyUrl 给 `<video>`；没有 durl 时用最高可用档位就提示）、下载 MP4（durl，单文件）、下载高清（DASH：把视频+音频流加入打包或分别下载）、加入打包；番剧/合集/收藏夹/UP 主投稿：列表可勾选、打包下载；搜索：视频/番剧切换、结果列表可直接解析或加入打包。
-  5. 浏览器 ZIP 打包：`public/assets/vendor/fflate.js` 已拷贝（ESM，`import { Zip, ZipPassThrough, ZipDeflate } from '/assets/vendor/fflate.js'`）。用 fflate 流式 `Zip` + `ZipPassThrough` 把多个文件按目录/文件名打包（音视频本身已压缩，用 store 不压缩），逐块写入；支持 File System Access API（`showSaveFilePicker`）时边下边写文件，不支持时回退到 Blob 下载（>1.5GB 时提示可能失败）。显示每个条目的进度、总进度、速度、取消。**所有 ZIP 下载都先通过 `/api/proxy?...`（后端返回的 `proxyUrl`）用 fetch 读取**，不能依赖上游 CORS。ZIP 内的元数据文本（如 `歌单名.txt` 或 `合集.txt`，含来源链接/抓取时间/音质）可选但推荐。
+  5. 浏览器 ZIP 打包：`public/assets/vendor/fflate.js` 已拷贝（ESM，`import { Zip, ZipPassThrough, ZipDeflate } from '/assets/vendor/fflate.js'`）。用 fflate 流式 `Zip` + `ZipPassThrough` 把多个文件按目录/文件名打包（音视频本身已压缩，用 store 不压缩），逐块写入；支持 File System Access API（`showSaveFilePicker`）时边下边写文件，不支持时回退到 Blob 下载（>1.5GB 时提示可能失败）。显示每个条目的进度、总进度、速度、取消。**ZIP 与下载任务的网易云音频条目先尝试后端返回的 `directUrl`（`/api/dl?...` 302 直连，为空则跳过），失败/非 2xx/返回 HTML 时回退 `proxyUrl`（`/api/proxy?...`）用 fetch 读取**；B 站与封面仍走代理，不能依赖上游 CORS。ZIP 内的元数据文本（如 `歌单名.txt` 或 `合集.txt`，含来源链接/抓取时间/音质）可选但推荐。
   6. 下载任务面板：每个浏览器下载/打包任务一条，状态（等待/下载中/打包中/完成/失败/取消）、进度条（用 `ef-progress` 或自绘 1px 细线 + 黄色填充）、速度、大小、取消按钮；完成后 `toast`。B 站 DASH 高清视频会把「视频轨 + 音频轨」作为两个文件放在同一 ZIP 目录里，并在 ZIP 的 `说明.txt` 里给出 ffmpeg 合并命令（`ffmpeg -i video.m4s -i audio.m4a -c copy out.mp4`）；单文件 MP4 用 `format=mp4`。
   7. 账号状态提示：工作台不展示账号/登录状态；`/api/config` 返回服务开关、默认音质/清晰度以及当前生效的公告 `announcement`（`null` 或 `{ title, content, updatedAt }`，不再返回 `hasAccount`）。
   8. 空状态/加载/错误都要有可读文案。
@@ -212,5 +230,18 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 8. **管理统计**：`/snapshot` 的 `totals` 仅统计请求区间 `[start, today]`，与前端「近 N 天 · 区间合计」一致；`actions` 与 `recent` 为全量聚合（actions 最多 30 行，recent 返回最近 50 条、保留 500 条）。日期按 Asia/Shanghai（UTC+8）切分，`daily` 补齐最近 `days` 天。
 9. **管理账号**：添加 B 站账号以 `biliNav` 的 `ok` 为判据；验证不会覆盖自定义显示名。`GET /api/admin/accounts` 返回 `AccountMeta`（含脱敏 `cookiePreview`），任何接口都不回显完整 Cookie。
 10. **限额**：网易云歌单/专辑前端一次最多选择 500 首（超出会提示）；B 站合集前端按所选条数逐个解析，未设固定上限；`/api/proxy` 与 `/api/img` 都只允许白名单域名。
-11. **前端直链**：歌曲卡与 B 站详情提供「直链」入口（打开/复制上游 CDN URL）；ZIP 打包与页面播放统一走 Worker 代理，避免跨域与 Referer 问题。
+11. **前端直链**：歌曲卡与 B 站详情提供「直链」入口（打开/复制上游 CDN URL）；页面播放与 B 站下载走 Worker 代理，避免跨域与 Referer 问题。网易云下载链路后来新增 302 直连（见文末「302 直连」修订）。
 12. **工作台界面（2026.12.17 调整）**：主工作台不展示管理后台入口、账号或登录状态；页头只保留版本与深浅切换，概览只显示服务启用状态与默认音质/清晰度，页脚只显示版本。移动端底部标签栏为 网易云 / B 站 / 打包 / 任务 / 设置 五项，移除「更多」抽屉。`/api/config` 不再返回 `admin` 与 `hasAccount`，但会返回当前公告；管理后台页面仍可通过 `/admin` 直接访问。
+
+---
+
+## 302 直连（2026.12.24 修订）
+
+网易云下载新增 302 直连（`/api/dl`），B 站不变。上文涉及下载链路的口径以本节为准：
+
+1. **设置**：`Settings.netease.direct`（默认 `false`）。`POST /api/admin/settings` 的 `netease.direct` 必须为 boolean，否则 400 `bad_settings`；`GET /api/admin/settings` 返回包含 `direct`。
+2. **配置下发**：`GET /api/config` 的 `services.netease` 增加 `direct` 布尔值。`direct` 关闭时 `/api/dl` 会 302 回 `/api/proxy`，下载行为与旧版一致。
+3. **directUrl 下发**：`/api/netease/url` 与 `/api/netease/urls` 的每个条目新增 `directUrl`（见上）。直连开关打开且 host 在 `music.126.net` 白名单内时为 `/api/dl?...`，否则为空字符串；`url` / `proxyUrl` / `playUrl` 不变。B 站接口不返回 `directUrl`。
+4. **下载策略（前端）**：网易云单文件下载与 ZIP 打包的音频条目先尝试 `directUrl`（302 到 CDN 直连），失败（网络错误、超时、非 2xx、返回 HTML）自动回退 `proxyUrl`（`/api/proxy`）；试听/播放、B 站全部、封面 `/api/img` 仍走代理。不要依赖上游 CORS，也不要给直连请求加自定义头。
+5. **统计**：`action='redirect'` 表示已成功发出 302 直连（`bytes: 0`，`detail` 为 `<kind>:<hostname>`），只记 `GET`；`downloads` 指标同时计入 `download` 与 `redirect`。直连关闭时的 302 回 `/api/proxy`、以及验签/校验失败均不计 `redirect`；回退后的 `/api/proxy` 仍按 `download` 统计。
+6. **不变**：`/api/proxy`、`/api/img` 的签名/白名单/流式转发逻辑与 `/api/netease/*` 的 `url` / `proxyUrl` / `playUrl` 字段语义均不变；B 站不启用直连。

@@ -20,6 +20,16 @@ export function isAllowedProxyHost(host: string, service: string): boolean {
   return false;
 }
 
+/**
+ * 302 直连白名单（专用，不复用 isAllowedProxyHost）：
+ * 网易云只放行音频 CDN 的 music.126.net；B 站暂不支持直连。
+ */
+export function isAllowedDirectHost(host: string, service: string): boolean {
+  const h = (host || '').toLowerCase();
+  if (service === 'netease') return hostMatches(h, ['music.126.net']);
+  return false;
+}
+
 export function isAllowedImageHost(host: string): boolean {
   return hostMatches(host.toLowerCase(), ['hdslb.com', '126.net', 'biliimg.com', 'bilivideo.com', 'bilivideo.cn']);
 }

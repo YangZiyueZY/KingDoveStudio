@@ -13,7 +13,8 @@
     "build:audio": "esbuild src/client/audio-convert.js --bundle --format=esm --minify --target=es2020 --legal-comments=inline --outfile=public/assets/vendor/audio-convert.js",
     "build:seo": "node tools/build-seo.mjs",
     "check:seo": "node tools/check-seo.mjs",
-    "check:seo:live": "node tools/check-seo-live.mjs"
+    "check:seo:live": "node tools/check-seo-live.mjs",
+    "check:redirect": "node tools/check-redirect.mjs"
   },
   "dependencies": {
     "@audio/decode-flac": "^2.0.0",

@@ -5,7 +5,7 @@
     <link>https://studio.sumuxi.cfd/</link>
     <description>KingDove Studio 使用指南与更新日志</description>
     <language>zh-CN</language>
-    <lastBuildDate>Wed, 23 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Fri, 25 Dec 2026 00:00:00 GMT</lastBuildDate>
     <atom:link href="https://studio.sumuxi.cfd/rss.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>网易云音乐解析指南：会员音质、专辑与歌单批量解析｜KingDove Studio</title>
@@ -13,13 +13,6 @@
       <guid isPermaLink="true">https://studio.sumuxi.cfd/guide/netease</guid>
       <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
       <description>KingDove Studio 网易云音乐解析与下载指南：歌曲、专辑与歌单批量解析，黑胶会员音质（需会员账号与对应音源）、试听、下载，浏览器内转换 MP3 / FLAC / WAV 或打成 ZIP。</description>
-    </item>
-    <item>
-      <title>哔哩哔哩视频解析指南：大会员高清、番剧解析与批量下载｜KingDove Studio</title>
-      <link>https://studio.sumuxi.cfd/guide/bilibili</link>
-      <guid isPermaLink="true">https://studio.sumuxi.cfd/guide/bilibili</guid>
-      <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
-      <description>KingDove Studio Bilibili（哔哩哔哩）视频解析与下载指南：支持 BV / av / 短链、番剧解析、合集批量，大会员高清视频解析（需账号具备大会员权限），MP4 / DASH 下载、浏览器重封装与字幕弹幕。</description>
     </item>
     <item>
       <title>歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio</title>
@@ -34,6 +27,20 @@
       <guid isPermaLink="true">https://studio.sumuxi.cfd/guide/netease-playlist</guid>
       <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
       <description>KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。</description>
+    </item>
+    <item>
+      <title>更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析</title>
+      <link>https://studio.sumuxi.cfd/changelog</link>
+      <guid isPermaLink="true">https://studio.sumuxi.cfd/changelog</guid>
+      <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
+      <description>KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、B 站 DASH 浏览器重封装与管理后台。</description>
+    </item>
+    <item>
+      <title>哔哩哔哩视频解析指南：大会员高清、番剧解析与批量下载｜KingDove Studio</title>
+      <link>https://studio.sumuxi.cfd/guide/bilibili</link>
+      <guid isPermaLink="true">https://studio.sumuxi.cfd/guide/bilibili</guid>
+      <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
+      <description>KingDove Studio Bilibili（哔哩哔哩）视频解析与下载指南：支持 BV / av / 短链、番剧解析、合集批量，大会员高清视频解析（需账号具备大会员权限），MP4 / DASH 下载、浏览器重封装与字幕弹幕。</description>
     </item>
     <item>
       <title>网易云音乐会员音质解析：无损、Hi-Res 与 SVIP 档位说明｜KingDove Studio</title>
@@ -55,13 +62,6 @@
       <guid isPermaLink="true">https://studio.sumuxi.cfd/guide/bilibili-vip</guid>
       <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
       <description>KingDove Studio B站大会员高清视频解析说明：1080P 高码率、60 帧、4K、HDR、杜比视界等档位的大会员权限说明，DASH 下载、浏览器重封装与 ffmpeg 合并。</description>
-    </item>
-    <item>
-      <title>更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析</title>
-      <link>https://studio.sumuxi.cfd/changelog</link>
-      <guid isPermaLink="true">https://studio.sumuxi.cfd/changelog</guid>
-      <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
-      <description>KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、B 站 DASH 浏览器重封装与管理后台。</description>
     </item>
   </channel>
 </rss>

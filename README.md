@@ -12,6 +12,7 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 - 音质档位：标准、极高、无损 FLAC、Hi-Res、高清环绕声、沉浸环绕声、超清母带、杜比全景声（取决于账号权益与曲目音源）。
 - 歌词、试听播放器（播放 / 暂停、进度拖动、上一首 / 下一首、顺序播放 / 单曲循环 / 随机播放、音量 / 静音、歌词同步）。
 - 单曲下载、歌单 / 专辑批量下载；MP3 / FLAC 可写入标题、歌手、专辑、歌词与封面；ZIP 可附歌词、封面与说明文件。
+- 下载与打包音频直连优先：管理后台开启「下载 302 直连」后，网易云音频条目优先经 `/api/dl` 302 跳转直接读取上游 CDN，失败、超时或返回 HTML 时自动回退 `/api/proxy`；该开关默认关闭，B 站与试听仍走代理。
 - 浏览器内格式转换：MP3 320 kbps、FLAC 24-bit、WAV 24-bit PCM，不上传音频。
 
 ### 哔哩哔哩
@@ -23,9 +24,9 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 
 ### 通用
 
-- **下载不落服务端**：接口返回上游直链，或带 HMAC 签名的 `/api/proxy` 转发链接（支持 Range）；由用户自行选择。
+- **下载不落服务端**：接口返回上游直链、带 HMAC 签名的 `/api/dl` 302 跳转链接（需开启直连开关）与 `/api/proxy` 转发链接（支持 Range）；网易云下载优先 302 直连、失败回退代理，B 站仍走代理；保存位置由用户选择。
 - **浏览器内 ZIP**：歌单、专辑、合集、多 P 批量打包，使用 `fflate` 流式生成；支持 File System Access API 时边下边写盘，否则回退 Blob 下载。
-- **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天）、最近解析任务检测、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、公告发布与下线。
+- **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天；流量为代理流量，网易云直连跳转按已发出 302 计数）、最近解析任务检测、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、网易云下载 302 直连开关、公告发布与下线。
 - **公告弹窗**：管理后台发布的公告会随 `/api/config` 返回，工作台每次进入时展示。
 - **视觉与交互**：终末地（endfield）风格主题、深浅双主题、移动端底部标签栏；无外部字体 / 图表 / 图标 CDN。
 
@@ -45,6 +46,7 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
   ├─ 静态页面（Workers Assets）：工作台 / 管理后台 / 指南 / SEO 页面
   └─ /api/* → Cloudflare Worker
         ├─ 网易云 / B 站解析、搜索与播放地址
+        ├─ /api/dl 网易云下载 302 直连跳转（开关关闭时 302 回 /api/proxy）
         ├─ /api/proxy 签名流式转发（支持 Range）
         ├─ 管理后台 API（HMAC 会话 Cookie）
         ├─ Workers KV：账号 Cookie、设置
@@ -53,7 +55,7 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 ```
 
 - 页面是静态 HTML，只有 `/api/*` 进入 Worker 运行时（`run_worker_first`）；内容页不消耗 Worker 请求额度。
-- Worker 没有持久磁盘，因此下载只做直链或带签名、带域名白名单的流式转发。
+- Worker 没有持久磁盘，因此下载只做直链、带签名与域名白名单的 302 跳转，或带签名、带域名白名单的流式转发。
 - SEO 元数据、结构化数据、sitemap 与 RSS 由 `seo/routes.mjs` 单一数据源生成。
 
 ## 快速开始
@@ -171,16 +173,17 @@ npm run typecheck
 
 ## 下载与浏览器处理
 
-Cloudflare Worker 没有持久磁盘，因此只提供两种交付方式：
+Cloudflare Worker 没有持久磁盘，因此只提供以下交付方式：
 
 1. **直链**：接口返回上游 CDN 原始地址；能否直接下载取决于上游 Referer / CORS 策略与网络环境。
-2. **Worker 转发**：返回带 HMAC 签名与过期时间（2 小时）的 `/api/proxy?...` 链接。Worker 校验签名与域名白名单后，带正确的 Referer / UA 流式转发，支持 Range，下载时附 `Content-Disposition`。
+2. **302 直连（网易云）**：开启管理后台「下载 302 直连」后，网易云接口会额外返回 `directUrl`（带 HMAC 签名与 2 小时过期时间的 `/api/dl?...`）。浏览器优先访问它，由 Worker 返回 302 跳转到上游 CDN，浏览器直接读取音频；直连首响应超过 12 秒、网络失败、返回非 2xx 或 HTML 时自动回退 `/api/proxy`。关闭开关时接口不返回 `directUrl`，全部走代理；B 站不提供 302 直连。
+3. **Worker 转发**：返回带 HMAC 签名与过期时间（2 小时）的 `/api/proxy?...` 链接。Worker 校验签名与域名白名单后，带正确的 Referer / UA 流式转发，支持 Range，下载时附 `Content-Disposition`。试听 / 播放、B 站与封面仍使用代理。
 
 ### ZIP 打包
 
-- 歌单 / 专辑：逐首取地址 → 通过代理流式读取 → 按「序号 - 歌名 - 歌手.扩展名」写入 ZIP；附带 `.lrc` 歌词（有译文时一并附上）、专辑 / 歌单封面、`covers/` 曲目封面与 `歌单信息.txt`。
+- 歌单 / 专辑：逐首取地址 → 网易云音频条目优先 302 直连、失败自动回退代理 → 按「序号 - 歌名 - 歌手.扩展名」写入 ZIP；附带 `.lrc` 歌词（有译文时一并附上）、专辑 / 歌单封面、`covers/` 曲目封面与 `歌单信息.txt`。
 - B 站合集 / 多 P：每个视频一个目录；DASH 高清为 `.video.m4s` + `.audio.m4a`，附 `说明.txt` 与 ffmpeg 合并命令。
-- 所有 ZIP 文件都通过 `/api/proxy` 读取（浏览器跨域与 Referer 限制使直链不能用于打包）；打包在浏览器内流式完成，Chrome / Edge 等支持 File System Access API 时边下边写盘，其他浏览器回退 Blob；ZIP 超过约 1.5GB 时可能失败。
+- 网易云音频条目在 ZIP 中同样优先 302 直连、失败自动回退 `/api/proxy`；B 站条目与封面仍经 `/api/proxy` / `/api/img` 读取。打包在浏览器内流式完成，Chrome / Edge 等支持 File System Access API 时边下边写盘，其他浏览器回退 Blob；ZIP 超过约 1.5GB 时可能失败。每个条目在 `zip.add` 前完成请求、校验与回退；一旦开始写入条目后失败则整包失败，不自动重试。
 
 ### 音频元数据与格式转换
 
@@ -255,7 +258,7 @@ BetterStudio/
 | 公共 | `GET /api/health`、`GET /api/config` |
 | 网易云 | `POST /api/netease/search`、`POST /api/netease/parse`、`POST /api/netease/url`、`POST /api/netease/urls`、`POST /api/netease/lyrics`、`GET /api/netease/lyric` |
 | 哔哩哔哩 | `POST /api/bilibili/resolve`、`GET /api/bilibili/playinfo`、`GET /api/bilibili/search`、`GET /api/bilibili/collections`、`GET /api/bilibili/subtitles`、`GET /api/bilibili/danmaku` |
-| 代理 | `GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
+| 代理 | `GET /api/dl`（网易云 302 直连，签名）、`GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
 | 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET/POST /api/admin/settings` |
 
 ## 已知限制
@@ -263,10 +266,10 @@ BetterStudio/
 - 需要 Cloudflare 账号；KV 命名空间需自行创建并填写 id。
 - 网易云高音质依赖会员 Cookie；无版权 / 无权限曲目不会伪造音源。
 - B 站 1080P+ / 4K / HDR / 杜比对账号与大会员有要求；游客通常只有 360P / 480P。单文件 MP4（durl）最高通常为 720P；1080P 及以上为 DASH，浏览器重封装支持 AVC + AAC，过大或编码不支持时请用 DASH 下载或 ffmpeg 合并。
-- 播放 / 下载受上游 CDN 策略影响；直链失败时请使用 Worker 转发。
+- 播放 / 下载受上游 CDN 策略影响；网易云下载直连失败会自动回退代理，B 站始终走代理；直链失效时请使用转发下载。
 - B 站 API 可能对 Cloudflare 出口触发 412 风控；配置 EdgeOne relay 可缓解，未配置或 relay 不可用时会回退直连。EdgeOne 预设域名在中国大陆的可达性可能受限，可按需绑定自定义域名与 HTTPS。
 - Worker 单次请求存在子请求与 CPU 时间限制；歌单最多 500 首、批量歌词 200 首，超出请分批；Workers 免费计划每次调用有 50 个子请求上限。
-- 用量统计按请求写入 Durable Object，只统计代理转发的字节数，不统计 CDN 直链下载。
+- 用量统计按请求写入 Durable Object：下载数包含 `download` 与 `redirect`（已发出的 302 直连跳转，bytes 记 0）；流量只统计代理转发的字节数，不统计 CDN 直链下载。
 - 需要登录态 / 大会员 / 会员权益的清晰度或音质，以账号实际权限与上游返回结果为准。
 
 ## 贡献

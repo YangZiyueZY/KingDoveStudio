@@ -36,9 +36,9 @@ export const ROUTES = [
     "kind": "home",
     "title": "KingDove Studio · 网易云音乐解析与哔哩哔哩视频解析工作台",
     "description": "KingDove Studio 工作台：网易云音乐解析与 Bilibili（哔哩哔哩）视频解析，支持歌单批量解析、专辑与番剧解析，在线试听、下载与浏览器内 ZIP 打包。",
-    "lastmod": "2026-12-23",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "weekly",
     "priority": 1.0,
     "inRss": false,
@@ -73,9 +73,9 @@ export const ROUTES = [
     "kind": "guide",
     "title": "网易云音乐解析指南：会员音质、专辑与歌单批量解析｜KingDove Studio",
     "description": "KingDove Studio 网易云音乐解析与下载指南：歌曲、专辑与歌单批量解析，黑胶会员音质（需会员账号与对应音源）、试听、下载，浏览器内转换 MP3 / FLAC / WAV 或打成 ZIP。",
-    "lastmod": "2026-12-23",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "monthly",
     "priority": 0.9,
     "inRss": true,
@@ -119,9 +119,9 @@ export const ROUTES = [
     "kind": "guide",
     "title": "歌单批量解析与 ZIP 打包指南：浏览器格式转换｜KingDove Studio",
     "description": "KingDove Studio 打包指南：网易云歌单批量解析、专辑与 B 站番剧 / 合集批量下载后的 ZIP 打包，文件命名、封面歌词写入与浏览器内 MP3 / FLAC / WAV 格式转换。",
-    "lastmod": "2026-12-23",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "monthly",
     "priority": 0.7,
     "inRss": true,
@@ -142,9 +142,9 @@ export const ROUTES = [
     "kind": "guide",
     "title": "网易云歌单批量解析与专辑解析指南｜KingDove Studio",
     "description": "KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。",
-    "lastmod": "2026-12-23",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "monthly",
     "priority": 0.8,
     "inRss": true,
@@ -234,9 +234,9 @@ export const ROUTES = [
     "kind": "faq",
     "title": "常见问题：网易云会员音质、B站大会员高清与解析失败｜KingDove Studio",
     "description": "KingDove Studio 常见问题：网易云音乐会员音质与 B 站大会员高清为什么未生效、视频解析失败、412 风控、Cookie 与隐私、歌单批量打包、格式转换和版权说明。",
-    "lastmod": "2026-12-23",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "monthly",
     "priority": 0.8,
     "inRss": false,
@@ -261,7 +261,7 @@ export const ROUTES = [
       },
       {
         "question": "「直链」和「转发下载」有什么区别？",
-        "answer": "直链是上游 CDN 地址，可能受网络环境、Referer 与 CORS 限制；转发下载通过本站签名的 /api/proxy 流式转发（2 小时过期），可在浏览器内直接保存或用于 ZIP 打包。ZIP 打包必须使用转发。"
+        "answer": "直链是上游 CDN 原始地址，不经过本站代理，可能受网络环境、Referer 与 CORS 限制；转发下载使用本站签名的链接（2 小时过期）。网易云下载与 ZIP 音频条目优先走 302 直连（/api/dl 跳转到上游 CDN，由浏览器直接读取），直连失败、超时或返回异常时自动回退 /api/proxy 由 Worker 流式转发；B 站条目仍走代理；试听与直链弹窗不变。"
       },
       {
         "question": "需要注册或登录本站吗？Cookie 存在哪里？",
@@ -269,11 +269,11 @@ export const ROUTES = [
       },
       {
         "question": "下载的文件会保存到服务器吗？",
-        "answer": "不会。站点没有持久磁盘：直链由你的浏览器向上游取文件，转发下载由 Worker 流式读取后立即发送，ZIP 打包与音频格式转换都在浏览器本地完成。"
+        "answer": "不会。站点没有持久磁盘：直链与网易云 302 直连由你的浏览器向上游取文件，回退代理时由 Worker 流式读取后立即发送，ZIP 打包与音频格式转换都在浏览器本地完成。"
       },
       {
         "question": "为什么 ZIP 打包失败或很慢？",
-        "answer": "ZIP 需要经代理读取全部文件并在浏览器中组装，速度受网络与设备性能影响。Chrome / Edge 支持边下边写盘；其他浏览器在内存中生成，超过约 1.5GB 可能失败。建议分批打包，或对单个大文件直接下载。"
+        "answer": "ZIP 需要读取全部文件并在浏览器中组装：网易云音频条目优先 302 直连、失败自动回退代理，B 站条目与封面仍经代理读取；速度受网络与设备性能影响。Chrome / Edge 支持边下边写盘；其他浏览器在内存中生成，超过约 1.5GB 可能失败。建议分批打包，或对单个大文件直接下载。"
       },
       {
         "question": "下载的音频可以再转成 MP3 吗？",
@@ -313,10 +313,10 @@ export const ROUTES = [
     "file": "changelog.html",
     "kind": "changelog",
     "title": "更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析",
-    "description": "KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、B 站 DASH 浏览器重封装与管理后台。",
-    "lastmod": "2026-12-23",
+    "description": "KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、B 站 DASH 浏览器重封装与管理后台。",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "weekly",
     "priority": 0.5,
     "inRss": true,

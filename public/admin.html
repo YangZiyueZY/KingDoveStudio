@@ -56,7 +56,7 @@
       <header class="login-intro">
         <p class="ef-eyebrow slash">KingDove Studio / Admin</p>
         <h1>管理后台</h1>
-        <p class="ef-lede">登录后管理网易云与 B 站账号、默认音质和服务开关，并查看最近的请求、下载与流量。</p>
+        <p class="ef-lede">登录后管理网易云与 B 站账号、默认音质和服务开关，并查看最近的请求、下载与代理流量。</p>
       </header>
       <section class="ef-panel login-panel" aria-labelledby="loginCardTitle">
         <form id="loginForm" class="ef-form login-form" novalidate>
@@ -285,6 +285,10 @@
                     <option value="jymaster">超清母带</option>
                     <option value="dolby">杜比全景声</option>
                   </select>
+                </label>
+                <label class="ef-setting">
+                  <span><b>下载 302 直连</b><small>默认关闭。开启后，网易云下载与 ZIP 音频条目优先由浏览器 302 直连上游 CDN；直连失败、超时或返回异常时自动回退代理。试听与直链弹窗仍走代理，B 站不受影响。</small></span>
+                  <input class="ef-switch" type="checkbox" role="switch" name="neteaseDirect">
                 </label>
               </fieldset>
               <fieldset class="sett-block" id="settingsFieldsetBili" disabled>

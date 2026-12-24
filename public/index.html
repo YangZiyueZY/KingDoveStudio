@@ -67,7 +67,7 @@
   <main class="bs-main" id="top">
     <header class="ef-head bs-head">
       <h1><span id="view-heading">网易云解析工作台</span> <small>Workbench</small></h1>
-      <p>KingDove Studio 工作台：网易云音乐与哔哩哔哩的搜索、解析、试听、下载与浏览器打包。下载经本站代理转发，ZIP 在浏览器内流式生成。</p>
+      <p>KingDove Studio 工作台：网易云音乐与哔哩哔哩的搜索、解析、试听、下载与浏览器打包。管理后台开启「下载 302 直连」后，网易云下载与打包音频优先 302 直连、失败自动回退 /api/proxy；B 站与试听仍走代理；ZIP 在浏览器内流式生成。</p>
     </header>
 
     <p class="ef-notice" id="config-notice" data-flag="配置" role="status" hidden></p>
@@ -313,7 +313,7 @@
             <button class="ef-btn go" type="button" id="pack-zip">ZIP 打包下载</button>
             <button class="ef-btn" type="button" id="pack-clear">清空清单</button>
           </p>
-          <p class="ef-field bs-hint">打包在浏览器内完成：支持直接保存文件的浏览器（Chrome / Edge）会先让你选保存位置并边下边写入；其余浏览器先在内存中生成 ZIP 再下载，超过 1.5GB 可能失败。ZIP 内所有文件都必须经 /api/proxy（Worker 转发）读取——浏览器跨域限制使直链不能用于打包。</p>
+          <p class="ef-field bs-hint">打包在浏览器内完成：支持直接保存文件的浏览器（Chrome / Edge）会先让你选保存位置并边下边写入；其余浏览器先在内存中生成 ZIP 再下载，超过 1.5GB 可能失败。网易云音频条目优先 302 直连（浏览器直接读取上游 CDN），直连失败或返回异常时自动回退 /api/proxy；封面仍经 /api/img。B 站条目仍经 /api/proxy（Worker 转发）读取。</p>
           <p class="ef-notice" id="pack-notice" data-flag="提示" role="status" hidden></p>
         </div>
       </section>
@@ -339,7 +339,7 @@
           <button class="ef-btn small" type="button" id="set-ne-reset">恢复默认</button>
         </div>
         <p class="ef-field bs-settings-status" id="set-ne-status" role="status" aria-live="polite"></p>
-        <p class="ef-field bs-hint">默认「原始格式」不转换。选择其他格式后，单曲「转发下载」和「逐文件下载选中」会在浏览器内解码并重新编码到所选格式。源文件已经是目标格式时会直接保存，不重复编码。ZIP 打包和「加入打包」仍保持原始格式。</p>
+        <p class="ef-field bs-hint">默认「原始格式」不转换。选择其他格式后，单曲「转发下载」和「逐文件下载选中」会在浏览器内解码并重新编码到所选格式。源文件已经是目标格式时会直接保存，不重复编码。ZIP 打包和「加入打包」仍保持原始格式。网易云下载音频优先 302 直连、失败自动回退 /api/proxy；试听仍走代理。</p>
         <p class="ef-field bs-hint">输出规格：MP3 320 kbps / FLAC 24-bit / WAV 24-bit PCM。MP3、FLAC 会写入标题、歌手、专辑、歌词与封面；WAV 不写入标签。首次转换会加载本地转换组件，文件较大或在移动端时可能需要等待。</p>
       </section>
     </div>
@@ -373,7 +373,7 @@
       <a href="/changelog">更新日志</a>
       <a href="/about">关于</a>
     </nav>
-    <div class="ef-field">下载经 /api/proxy 代理 · ZIP 打包与格式转换在浏览器内完成</div>
+    <div class="ef-field">网易云下载与 ZIP 音频直连优先、失败回退 /api/proxy · B 站仍走代理 · ZIP 打包与格式转换在浏览器内完成</div>
   </footer>
 
   <nav class="ef-tabbar bs-tabbar" aria-label="移动端主导航">

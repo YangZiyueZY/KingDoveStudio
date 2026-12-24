@@ -34,6 +34,16 @@ export async function signProxyUrl(env: Env, target: ProxyTarget): Promise<strin
   return `/api/proxy?${query.toString()}`;
 }
 
+/**
+ * 把签名代理链接换成同 query 的直连入口：/api/proxy? -> /api/dl?。
+ * 签名载荷不含 path，所以同一份 query 在 /api/dl 仍然验签通过；其余字符串原样返回。
+ */
+export function directUrlFromProxyUrl(proxyUrl: string): string {
+  if (proxyUrl === '/api/proxy') return '/api/dl';
+  if (proxyUrl.startsWith('/api/proxy?')) return `/api/dl${proxyUrl.slice('/api/proxy'.length)}`;
+  return proxyUrl;
+}
+
 export async function verifyProxyUrl(env: Env, url: URL): Promise<{
   url: string;
   service: 'netease' | 'bilibili';

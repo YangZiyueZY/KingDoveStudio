@@ -2,6 +2,7 @@ import type { Env } from './env';
 import { getSettings } from './store';
 import { errorResponse, fail, ok } from './lib/http';
 import { handleProxyRoutes } from './routes/proxy';
+import { handleDlRoutes } from './routes/dl';
 import { handleAdminRoutes } from './routes/admin';
 import { handleNeteaseRoutes } from './routes/netease';
 import { handleBilibiliRoutes } from './routes/bilibili';
@@ -37,6 +38,7 @@ export default {
               netease: {
                 enabled: settings.netease.enabled,
                 defaultLevel: settings.netease.defaultLevel,
+                direct: settings.netease.direct,
               },
               bilibili: {
                 enabled: settings.bilibili.enabled,
@@ -46,7 +48,7 @@ export default {
           }, { headers: { 'cache-control': 'no-store' } });
         }
 
-        const handlers = [handleProxyRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes];
+        const handlers = [handleProxyRoutes, handleDlRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes];
         for (const handler of handlers) {
           const response = await handler(request, env, ctx, url);
           if (response) return response;

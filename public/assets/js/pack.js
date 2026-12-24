@@ -72,14 +72,24 @@ function itemsSize(entries) {
 
 function buildNote(snapshot) {
   const files = snapshot.reduce((sum, item) => sum + item.entries.length, 0);
+  const services = new Set(snapshot.map((item) => item.service));
   const lines = [
     'KingDove Studio 打包说明',
     '生成时间：' + fmtDateTime(new Date()),
     '项目：' + snapshot.length + ' 项 / 文件：' + files + ' 个',
     '打包方式：ZIP（store 不压缩；音视频本身已压缩）',
-    '读取方式：ZIP 内所有文件均由浏览器通过本站 /api/proxy（Worker 转发）读取；直链受跨域（CORS）与 Referer 限制，不能用于打包。',
-    '',
   ];
+  // 读取方式按服务说明：只有网易云音频条目支持 302 直连优先；B 站与封面仍走代理。
+  if (services.has('netease')) {
+    lines.push('读取方式（网易云音频）：优先 302 直连（浏览器直接读取上游 CDN）；直连失败、超时或返回异常时自动回退本站 /api/proxy（Worker 转发）。封面仍经 /api/img。');
+  }
+  if (services.has('bilibili')) {
+    lines.push('读取方式（B 站）：仍全部通过本站 /api/proxy（Worker 转发）读取。');
+  }
+  if (!services.has('netease') && !services.has('bilibili')) {
+    lines.push('读取方式：ZIP 内文件均由浏览器通过本站 /api/proxy（Worker 转发）读取。');
+  }
+  lines.push('');
   snapshot.forEach((item, index) => {
     lines.push('【' + String(index + 1).padStart(2, '0') + '】' + item.title);
     lines.push('服务：' + serviceLabel(item.service));

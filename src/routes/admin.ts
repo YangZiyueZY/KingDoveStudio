@@ -372,7 +372,7 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       return fail('netease 设置格式不正确', 400, 'bad_settings');
     }
     const input = raw as Record<string, unknown>;
-    const next: { enabled?: boolean; defaultLevel?: NeteaseLevel } = {};
+    const next: { enabled?: boolean; defaultLevel?: NeteaseLevel; direct?: boolean } = {};
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') return fail('netease.enabled 必须为布尔值', 400, 'bad_settings');
       next.enabled = input.enabled;
@@ -382,6 +382,10 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
         return fail('不支持的默认音质档位', 400, 'bad_level');
       }
       next.defaultLevel = input.defaultLevel as NeteaseLevel;
+    }
+    if (input.direct !== undefined) {
+      if (typeof input.direct !== 'boolean') return fail('netease.direct 必须为布尔值', 400, 'bad_settings');
+      next.direct = input.direct;
     }
     patch.netease = next;
   }

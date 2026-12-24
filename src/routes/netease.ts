@@ -1,7 +1,8 @@
 import type { Env } from '../env';
 import { NETEASE_LEVELS, type NeteaseLevel } from '../types';
 import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
-import { signProxyUrl } from '../lib/sign';
+import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
+import { isAllowedDirectHost } from '../lib/proxy';
 import { recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
 import {
@@ -179,6 +180,22 @@ async function signAudioProxy(env: Env, url: string, filename: string, download 
   return signProxyUrl(env, { url, service: SERVICE, kind: 'audio', filename, download });
 }
 
+/**
+ * 直连开关打开且上游域名通过直连白名单时，把签名代理链接换成 /api/dl 链接；否则返回空字符串。
+ * 不改变 url / proxyUrl / playUrl，前端按 directUrl 非空先直连、失败再回退 proxyUrl。
+ */
+function directUrlFor(proxyUrl: string, upstreamUrl: string, directEnabled: boolean): string {
+  if (!directEnabled || !proxyUrl) return '';
+  let hostname = '';
+  try {
+    hostname = new URL(upstreamUrl).hostname;
+  } catch {
+    return '';
+  }
+  if (!isAllowedDirectHost(hostname, SERVICE)) return '';
+  return directUrlFromProxyUrl(proxyUrl);
+}
+
 async function mapLimit<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let cursor = 0;
@@ -248,12 +265,14 @@ async function handleUrl(request: Request, env: Env): Promise<HandlerResult> {
   const proxyUrl = await signAudioProxy(env, item.url, filename);
   // 试听走浏览器默认播放器：内联流（无 attachment 头），不强制下载。
   const playUrl = await signAudioProxy(env, item.url, filename, false);
+  const settings = await getSettings(env);
   const data: Record<string, unknown> = {
     id,
     level: actualLevel,
     url: item.url,
     proxyUrl,
     playUrl,
+    directUrl: directUrlFor(proxyUrl, item.url, settings.netease.direct === true),
     size: item.size,
     br: item.br,
     type,
@@ -270,6 +289,8 @@ async function handleUrls(request: Request, env: Env): Promise<HandlerResult> {
   const level = await resolveLevel(env, body.level);
   if (ids.length === 0) return { data: { level, items: [] }, detail: `0首 ${level}` };
   const results = await getNeteaseUrls(env, cookie, ids, level);
+  const settings = await getSettings(env);
+  const directEnabled = settings.netease.direct === true;
   const items = await Promise.all(
     results.map(async (item: NeteaseUrlItem) => {
       const type = item.type || '';
@@ -279,6 +300,7 @@ async function handleUrls(request: Request, env: Env): Promise<HandlerResult> {
         id: item.id,
         url,
         proxyUrl,
+        directUrl: directUrlFor(proxyUrl, url, directEnabled),
         size: item.size,
         br: item.br,
         type,

@@ -79,7 +79,7 @@ function makeStats() {
         for (const r of rows) {
           const d = byDay.get(dayOf(r.ts));
           if (d) {
-            d.requests++; if (!r.ok) d.errors++; if (r.action === 'download') d.downloads++; d.bytes += r.bytes;
+            d.requests++; if (!r.ok) d.errors++; if (r.action === 'download' || r.action === 'redirect') d.downloads++; d.bytes += r.bytes;
             if (r.service === 'netease') d.netease++; if (r.service === 'bilibili') d.bilibili++; if (r.service === 'proxy') d.proxy++;
           }
           const key = r.service + '|' + r.action;

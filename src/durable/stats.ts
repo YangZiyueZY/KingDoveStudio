@@ -205,7 +205,7 @@ export class Stats implements DurableObject {
            proxy = proxy + excluded.proxy`,
         day,
         okFlag ? 0 : 1,
-        action === 'download' ? 1 : 0,
+        action === 'download' || action === 'redirect' ? 1 : 0,
         bytes,
         service === 'netease' ? 1 : 0,
         service === 'bilibili' ? 1 : 0,

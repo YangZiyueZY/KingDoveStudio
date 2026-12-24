@@ -29,6 +29,7 @@ const BILI_QN_LABEL = {
 const SERVICE_LABEL = { netease: '网易云', bilibili: 'B 站', proxy: '代理' };
 const ACCOUNT_LABEL = { netease: '网易云', bilibili: 'B 站' };
 const ACCOUNT_SP = { netease: '网易云', bilibili: ' B 站' };
+const ACTION_LABEL = { redirect: '直连跳转（已发出）' };
 const DIALOG_IDS = ['qrDialog', 'renameDialog', 'confirmDialog'];
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -44,6 +45,9 @@ function esc(value) {
 function num(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
+}
+function actionLabel(action) {
+  return ACTION_LABEL[action] || action || '—';
 }
 function pad2(n) {
   return n < 10 ? '0' + n : String(n);
@@ -524,15 +528,15 @@ function renderActions(actions) {
     const errs = num(a && a.errors);
     return '<tr>' +
       '<td class="nowrap">' + esc(SERVICE_LABEL[a && a.service] || (a && a.service) || '—') + '</td>' +
-      '<td><code>' + esc((a && a.action) || '—') + '</code></td>' +
+      '<td><code>' + esc(actionLabel(a && a.action)) + '</code></td>' +
       '<td class="num">' + fmtNum(a && a.count) + '</td>' +
       '<td class="num">' + (errs > 0 ? '<span class="num-flag">' + fmtNum(errs) + '</span>' : '0') + '</td>' +
       '<td class="num hide-sm">' + esc(formatBytes(a && a.bytes)) + '</td>' +
       '</tr>';
   }).join('');
   return '<div class="ef-table-wrap"><table class="ef-table">' +
-    '<caption class="sr-only">按服务和动作汇总的请求、失败与流量</caption>' +
-    '<thead><tr><th>服务</th><th>动作</th><th class="num">次数</th><th class="num">失败</th><th class="num hide-sm">流量</th></tr></thead>' +
+    '<caption class="sr-only">按服务和动作汇总的请求、失败与代理流量</caption>' +
+    '<thead><tr><th>服务</th><th>动作</th><th class="num">次数</th><th class="num">失败</th><th class="num hide-sm">代理流量</th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table></div>';
 }
 
@@ -547,7 +551,7 @@ function renderRecent(recent) {
     return '<tr>' +
       '<td class="nowrap">' + esc(fmtTs(item.ts)) + '</td>' +
       '<td class="nowrap hide-sm">' + esc(SERVICE_LABEL[item.service] || item.service || '—') + '</td>' +
-      '<td><code>' + esc(item.action || '—') + '</code></td>' +
+      '<td><code>' + esc(actionLabel(item.action)) + '</code></td>' +
       '<td class="nowrap">' + (ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>') + '</td>' +
       '<td class="num nowrap hide-sm">' + esc(fmtMs(item.ms)) + '</td>' +
       '<td class="detail-cell">' + esc(detail) + '</td>' +
@@ -561,7 +565,7 @@ function renderRecent(recent) {
       '<div class="recent-line"><time class="ef-field">' + esc(fmtTs(item.ts)) + '</time>' +
         (ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>') +
       '</div>' +
-      '<div class="recent-line"><b class="recent-act"><code>' + esc(item.action || '—') + '</code></b>' +
+      '<div class="recent-line"><b class="recent-act"><code>' + esc(actionLabel(item.action)) + '</code></b>' +
         '<span class="ef-field">' + esc(SERVICE_LABEL[item.service] || item.service || '—') + ' │ ' + esc(fmtMs(item.ms)) + '</span>' +
       '</div>' +
       '<p class="recent-detail">' + esc(detail) + '</p>' +
@@ -587,8 +591,8 @@ function dailyTableHtml(daily) {
       '</tr>';
   }).join('');
   return '<table class="ef-table">' +
-    '<caption class="sr-only">每日请求、失败、下载与流量</caption>' +
-    '<thead><tr><th>日期</th><th class="num">请求</th><th class="num">失败</th><th class="num">下载</th><th class="num">流量</th></tr></thead>' +
+    '<caption class="sr-only">每日请求、失败、下载与代理流量</caption>' +
+    '<thead><tr><th>日期</th><th class="num">请求</th><th class="num">失败</th><th class="num">下载</th><th class="num">代理流量</th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table>';
 }
 
@@ -668,11 +672,11 @@ function renderOverview() {
   const todayFigs = figureHtml('今日请求', fmtNum(tReq), false) +
     figureHtml('今日失败', fmtNum(tErr), tErr > 0) +
     figureHtml('今日下载', fmtNum(tDl), false) +
-    figureHtml('今日流量', formatBytes(tBytes), false);
+    figureHtml('今日代理流量', formatBytes(tBytes), false);
   const rangeFigs = figureHtml('区间请求', fmtNum(rReq), false) +
     figureHtml('区间失败', fmtNum(rErr), rErr > 0) +
     figureHtml('区间下载', fmtNum(rDl), false) +
-    figureHtml('区间流量', formatBytes(rBytes), false);
+    figureHtml('区间代理流量', formatBytes(rBytes), false);
 
   const actions = Array.isArray(snap.actions) ? snap.actions : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
@@ -916,7 +920,7 @@ function setTrendActive(index) {
   const readout = $('#trendReadout');
   if (readout) {
     readout.textContent = fmtDay(d.day) + ' │ 请求 ' + fmtNum(d.requests) + ' │ 失败 ' + fmtNum(d.errors) +
-      ' │ 下载 ' + fmtNum(d.downloads) + ' │ 流量 ' + formatBytes(d.bytes);
+      ' │ 下载 ' + fmtNum(d.downloads) + ' │ 代理流量 ' + formatBytes(d.bytes);
   }
 }
 
@@ -1719,7 +1723,8 @@ function normalizeSettings(data) {
     site: d.site && typeof d.site === 'object' ? d.site : {},
     netease: {
       enabled: ne.enabled !== false,
-      defaultLevel: typeof ne.defaultLevel === 'string' && ne.defaultLevel ? ne.defaultLevel : 'lossless'
+      defaultLevel: typeof ne.defaultLevel === 'string' && ne.defaultLevel ? ne.defaultLevel : 'lossless',
+      direct: ne.direct === true
     },
     bilibili: {
       enabled: bl.enabled !== false,
@@ -1755,9 +1760,11 @@ function fillSettingsForm(settings) {
   if (!form || !settings) return;
   const neEnabled = form.querySelector('[name="neteaseEnabled"]');
   const neLevel = form.querySelector('[name="neteaseLevel"]');
+  const neDirect = form.querySelector('[name="neteaseDirect"]');
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
   if (neEnabled) neEnabled.checked = !!settings.netease.enabled;
+  if (neDirect) neDirect.checked = !!settings.netease.direct;
   if (neLevel) {
     ensureSelectValue(neLevel, settings.netease.defaultLevel,
       NETEASE_LEVEL_LABEL[settings.netease.defaultLevel] || settings.netease.defaultLevel);
@@ -1828,6 +1835,7 @@ async function onSettingsSubmit(event) {
   const notice = $('#settingsError');
   const neEnabled = form.querySelector('[name="neteaseEnabled"]');
   const neLevel = form.querySelector('[name="neteaseLevel"]');
+  const neDirect = form.querySelector('[name="neteaseDirect"]');
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
   hideNotice(notice);
@@ -1850,7 +1858,7 @@ async function onSettingsSubmit(event) {
     const data = await api('/api/admin/settings', {
       method: 'POST',
       body: {
-        netease: { enabled: !!(neEnabled && neEnabled.checked), defaultLevel: level },
+        netease: { enabled: !!(neEnabled && neEnabled.checked), defaultLevel: level, direct: !!(neDirect && neDirect.checked) },
         bilibili: { enabled: !!(blEnabled && blEnabled.checked), defaultQn: qn }
       }
     });

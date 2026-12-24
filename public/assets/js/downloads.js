@@ -1,5 +1,6 @@
 // 浏览器下载与 ZIP 打包任务队列。
-// - 文件下载与打包都走 fetch(proxyUrl) 流式读取，经 /api/proxy 代理，不依赖上游 CORS。
+// - 文件下载与打包都流式读取响应：默认 fetch(proxyUrl) 经 /api/proxy 代理，不依赖上游 CORS。
+// - 条目带 directUrl 时（网易云音频）优先访问 302 直连地址，失败/超时/返回 HTML 自动回退代理；B 站仍只走代理。
 // - 支持 File System Access API 时边下边写入选定文件/目录；不支持时回退到 Blob 下载。
 // - ZIP 用 /assets/vendor/fflate.js 的 Zip + ZipPassThrough 流式写入（store 不压缩，音视频本身已压缩）。
 import { Zip, ZipPassThrough } from '/assets/vendor/fflate.js';
@@ -138,6 +139,71 @@ async function responseError(response) {
     /* 不是 JSON：退回 HTTP 状态 */
   }
   return 'HTTP ' + response.status;
+}
+
+// ---------- 直连优先 / 代理回退 ----------
+
+const DIRECT_FIRST_TIMEOUT_MS = 12000;
+
+// 把外部取消信号联动到直连请求自己的 controller，用来区分“用户取消”与“首响应超时”。
+function linkAbortSignal(signal, controller) {
+  if (!signal) return () => {};
+  if (signal.aborted) {
+    controller.abort();
+    return () => {};
+  }
+  const onAbort = () => controller.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  return () => signal.removeEventListener('abort', onAbort);
+}
+
+async function cancelBody(response) {
+  try {
+    if (response && response.body) await response.body.cancel();
+  } catch (error) {
+    /* 响应体已结束或不可取消，不影响回退 */
+  }
+}
+
+// 直连（302 后的 CDN 地址）优先，只有拿到成功响应才返回。
+// - directUrl 为空或与 proxyUrl 相同时直接走 proxy，保持旧行为（B 站条目即如此）。
+// - 直连首响应 12 秒超时；超时或网络失败回退 proxy，不当作“用户取消”。
+// - 外部 signal 取消时直接抛 AbortError，不回退。
+// - 直连非 2xx 或返回 text/html（错误页）时先 cancel 响应体再回退。
+// - 不加自定义请求头、不改 credentials、不使用 no-cors、不加 Range。
+// - proxy 响应原样返回（含非 2xx），由调用方沿用 responseError 逻辑并保留各自的错误前缀。
+export async function fetchWithDirectFallback({ directUrl = '', proxyUrl, signal, timeoutMs = DIRECT_FIRST_TIMEOUT_MS } = {}) {
+  const direct = typeof directUrl === 'string' ? directUrl : '';
+  const proxy = proxyUrl;
+  if (direct && direct !== proxy) {
+    const controller = new AbortController();
+    const unlink = linkAbortSignal(signal, controller);
+    const timer = setTimeout(() => controller.abort(), Math.max(1, Number(timeoutMs) || DIRECT_FIRST_TIMEOUT_MS));
+    let response = null;
+    try {
+      response = await fetch(direct, {
+        credentials: 'same-origin',
+        referrerPolicy: 'no-referrer',
+        signal: controller.signal,
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      unlink();
+      if (signal && signal.aborted) throw abortError();
+      // 首响应超时或网络失败：继续下面的 proxy 回退
+    }
+    if (response) {
+      clearTimeout(timer);
+      const type = String(response.headers.get('content-type') || '').toLowerCase();
+      if (response.ok && type.indexOf('text/html') < 0) {
+        // 直连成功：保留外部 signal 与 controller 的联动，流式读取期间用户取消仍能中断请求。
+        return response;
+      }
+      await cancelBody(response);
+      unlink();
+    }
+  }
+  return fetch(proxy, { credentials: 'same-origin', signal });
 }
 
 function touchSpeed(task) {
@@ -336,7 +402,7 @@ export function cancelTask(id) {
 
 // ---------- 单文件下载 ----------
 
-export async function startFileTask({ title, filename, url, size = 0, tag = null, transform = null }) {
+export async function startFileTask({ title, filename, url, directUrl = '', size = 0, tag = null, transform = null }) {
   if (!url) {
     toast('没有可用的下载地址', 2400);
     return null;
@@ -356,35 +422,37 @@ export async function startFileTask({ title, filename, url, size = 0, tag = null
     toast('文件超过 1.5GB，浏览器内存模式可能失败；建议用 Chrome / Edge 选择保存位置。', 4800);
   }
   if (typeof transform === 'function') {
-    runTransformedFileTask(task, url, picked, tag, transform).catch((error) => failTask(task, error));
+    runTransformedFileTask(task, url, picked, tag, transform, directUrl).catch((error) => failTask(task, error));
   } else {
-    runFileTask(task, url, picked, tag).catch((error) => failTask(task, error));
+    runFileTask(task, url, picked, tag, directUrl).catch((error) => failTask(task, error));
   }
   return task;
 }
 
-async function runFileTask(task, url, picked, tag) {
+async function runFileTask(task, url, picked, tag, directUrl) {
   const controller = new AbortController();
   task.controller = controller;
   task.status = 'running';
   const entry = task.entries[0];
   entry.status = 'running';
   emit();
-  const sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
-  const writeChunk = async (value) => {
-    if (task._cancel) throw abortError();
-    if (!value || !value.length) return;
-    await sink.write(value);
-    entry.loaded += value.length;
-    recompute(task);
-    touchSpeed(task);
-    emitSoon();
-  };
+  let sink = null;
   try {
-    const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
+    const response = await fetchWithDirectFallback({ directUrl, proxyUrl: url, signal: controller.signal });
     if (!response.ok) throw new Error('下载失败：' + await responseError(response));
     const headerLen = Number(response.headers.get('content-length') || 0);
     if (headerLen > 0) entry.total = headerLen;
+    // 拿到成功响应后才创建目标文件；此前失败不会留下空文件，也不会提前占用保存位置。
+    sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
+    const writeChunk = async (value) => {
+      if (task._cancel) throw abortError();
+      if (!value || !value.length) return;
+      await sink.write(value);
+      entry.loaded += value.length;
+      recompute(task);
+      touchSpeed(task);
+      emitSoon();
+    };
     const options = { filename: task.filename, tag, signal: controller.signal };
     if (response.body) {
       if (tag) {
@@ -428,7 +496,7 @@ async function runFileTask(task, url, picked, tag) {
     task.progress = 1;
     toast('已下载：' + task.filename, 2400);
   } catch (error) {
-    await sink.abort();
+    if (sink) await sink.abort();
     if (task._cancel || (error && error.name === 'AbortError')) {
       entry.status = 'cancelled';
       task.status = 'cancelled';
@@ -453,25 +521,16 @@ async function runFileTask(task, url, picked, tag) {
 }
 
 // 带浏览器本地转换的单文件下载：先拉源文件，转换，再按目标文件名写入并套用标签。
-async function runTransformedFileTask(task, url, picked, tag, transform) {
+async function runTransformedFileTask(task, url, picked, tag, transform, directUrl) {
   const controller = new AbortController();
   task.controller = controller;
   task.status = 'running';
   const entry = task.entries[0];
   entry.status = 'running';
   emit();
-  const sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
-  const writeChunk = async (value) => {
-    if (task._cancel) throw abortError();
-    if (!value || !value.length) return;
-    await sink.write(value);
-    entry.loaded += value.length;
-    recompute(task);
-    touchSpeed(task);
-    emitSoon();
-  };
+  let sink = null;
   try {
-    const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
+    const response = await fetchWithDirectFallback({ directUrl, proxyUrl: url, signal: controller.signal });
     if (!response.ok) throw new Error('下载失败：' + await responseError(response));
     const sourceBlob = await readResponseBlob(response, (loaded, total) => {
       if (total > 0) entry.total = total;
@@ -501,6 +560,17 @@ async function runTransformedFileTask(task, url, picked, tag, transform) {
     entry.total = outBlob.size;
     recompute(task);
     emitSoon();
+    // 源文件已完整取回且转换成功，即将写入时才创建目标文件。
+    sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
+    const writeChunk = async (value) => {
+      if (task._cancel) throw abortError();
+      if (!value || !value.length) return;
+      await sink.write(value);
+      entry.loaded += value.length;
+      recompute(task);
+      touchSpeed(task);
+      emitSoon();
+    };
     const body = typeof outBlob.stream === 'function' ? outBlob.stream() : new Response(outBlob).body;
     await writeBodyToSink(body, writeChunk, { filename: task.filename, tag, signal: controller.signal });
     if (task._cancel) throw abortError();
@@ -514,7 +584,7 @@ async function runTransformedFileTask(task, url, picked, tag, transform) {
     task.progress = 1;
     toast('已下载：' + task.filename, 2400);
   } catch (error) {
-    await sink.abort();
+    if (sink) await sink.abort();
     if (task._cancel || (error && error.name === 'AbortError')) {
       entry.status = 'cancelled';
       task.status = 'cancelled';
@@ -593,6 +663,19 @@ export async function startFilesTask({ title, prepare }) {
 async function runFilesTask(task, picked, prepare) {
   const controller = new AbortController();
   task.controller = controller;
+  // 目标文件（目录内的文件句柄或 Blob sink）延迟到拿到成功响应后再创建。
+  const openSink = async (name) => {
+    if (picked.mode === 'dir') {
+      const handle = await picked.handle.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      return {
+        async write(chunk) { await writable.write(chunk); },
+        async close() { await writable.close(); },
+        async abort() { try { await writable.abort(); } catch (error) { /* 已关闭或失败 */ } },
+      };
+    }
+    return blobSink(name);
+  };
   try {
     const prepared = await prepare({ task, signal: controller.signal });
     if (task._cancel) throw abortError();
@@ -616,35 +699,25 @@ async function runFilesTask(task, picked, prepare) {
       const ui = task.entries[i];
       ui.status = 'running';
       emitSoon();
-      let sink;
-      if (picked.mode === 'dir') {
-        const handle = await picked.handle.getFileHandle(ui.name, { create: true });
-        const writable = await handle.createWritable();
-        sink = {
-          async write(chunk) { await writable.write(chunk); },
-          async close() { await writable.close(); },
-          async abort() { try { await writable.abort(); } catch (error) { /* ignore */ } },
-        };
-      } else {
-        sink = blobSink(ui.name);
-      }
+      let sink = null;
+      const writeChunk = async (value) => {
+        if (task._cancel) throw abortError();
+        if (!value || !value.length) return;
+        await sink.write(value);
+        ui.loaded += value.length;
+        recompute(task);
+        touchSpeed(task);
+        emitSoon();
+      };
       try {
-        const writeChunk = async (value) => {
-          if (task._cancel) throw abortError();
-          if (!value || !value.length) return;
-          await sink.write(value);
-          ui.loaded += value.length;
-          recompute(task);
-          touchSpeed(task);
-          emitSoon();
-        };
         if (file.text !== undefined) {
+          sink = await openSink(ui.name);
           const bytes = new TextEncoder().encode(String(file.text));
           await sink.write(bytes);
           ui.total = bytes.length;
           ui.loaded = bytes.length;
         } else if (typeof file.transform === 'function') {
-          const response = await fetch(file.url, { signal: controller.signal, credentials: 'same-origin' });
+          const response = await fetchWithDirectFallback({ directUrl: file.directUrl, proxyUrl: file.url, signal: controller.signal });
           if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
           const sourceBlob = await readResponseBlob(response, (loaded, total) => {
             if (total > 0) ui.total = total;
@@ -676,11 +749,13 @@ async function runFilesTask(task, picked, prepare) {
           ui.total = outBlob.size;
           recompute(task);
           emitSoon();
+          sink = await openSink(ui.name);
           const body = typeof outBlob.stream === 'function' ? outBlob.stream() : new Response(outBlob).body;
           await writeBodyToSink(body, writeChunk, { filename: ui.name, tag: file.tag, signal: controller.signal });
         } else {
-          const response = await fetch(file.url, { signal: controller.signal, credentials: 'same-origin' });
+          const response = await fetchWithDirectFallback({ directUrl: file.directUrl, proxyUrl: file.url, signal: controller.signal });
           if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
+          sink = await openSink(ui.name);
           const headerLen = Number(response.headers.get('content-length') || 0);
           if (headerLen > 0) ui.total = headerLen;
           const options = { filename: file.name, tag: file.tag, signal: controller.signal };
@@ -721,7 +796,7 @@ async function runFilesTask(task, picked, prepare) {
         ui.loaded = ui.total;
         ui.status = 'done';
       } catch (error) {
-        await sink.abort();
+        if (sink) await sink.abort();
         if (!task._cancel && file.optional) {
           ui.status = 'skipped';
           ui.loaded = 0;
@@ -770,8 +845,9 @@ async function runFilesTask(task, picked, prepare) {
 
 // ---------- ZIP 打包 ----------
 
-// prepare({ task, signal }) 在保存位置确定后执行，返回 { entries: [{ name, url?, size?, text? }] }。
-// 文件条目用 fetch(url) 流向 ZipPassThrough；text 条目直接写入（用于 说明.txt 等）。
+// prepare({ task, signal }) 在保存位置确定后执行，返回 { entries: [{ name, url?, directUrl?, size?, text? }] }。
+// 文件条目优先 fetch(directUrl)（网易云音频），失败/超时/返回 HTML 回退 fetch(url)，校验通过后才 add 到 ZIP；
+// text 条目直接写入（用于 说明.txt 等）。
 export async function startZipTask({ title, filename, prepare }) {
   const picked = await pickFile(filename);
   if (!picked) return null;
@@ -849,7 +925,8 @@ async function runZipTask(task, picked, prepare) {
         } else {
           const url = src.url || '';
           if (!url) throw new Error(ui.name + '：缺少下载地址');
-          const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
+          // 必须在 zip.add(pass) 之前完成请求、校验与回退；一旦开始写入条目，失败就保持整包失败，不重试。
+          const response = await fetchWithDirectFallback({ directUrl: src.directUrl, proxyUrl: url, signal: controller.signal });
           if (!response.ok) throw new Error(ui.name + '：' + await responseError(response));
           const headerLen = Number(response.headers.get('content-length') || 0);
           if (headerLen > 0) ui.total = headerLen;
