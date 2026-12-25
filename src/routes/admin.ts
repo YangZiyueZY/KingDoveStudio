@@ -395,7 +395,7 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       return fail('bilibili 设置格式不正确', 400, 'bad_settings');
     }
     const input = raw as Record<string, unknown>;
-    const next: { enabled?: boolean; defaultQn?: number } = {};
+    const next: { enabled?: boolean; defaultQn?: number; proxyUrl?: string } = {};
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') return fail('bilibili.enabled 必须为布尔值', 400, 'bad_settings');
       next.enabled = input.enabled;
@@ -405,6 +405,41 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
         return fail('defaultQn 必须为正整数', 400, 'bad_qn');
       }
       next.defaultQn = input.defaultQn;
+    }
+    if (input.proxyUrl !== undefined) {
+      if (typeof input.proxyUrl !== 'string') return fail('bilibili.proxyUrl 必须为文本', 400, 'bad_settings');
+      const rawUrl = input.proxyUrl.trim();
+      if (rawUrl.length > 300) return fail('B 站下载代理接口不能超过 300 个字符', 400, 'bad_proxy_url');
+      if (rawUrl) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          return fail('B 站下载代理接口不是合法的 URL', 400, 'bad_proxy_url');
+        }
+        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+          return fail('B 站下载代理接口只支持 http(s) 地址', 400, 'bad_proxy_url');
+        }
+        if (parsedUrl.username || parsedUrl.password) {
+          return fail('B 站下载代理接口不能包含用户名或密码', 400, 'bad_proxy_url');
+        }
+        if (parsedUrl.search || parsedUrl.hash) {
+          return fail('B 站下载代理接口不能包含查询参数或锚点', 400, 'bad_proxy_url');
+        }
+        const pathSuffix = parsedUrl.pathname.replace(/\/+$/, '');
+        if (pathSuffix) {
+          if (pathSuffix === '/api/proxy' || pathSuffix === '/api/issue') {
+            // 允许直接粘贴完整接口地址，存储时还原为 Worker 根地址。
+            parsedUrl.pathname = '/';
+          } else {
+            return fail('B 站下载代理接口只填写 Worker 根地址（如 https://example.workers.dev）', 400, 'bad_proxy_url');
+          }
+        }
+        // 统一去掉末尾斜杠，运行时再拼接 /api/issue 与 /api/proxy。
+        next.proxyUrl = parsedUrl.toString().replace(/\/+$/, '');
+      } else {
+        next.proxyUrl = '';
+      }
     }
     patch.bilibili = next;
   }

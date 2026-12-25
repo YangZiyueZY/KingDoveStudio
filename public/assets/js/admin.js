@@ -1997,7 +1997,8 @@ function normalizeSettings(data) {
     },
     bilibili: {
       enabled: bl.enabled !== false,
-      defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80
+      defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80,
+      proxyUrl: typeof bl.proxyUrl === 'string' ? bl.proxyUrl : ''
     },
     announcement: {
       title: typeof an.title === 'string' ? an.title : '',
@@ -2032,6 +2033,7 @@ function fillSettingsForm(settings) {
   const neDirect = form.querySelector('[name="neteaseDirect"]');
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
+  const blProxyUrl = form.querySelector('[name="bilibiliProxyUrl"]');
   if (neEnabled) neEnabled.checked = !!settings.netease.enabled;
   if (neDirect) neDirect.checked = !!settings.netease.direct;
   if (neLevel) {
@@ -2043,6 +2045,7 @@ function fillSettingsForm(settings) {
     ensureSelectValue(blQn, String(settings.bilibili.defaultQn),
       BILI_QN_LABEL[settings.bilibili.defaultQn] || ('qn ' + settings.bilibili.defaultQn));
   }
+  if (blProxyUrl) blProxyUrl.value = typeof settings.bilibili.proxyUrl === 'string' ? settings.bilibili.proxyUrl : '';
 }
 
 async function loadSettings() {
@@ -2107,9 +2110,11 @@ async function onSettingsSubmit(event) {
   const neDirect = form.querySelector('[name="neteaseDirect"]');
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
+  const blProxyUrl = form.querySelector('[name="bilibiliProxyUrl"]');
   hideNotice(notice);
   const level = neLevel ? neLevel.value : '';
   const qn = blQn ? Number(blQn.value) : NaN;
+  const proxyUrl = blProxyUrl ? String(blProxyUrl.value || '').trim() : '';
   if (!Object.prototype.hasOwnProperty.call(NETEASE_LEVEL_LABEL, level)) {
     showNotice(notice, '请选择有效的默认音质。', '出错');
     if (neLevel) neLevel.focus();
@@ -2120,15 +2125,34 @@ async function onSettingsSubmit(event) {
     if (blQn) blQn.focus();
     return;
   }
+  if (proxyUrl) {
+    let validProxyUrl = false;
+    if (proxyUrl.length <= 300) {
+      try {
+        const parsed = new URL(proxyUrl);
+        validProxyUrl = (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+      } catch (error) {
+        validProxyUrl = false;
+      }
+    }
+    if (!validProxyUrl) {
+      showNotice(notice, 'B 站下载代理接口需要填写 http(s) 地址，不能包含用户名、密码、查询参数或锚点。', '出错');
+      if (blProxyUrl) blProxyUrl.focus();
+      return;
+    }
+  }
   if (button.getAttribute('aria-busy') === 'true') return;
   button.setAttribute('aria-busy', 'true');
+  const bilibiliSettings = { enabled: !!(blEnabled && blEnabled.checked), defaultQn: qn };
+  if (blProxyUrl) bilibiliSettings.proxyUrl = proxyUrl;
   let done = false;
   try {
     const data = await api('/api/admin/settings', {
       method: 'POST',
       body: {
         netease: { enabled: !!(neEnabled && neEnabled.checked), defaultLevel: level, direct: !!(neDirect && neDirect.checked) },
-        bilibili: { enabled: !!(blEnabled && blEnabled.checked), defaultQn: qn }
+        bilibili: bilibiliSettings
       }
     });
     state.settings = normalizeSettings(data);

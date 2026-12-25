@@ -319,6 +319,10 @@
                     <option value="16">360P 流畅</option>
                   </select>
                 </label>
+                <label class="ef-setting sett-url">
+                  <span><b>B 站下载代理接口</b><small>可留空。填写独立部署的 B 站下载代理 Worker 根地址（以 /api/proxy 结尾的完整接口地址会自动还原；源码见项目 bili-proxy/）后，B 站视频、音频与字幕的代理下载链接由该 Worker 提供；留空或调用失败时回退本站 /api/proxy。</small></span>
+                  <input class="sett-url-input" type="url" name="bilibiliProxyUrl" maxlength="300" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://betterstudio-bili-proxy.example.workers.dev" aria-label="B 站下载代理接口">
+                </label>
               </fieldset>
               <p class="ef-notice" id="settingsError" data-flag="出错" role="alert" hidden></p>
               <p class="ef-actions">

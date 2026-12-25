@@ -491,6 +491,12 @@ html { scrollbar-color: var(--ef-rule) transparent; }
   min-width: 11rem;
   max-width: 100%;
 }
+.settings-form .ef-setting > .sett-url-input {
+  flex: 0 1 22rem;
+  width: 22rem;
+  min-width: 12rem;
+  max-width: 100%;
+}
 .settings-form .ef-switch { margin-left: auto; }
 .settings-form .ef-actions { margin-top: 0.1rem; }
 .settings-form .ef-actions .ef-btn { min-width: 6.5rem; justify-content: center; }
@@ -723,6 +729,7 @@ html { scrollbar-color: var(--ef-rule) transparent; }
   .settings-form .ef-setting { flex-wrap: wrap; align-items: flex-start; }
   .settings-form .ef-setting > span { flex: 1 1 100%; }
   .ef-form.settings-form .ef-setting select { width: 100%; min-width: 0; }
+  .settings-form .ef-setting > .sett-url-input { flex: 1 1 100%; width: 100%; min-width: 0; }
   .settings-form .ef-switch { margin-left: 0; }
   .ef-btn { min-height: 44px; }
   .ef-btn.small { min-height: 44px; padding-inline: 1rem; }

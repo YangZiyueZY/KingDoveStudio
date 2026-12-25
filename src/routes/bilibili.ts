@@ -2,7 +2,8 @@ import type { Env } from '../env';
 import type { Settings } from '../types';
 import { BILI_QUALITY_SHORT } from '../types';
 import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
-import { signProxyUrl } from '../lib/sign';
+import { signBiliProxyTargets } from '../lib/bili-proxy';
+import type { BiliProxyTarget } from '../lib/bili-proxy';
 import { recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
 import {
@@ -137,9 +138,15 @@ async function handleResolve(request: Request, env: Env): Promise<HandlerResult>
   return { data: detail, detail: 'kind:' + str(detail?.kind || 'unknown') + (ident ? ' ' + ident : '') };
 }
 
+interface PendingProxy {
+  target: BiliProxyTarget;
+  assign: (proxyUrl: string) => void;
+}
+
 /** 给 DASH 每个流和 durl 每项补 proxyUrl；视频流额外补 qualityShort。 */
-async function attachPlayProxy(env: Env, play: any, base: string): Promise<void> {
+async function attachPlayProxy(env: Env, settings: Settings, play: any, base: string): Promise<void> {
   const dash = play?.dash;
+  const pending: PendingProxy[] = [];
   const groups: { key: 'video' | 'audio' | 'dolby' | 'flac'; kind: 'video' | 'audio' }[] = [
     { key: 'video', kind: 'video' },
     { key: 'audio', kind: 'audio' },
@@ -157,13 +164,15 @@ async function attachPlayProxy(env: Env, play: any, base: string): Promise<void>
         const filename = kind === 'video'
           ? `${base}_${stream.qualityShort || String(stream.id ?? '')}.m4s`
           : `${base}_audio.m4a`;
-        stream.proxyUrl = await signProxyUrl(env, {
-          url: streamUrl,
-          service: SERVICE,
-          kind,
-          filename,
-          download: true,
-          backups: Array.isArray(stream.backupUrls) ? stream.backupUrls : [],
+        pending.push({
+          target: {
+            url: streamUrl,
+            kind,
+            filename,
+            download: true,
+            backups: Array.isArray(stream.backupUrls) ? stream.backupUrls : [],
+          },
+          assign: (proxyUrl) => { stream.proxyUrl = proxyUrl; },
         });
       } else {
         stream.proxyUrl = '';
@@ -171,23 +180,28 @@ async function attachPlayProxy(env: Env, play: any, base: string): Promise<void>
     }
   }
   const durl = Array.isArray(play?.durl) ? play.durl : [];
-  for (const item of durl) {
-    if (!item || typeof item !== 'object') continue;
-    const targetUrl = str(item.url);
+  for (const entry of durl) {
+    if (!entry || typeof entry !== 'object') continue;
+    const targetUrl = str(entry.url);
     if (targetUrl && /^https:\/\//i.test(targetUrl)) {
       const label = str(play?.qualityLabel) || 'video';
-      item.proxyUrl = await signProxyUrl(env, {
-        url: targetUrl,
-        service: SERVICE,
-        kind: 'video',
-        filename: `${base}_${label}.mp4`,
-        download: true,
-        backups: Array.isArray(item.backupUrls) ? item.backupUrls : [],
+      pending.push({
+        target: {
+          url: targetUrl,
+          kind: 'video',
+          filename: `${base}_${label}.mp4`,
+          download: true,
+          backups: Array.isArray(entry.backupUrls) ? entry.backupUrls : [],
+        },
+        assign: (proxyUrl) => { entry.proxyUrl = proxyUrl; },
       });
     } else {
-      item.proxyUrl = '';
+      entry.proxyUrl = '';
     }
   }
+  if (pending.length === 0) return;
+  const urls = await signBiliProxyTargets(env, settings.bilibili.proxyUrl, pending.map((entry) => entry.target));
+  pending.forEach((entry, index) => entry.assign(urls[index] || ''));
 }
 
 async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<HandlerResult> {
@@ -228,7 +242,7 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
 
   // title 只用于文件名，必须 sanitizeFilename。
   const base = sanitizeFilename(title || bvid || `bilibili_${cid}`, `bilibili_${cid}`);
-  await attachPlayProxy(env, play, base);
+  await attachPlayProxy(env, settings, play, base);
   const videoCount = Array.isArray(play?.dash?.video) ? play.dash.video.length : 0;
   const audioCount = Array.isArray(play?.dash?.audio) ? play.dash.audio.length : 0;
   const durlCount = Array.isArray(play?.durl) ? play.durl.length : 0;
@@ -283,7 +297,7 @@ async function handleCollections(env: Env, url: URL): Promise<HandlerResult> {
   return { data, detail: `kind:${str(query.kind)} items:${count}` };
 }
 
-async function handleSubtitles(env: Env, url: URL): Promise<HandlerResult> {
+async function handleSubtitles(env: Env, settings: Settings, url: URL): Promise<HandlerResult> {
   const q = url.searchParams;
   const aid = parseRequiredId(q.get('aid'), 'aid');
   const cid = parseRequiredId(q.get('cid'), 'cid');
@@ -291,21 +305,19 @@ async function handleSubtitles(env: Env, url: URL): Promise<HandlerResult> {
   const cookie = await getDefaultCookie(env, SERVICE);
   const result = await biliSubtitles(env, cookie, { aid, cid, bvid: bvid || undefined });
   const rawItems = Array.isArray(result?.items) ? result.items : [];
-  const items = await Promise.all(
-    rawItems.map(async (item: any) => {
-      const targetUrl = str(item?.url);
-      let proxyUrl = '';
-      if (targetUrl && /^https:\/\//i.test(targetUrl)) {
-        proxyUrl = await signProxyUrl(env, {
-          url: targetUrl,
-          service: SERVICE,
-          kind: 'file',
-          filename: `${str(item?.lan) || 'subtitle'}.json`,
-        });
-      }
-      return { ...item, proxyUrl };
-    }),
-  );
+  const pending: { index: number; target: BiliProxyTarget }[] = [];
+  const items = rawItems.map((item: any, index: number) => {
+    const targetUrl = str(item?.url);
+    if (targetUrl && /^https:\/\//i.test(targetUrl)) {
+      pending.push({
+        index,
+        target: { url: targetUrl, kind: 'file', filename: `${str(item?.lan) || 'subtitle'}.json` },
+      });
+    }
+    return { ...item, proxyUrl: '' };
+  });
+  const urls = await signBiliProxyTargets(env, settings.bilibili.proxyUrl, pending.map((entry) => entry.target));
+  pending.forEach((entry, index) => { items[entry.index].proxyUrl = urls[index] || ''; });
   return {
     data: {
       needLogin: Boolean(result?.needLogin),
@@ -343,7 +355,7 @@ export async function handleBilibiliRoutes(
     case '/api/bilibili/collections':
       return dispatch('collections', ['GET'], request, env, ctx, () => handleCollections(env, url));
     case '/api/bilibili/subtitles':
-      return dispatch('subtitles', ['GET'], request, env, ctx, () => handleSubtitles(env, url));
+      return dispatch('subtitles', ['GET'], request, env, ctx, (settings) => handleSubtitles(env, settings, url));
     case '/api/bilibili/danmaku':
       return dispatch('danmaku', ['GET'], request, env, ctx, () => handleDanmaku(env, url));
     default:

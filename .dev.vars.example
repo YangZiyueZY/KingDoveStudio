@@ -7,3 +7,7 @@ PROXY_SECRET=replace-with-another-long-random-string
 # 未设置 BILI_RELAY_SECRET 时，Worker 与 relay 都从 PROXY_SECRET 派生；EdgeOne 侧需配置同名 env。
 # BILI_RELAY_URL=https://bilibili-proxy.sumuxi.cfd
 # BILI_RELAY_SECRET=
+
+# 可选：独立 B 站下载代理专用共享密钥（优先于 PROXY_SECRET）。在管理后台填写「B 站下载代理接口」后使用；
+# 子项目 Worker（bili-proxy/）需设置相同的 BILI_PROXY_SECRET，或把 PROXY_SECRET 填成同一个值。
+# BILI_PROXY_SECRET=

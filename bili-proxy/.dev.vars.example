@@ -1,0 +1,10 @@
+# 复制为 .dev.vars 后修改；线上用 wrangler secret put 设置同名变量。
+# 必填：与主项目共享的代理签名密钥。主项目使用 PROXY_SECRET（或 BILI_PROXY_SECRET 覆盖），
+# 这里填同一个值；否则主项目的 /api/issue 请求会被拒绝，B 站下载会回退主项目 /api/proxy。
+PROXY_SECRET=replace-with-the-same-proxy-secret-as-betterstudio
+
+# 可选：B 站下载代理专用共享密钥（优先于 PROXY_SECRET）。主项目需同时设置相同的 BILI_PROXY_SECRET。
+# BILI_PROXY_SECRET=
+
+# 可选：主项目统计回传接口完整地址（主项目 Worker 的 /api/internal/bili-proxy/stat）。
+# STATS_URL=https://betterstudio.example.workers.dev/api/internal/bili-proxy/stat

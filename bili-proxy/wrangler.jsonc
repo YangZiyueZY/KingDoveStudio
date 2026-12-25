@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "betterstudio-bili-proxy",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "vars": {
+    // 可选：主项目的用量回传接口（完整 URL）。不填则不回传统计，不影响下载。
+    // "STATS_URL": "https://betterstudio.example.workers.dev/api/internal/bili-proxy/stat"
+  },
+  "observability": { "enabled": true }
+}

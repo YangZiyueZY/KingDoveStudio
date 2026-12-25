@@ -360,7 +360,7 @@ export function initBilibili() {
     return '<p class="ef-actions">' +
       '<button class="ef-btn go" type="button" data-bi-action="play">本页播放</button>' +
       '<button class="ef-btn" type="button" data-bi-action="mp4" title="720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）">转发下载 MP4</button>' +
-      '<button class="ef-btn" type="button" data-bi-action="dash" title="通过本站 /api/proxy 转发下载 DASH 音视频轨，在浏览器内打成 ZIP">转发下载 DASH</button>' +
+      '<button class="ef-btn" type="button" data-bi-action="dash" title="通过代理转发下载 DASH 音视频轨，在浏览器内打成 ZIP">转发下载 DASH</button>' +
       '<button class="ef-btn" type="button" data-bi-action="pack">加入打包</button>' +
       '<button class="ef-btn small" type="button" data-bi-action="direct" title="查看 MP4 / DASH 上游直链，可复制或直接打开">直链</button>' +
       (ownerMid ? '<button class="ef-btn small" type="button" data-bi-action="space" data-mid="' + esc(ownerMid) + '">UP 投稿</button>' : '') +
@@ -942,7 +942,7 @@ export function initBilibili() {
                   '来源：' + (state.detail && state.detail.url ? state.detail.url : ''),
                   '清晰度：' + built.quality,
                   built.note,
-                  '读取方式：本 ZIP 内文件通过本站 /api/proxy（Worker 转发）读取，直链不用于打包。',
+                  '读取方式：本 ZIP 内文件通过代理（本站 /api/proxy 或独立 B 站下载代理）读取，直链不用于打包。',
                   '抓取时间：' + fmtDateTime(new Date()),
                 ].join('\n'),
               },
@@ -989,7 +989,7 @@ export function initBilibili() {
         links.push({
           label: 'Worker 转发 MP4（推荐，点「打开直链」直接下载）',
           url: new URL(mp4Proxy.proxyUrl, location.origin).href,
-          note: '走 /api/proxy，不依赖浏览器 Referer',
+          note: '走代理下载，不依赖浏览器 Referer',
         });
       }
       durl.forEach((item, index) => {

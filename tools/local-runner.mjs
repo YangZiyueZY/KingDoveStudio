@@ -245,6 +245,7 @@ const env = {
   PROXY_SECRET: vars.PROXY_SECRET,
   BILI_RELAY_URL: process.env.BILI_RELAY_URL || '',
   BILI_RELAY_SECRET: process.env.BILI_RELAY_SECRET || '',
+  BILI_PROXY_SECRET: process.env.BILI_PROXY_SECRET || vars.BILI_PROXY_SECRET || '',
 };
 
 const server = http.createServer(async (req, res) => {

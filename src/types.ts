@@ -67,14 +67,14 @@ export interface Announcement {
 export interface Settings {
   site: { title: string };
   netease: { enabled: boolean; defaultLevel: NeteaseLevel; direct: boolean };
-  bilibili: { enabled: boolean; defaultQn: number };
+  bilibili: { enabled: boolean; defaultQn: number; proxyUrl: string };
   announcement: Announcement;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   site: { title: 'KingDove Studio' },
   netease: { enabled: true, defaultLevel: 'lossless', direct: false },
-  bilibili: { enabled: true, defaultQn: 80 },
+  bilibili: { enabled: true, defaultQn: 80, proxyUrl: '' },
   announcement: { title: '', content: '', active: false, updatedAt: 0 },
 };
 
