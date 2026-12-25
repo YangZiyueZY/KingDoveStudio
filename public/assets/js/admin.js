@@ -158,7 +158,10 @@ const state = {
   busy: new Set(),
   trendActive: -1,
   trendGeom: null,
-  trendRO: null
+  trendRO: null,
+  visitorActive: -1,
+  visitorGeom: null,
+  visitorRO: null
 };
 let authGen = 0;
 let seqStats = 0;
@@ -222,10 +225,16 @@ function resetData() {
   state.statsDays = 14;
   state.trendActive = -1;
   state.trendGeom = null;
+  state.visitorActive = -1;
+  state.visitorGeom = null;
   state.busy = new Set();
   if (state.trendRO) {
     state.trendRO.disconnect();
     state.trendRO = null;
+  }
+  if (state.visitorRO) {
+    state.visitorRO.disconnect();
+    state.visitorRO = null;
   }
   seqStats += 1;
   seqAccounts += 1;
@@ -474,6 +483,22 @@ function figureHtml(label, value, alert) {
   return '<div' + (alert ? ' class="is-alert"' : '') + '><b data-fx-load>' + esc(value) + '</b><span>' + esc(label) + '</span></div>';
 }
 
+// 访客统计缺失（旧后端 / 接口异常）时全部按 0 处理，不让概览报错。
+function normalizeVisitors(raw) {
+  const v = raw && typeof raw === 'object' ? raw : {};
+  return {
+    today: String(v.today == null ? '' : v.today),
+    dau: num(v.dau),
+    dauYesterday: num(v.dauYesterday),
+    wau: num(v.wau),
+    mau: num(v.mau),
+    visitsToday: num(v.visitsToday),
+    toolDau: num(v.toolDau),
+    toolWau: num(v.toolWau),
+    daily: Array.isArray(v.daily) ? v.daily.filter(function (d) { return d && typeof d === 'object'; }) : []
+  };
+}
+
 function serviceSplitHtml(d) {
   const row = d || {};
   return '网易云 ' + fmtNum(row.netease) + ' │ B 站 ' + fmtNum(row.bilibili) + ' │ 代理 ' + fmtNum(row.proxy);
@@ -596,6 +621,23 @@ function dailyTableHtml(daily) {
     '<tbody>' + rows + '</tbody></table>';
 }
 
+function visitorTableHtml(daily) {
+  if (!Array.isArray(daily) || daily.length === 0) return '<p class="ef-empty">暂无每日访客数据。</p>';
+  const rows = daily.map(function (d) {
+    const item = d || {};
+    return '<tr>' +
+      '<td class="nowrap">' + esc(fmtDay(item.day)) + '</td>' +
+      '<td class="num">' + fmtNum(item.visitors) + '</td>' +
+      '<td class="num">' + fmtNum(item.visits) + '</td>' +
+      '<td class="num">' + fmtNum(item.toolUsers) + '</td>' +
+      '</tr>';
+  }).join('');
+  return '<table class="ef-table">' +
+    '<caption class="sr-only">每日访客、访问次数与使用用户</caption>' +
+    '<thead><tr><th>日期</th><th class="num">访客</th><th class="num">访问次数</th><th class="num">使用用户</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table>';
+}
+
 function updateServiceStatus() {
   const host = $('#svcStatus');
   if (!host) return;
@@ -647,6 +689,11 @@ function renderOverview() {
   const content = $('#ovContent');
   if (!content) return;
   if (!state.stats) {
+    if (state.visitorRO) {
+      state.visitorRO.disconnect();
+      state.visitorRO = null;
+    }
+    state.visitorGeom = null;
     content.innerHTML = state.statsLoading
       ? loadingPanel('正在读取统计数据')
       : '<div class="ef-panel load-panel"><p class="ef-empty ov-empty">还没有读到统计数据。点击右上角的「刷新数据」重试。</p></div>';
@@ -681,6 +728,35 @@ function renderOverview() {
   const actions = Array.isArray(snap.actions) ? snap.actions : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
 
+  const visitors = normalizeVisitors(snap.visitors);
+  const visitorFigs = figureHtml('今日活跃', fmtNum(visitors.dau), false) +
+    figureHtml('近 7 日活跃', fmtNum(visitors.wau), false) +
+    figureHtml('近 30 日活跃', fmtNum(visitors.mau), false) +
+    figureHtml('今日访问次数', fmtNum(visitors.visitsToday), false);
+  const visitorHtml = '<section class="ef-panel ov-panel ov-span" aria-labelledby="ovVisitorsTitle">' +
+    '<h2 id="ovVisitorsTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Visitors</span><span>用户活跃</span></span><small>匿名访客 / 按浏览器去重</small></h2>' +
+    '<div class="ef-figs cols-4">' + visitorFigs + '</div>' +
+    '<ul class="ef-ledger ov-ledger">' +
+      '<li><span>昨日活跃</span><span class="ef-field">' + fmtNum(visitors.dauYesterday) + '</span></li>' +
+      '<li><span>今日使用用户</span><span class="ef-field">' + fmtNum(visitors.toolDau) + '</span></li>' +
+      '<li><span>近 7 日使用用户</span><span class="ef-field">' + fmtNum(visitors.toolWau) + '</span></li>' +
+    '</ul>' +
+    '<div class="visitor-trend">' +
+      '<h3 class="visitor-trend-title"><span class="ef-pair"><span class="ef-eyebrow slash">Trend</span><span>近 ' + days + ' 天访客趋势</span></span><small>当前区间 / 每日</small></h3>' +
+      '<p class="trend-readout ef-field" id="visitorReadout" aria-live="polite"></p>' +
+      '<div class="trend-chart" id="visitorChart"></div>' +
+      '<div class="trend-legend ef-field" id="visitorLegend">' +
+        '<span class="lg lg-bar">访客数（柱）</span>' +
+        '<span class="lg lg-line" id="visitorLegendLine">访问次数（线 · 右轴）</span>' +
+      '</div>' +
+      '<details class="trend-table">' +
+        '<summary>查看每日访客数据</summary>' +
+        '<div class="ef-table-wrap">' + visitorTableHtml(visitors.daily) + '</div>' +
+      '</details>' +
+    '</div>' +
+    '<p class="visitor-note">口径：同一浏览器计 1 位访客；清除站点数据或换浏览器算新访客；未包含管理员与爬虫。使用用户指当日或近 7 日触发过网易云 / B 站解析、搜索、取链请求的访客。</p>' +
+  '</section>';
+
   const html = '<div class="ov-grid">' +
     '<section class="ef-panel ov-panel" aria-labelledby="ovTodayTitle">' +
       '<h2 id="ovTodayTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Today</span><span>今日</span></span><small>' + esc(fmtDay(snap.today)) + '</small></h2>' +
@@ -699,6 +775,7 @@ function renderOverview() {
         '<li><span>服务分布</span><span class="ef-field">' + serviceSplitHtml(sums) + '</span></li>' +
       '</ul>' +
     '</section>' +
+    visitorHtml +
     '<section class="ef-panel ov-panel ov-span" aria-labelledby="ovTrendTitle">' +
       '<h2 id="ovTrendTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Trend</span><span>近 ' + days + ' 天趋势</span></span><small>请求数 · 失败数</small></h2>' +
       '<p class="trend-readout ef-field" id="trendReadout" aria-live="polite"></p>' +
@@ -730,6 +807,7 @@ function renderOverview() {
   wireReadouts(content);
   updateServiceStatus();
   buildTrendChart();
+  buildVisitorChart();
 }
 
 /* ---------- 检测（解析 / 搜索任务） ---------- */
@@ -1091,6 +1169,197 @@ function buildTrendChart() {
       }
     });
     state.trendRO.observe(host);
+  }
+}
+
+/* ---------- 访客趋势图（自绘 SVG，复用请求趋势的样式） ---------- */
+
+function setVisitorActive(index) {
+  const host = $('#visitorChart');
+  const geom = state.visitorGeom;
+  if (!host || !geom) return;
+  const idx = Math.max(0, Math.min(geom.n - 1, index));
+  state.visitorActive = idx;
+  $$('.trend-col', host).forEach(function (el) {
+    el.classList.toggle('is-active', Number(el.dataset.i) === idx);
+  });
+  $$('.trend-bar', host).forEach(function (el) {
+    el.classList.toggle('is-active', Number(el.dataset.i) === idx);
+  });
+  $$('.visitor-dot', host).forEach(function (el) {
+    el.classList.toggle('is-active', Number(el.dataset.i) === idx);
+  });
+  const d = geom.daily[idx] || {};
+  const readout = $('#visitorReadout');
+  if (readout) {
+    readout.textContent = fmtDay(d.day) + ' │ 访客 ' + fmtNum(d.visitors) +
+      ' │ 访问 ' + fmtNum(d.visits) + ' │ 使用用户 ' + fmtNum(d.toolUsers);
+  }
+}
+
+function bindVisitorEvents(svgEl, width, margin, band, n) {
+  function indexAt(clientX) {
+    const rect = svgEl.getBoundingClientRect();
+    if (!rect.width) return null;
+    const x = (clientX - rect.left) * (width / rect.width);
+    const i = Math.floor((x - margin.l) / band);
+    return Math.max(0, Math.min(n - 1, i));
+  }
+  svgEl.addEventListener('pointermove', function (event) {
+    const i = indexAt(event.clientX);
+    if (i !== null) setVisitorActive(i);
+  });
+  svgEl.addEventListener('pointerdown', function (event) {
+    const i = indexAt(event.clientX);
+    if (i !== null) setVisitorActive(i);
+  });
+  svgEl.addEventListener('pointerleave', function () {
+    if (state.visitorGeom) setVisitorActive(state.visitorGeom.last);
+  });
+  svgEl.addEventListener('blur', function () {
+    if (state.visitorGeom) setVisitorActive(state.visitorGeom.last);
+  });
+  svgEl.addEventListener('keydown', function (event) {
+    let i = state.visitorActive;
+    if (event.key === 'ArrowLeft') i -= 1;
+    else if (event.key === 'ArrowRight') i += 1;
+    else if (event.key === 'Home') i = 0;
+    else if (event.key === 'End') i = n - 1;
+    else return;
+    event.preventDefault();
+    setVisitorActive(i);
+  });
+}
+
+function buildVisitorChart() {
+  const host = $('#visitorChart');
+  if (!host || !host.isConnected || !state.stats) return;
+  if (state.visitorRO) {
+    state.visitorRO.disconnect();
+    state.visitorRO = null;
+  }
+  const daily = normalizeVisitors(state.stats.visitors).daily;
+  const n = daily.length;
+  const measured = Math.round(host.clientWidth || 0);
+  const width = Math.max(280, measured || 640);
+  const narrow = width < 560;
+  const height = narrow ? 200 : 236;
+  const margin = { l: narrow ? 32 : 44, r: narrow ? 27 : 40, t: 18, b: 28 };
+  const plotW = Math.max(20, width - margin.l - margin.r);
+  const plotH = Math.max(40, height - margin.t - margin.b);
+  const readout = $('#visitorReadout');
+  const legendLine = $('#visitorLegendLine');
+  if (!n) {
+    host.innerHTML = '<p class="ef-empty">暂无每日访客数据。</p>';
+    if (readout) readout.textContent = '暂无访客数据';
+    if (legendLine) legendLine.textContent = '访问次数（无）';
+    state.visitorGeom = null;
+    return;
+  }
+  const maxVisitors = daily.reduce(function (mx, d) { return Math.max(mx, num(d && d.visitors)); }, 0);
+  const maxVisits = daily.reduce(function (mx, d) { return Math.max(mx, num(d && d.visits)); }, 0);
+
+  if (maxVisitors === 0 && maxVisits === 0) {
+    host.innerHTML = '<svg class="trend-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="近 ' + n + ' 天没有访客记录">' +
+      '<line class="trend-base" x1="' + margin.l + '" x2="' + (margin.l + plotW) + '" y1="' + (margin.t + plotH) + '" y2="' + (margin.t + plotH) + '"/>' +
+      '<text class="trend-none" x="' + (margin.l + plotW / 2) + '" y="' + (margin.t + plotH / 2 + 4) + '" text-anchor="middle">这段时间还没有访客记录。</text>' +
+      '</svg>';
+    if (readout) readout.textContent = '暂无访客数据';
+    if (legendLine) legendLine.textContent = '访问次数（无）';
+    state.visitorGeom = null;
+    return;
+  }
+
+  const visitorAxis = niceAxis(maxVisitors);
+  const visitAxis = maxVisits > 0 ? niceAxis(maxVisits) : null;
+  const band = plotW / n;
+  function yOf(value, axis) {
+    return margin.t + plotH - (axis.max > 0 ? Math.max(0, Math.min(1, value / axis.max)) : 0) * plotH;
+  }
+  function cxOf(i) {
+    return margin.l + i * band + band / 2;
+  }
+
+  let grid = '';
+  let tickLabels = '';
+  for (let k = 0; k < visitorAxis.ticks.length; k += 1) {
+    const value = visitorAxis.ticks[k];
+    const yy = yOf(value, visitorAxis);
+    if (k > 0) {
+      grid += '<line class="trend-grid" x1="' + margin.l + '" x2="' + (margin.l + plotW) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '"/>';
+    }
+    tickLabels += '<text class="trend-tick" x="' + (margin.l - 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end">' + compactNum(value) + '</text>';
+    if (visitAxis) {
+      tickLabels += '<text class="trend-tick" x="' + (margin.l + plotW + 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="start">' + compactNum(visitAxis.ticks[k]) + '</text>';
+    }
+  }
+
+  const barW = Math.max(3, Math.min(narrow ? 14 : 24, band * 0.5));
+  let cols = '';
+  let bars = '';
+  let dots = '';
+  const points = [];
+  for (let i = 0; i < n; i += 1) {
+    const d = daily[i] || {};
+    const visitors = num(d.visitors);
+    const visits = num(d.visits);
+    const cxp = cxOf(i);
+    cols += '<rect class="trend-col" data-i="' + i + '" x="' + (margin.l + i * band).toFixed(2) + '" y="' + margin.t + '" width="' + band.toFixed(2) + '" height="' + plotH + '"/>';
+    if (visitors > 0) {
+      const bh = Math.max(2, (visitors / visitorAxis.max) * plotH);
+      bars += '<rect class="trend-bar" data-i="' + i + '" x="' + (cxp - barW / 2).toFixed(2) + '" y="' + (margin.t + plotH - bh).toFixed(2) + '" width="' + barW.toFixed(2) + '" height="' + bh.toFixed(2) + '"/>';
+    }
+    if (visitAxis) {
+      const vy = yOf(visits, visitAxis);
+      points.push(cxp.toFixed(2) + ',' + vy.toFixed(2));
+      dots += '<circle class="visitor-dot" data-i="' + i + '" cx="' + cxp.toFixed(2) + '" cy="' + vy.toFixed(2) + '" r="2"/>';
+    }
+  }
+
+  let xLabels = '';
+  const maxLabels = Math.max(2, Math.floor(plotW / (narrow ? 46 : 62)));
+  const stepDays = Math.max(1, Math.ceil(n / maxLabels));
+  const labelSet = {};
+  for (let i = 0; i < n; i += stepDays) labelSet[i] = true;
+  labelSet[n - 1] = true;
+  Object.keys(labelSet).forEach(function (key) {
+    const i = Number(key);
+    if (i !== n - 1 && (n - 1 - i) < stepDays * 0.6) delete labelSet[i];
+  });
+  Object.keys(labelSet).forEach(function (key) {
+    const i = Number(key);
+    xLabels += '<text class="trend-tick" x="' + cxOf(i).toFixed(1) + '" y="' + (height - 8) + '" text-anchor="middle">' + esc(fmtShortDay(daily[i] && daily[i].day)) + '</text>';
+  });
+
+  const visitLayer = visitAxis
+    ? '<polyline class="visitor-line" points="' + points.join(' ') + '"/>' + dots
+    : '';
+
+  host.innerHTML = '<svg class="trend-svg" viewBox="0 0 ' + width + ' ' + height + '" tabindex="0" role="img" aria-label="近 ' + n + ' 天访客与访问次数趋势，可用左右方向键逐日查看">' +
+    grid + cols + bars + visitLayer +
+    '<line class="trend-base" x1="' + margin.l + '" x2="' + (margin.l + plotW) + '" y1="' + (margin.t + plotH) + '" y2="' + (margin.t + plotH) + '"/>' +
+    tickLabels + xLabels +
+    '</svg>';
+
+  state.visitorGeom = { n: n, margin: margin, band: band, daily: daily, last: n - 1, width: width };
+  if (legendLine) legendLine.textContent = visitAxis ? '访问次数（线 · 右轴）' : '访问次数（无）';
+  let active = state.visitorActive;
+  if (!(active >= 0 && active < n)) active = n - 1;
+  setVisitorActive(active);
+
+  const svgEl = host.querySelector('svg');
+  if (svgEl) bindVisitorEvents(svgEl, width, margin, band, n);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    let observedWidth = measured || width;
+    state.visitorRO = new ResizeObserver(function (entries) {
+      const w = Math.round(entries[0].contentRect.width);
+      if (w > 0 && Math.abs(w - observedWidth) > 2) {
+        observedWidth = w;
+        buildVisitorChart();
+      }
+    });
+    state.visitorRO.observe(host);
   }
 }
 
@@ -2002,6 +2271,7 @@ function bindEvents() {
       if (!radio.checked) return;
       state.statsDays = Number(radio.value) || 14;
       state.trendActive = -1;
+      state.visitorActive = -1;
       loadStats();
     });
   });

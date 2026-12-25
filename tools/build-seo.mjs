@@ -42,7 +42,7 @@ function organizationNode(withLogo) {
     name: SITE_NAME,
     url: SITE_URL + '/',
   };
-  if (withLogo) node.logo = SITE_URL + '/assets/icon.svg';
+  if (withLogo) node.logo = SITE_URL + '/assets/icon-512.png';
   return node;
 }
 

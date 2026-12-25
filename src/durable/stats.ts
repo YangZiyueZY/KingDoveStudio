@@ -10,6 +10,9 @@ const RECENT_KEEP = 500;
 const ACTION_LIMIT = 30;
 const TASK_LIMIT = 100;
 const TASK_KEEP = 500;
+const VISITOR_KEEP_DAYS = 90;
+const WAU_DAYS = 7;
+const MAU_DAYS = 30;
 
 type DailyRow = {
   day: string;
@@ -59,6 +62,19 @@ type TaskRow = {
   error_message: string;
 };
 
+type VisitorAggRow = {
+  visitors: number;
+  visits: number;
+  toolUsers: number;
+};
+
+type VisitorDayRow = {
+  day: string;
+  visitors: number;
+  visits: number;
+  toolUsers: number;
+};
+
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS daily (
     day TEXT PRIMARY KEY,
@@ -99,6 +115,17 @@ const SCHEMA: string[] = [
     error_code TEXT NOT NULL,
     error_message TEXT NOT NULL
   )`,
+  // 匿名访客按「上海日 + 访客哈希」聚合；不保存原始访客 ID 与 IP。
+  `CREATE TABLE IF NOT EXISTS visitor_days (
+    day TEXT NOT NULL,
+    visitor TEXT NOT NULL,
+    visits INTEGER NOT NULL DEFAULT 0,
+    uses INTEGER NOT NULL DEFAULT 0,
+    first_ts INTEGER NOT NULL,
+    last_ts INTEGER NOT NULL,
+    PRIMARY KEY (day, visitor)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_visitor_days_visitor ON visitor_days(visitor)`,
 ];
 
 function cleanText(value: unknown, max: number): string {
@@ -156,6 +183,10 @@ export class Stats implements DurableObject {
       if (url.pathname === '/tasks') {
         if (request.method !== 'GET') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
         return this.handleTasks();
+      }
+      if (url.pathname === '/visit') {
+        if (request.method !== 'POST') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return await this.handleVisit(request);
       }
       return json({ ok: false, error: { code: 'not_found', message: '未知的统计接口' } }, { status: 404 });
     } catch (error) {
@@ -259,12 +290,81 @@ export class Stats implements DurableObject {
     return json({ ok: true });
   }
 
+  /**
+   * 记录一次匿名访客事件：open（打开页面）或 use（成功调用业务接口）。
+   * body { visitor: 16–64 位十六进制访客哈希, event: 'open' | 'use', ts?: number }。
+   * 同一访客在同一天只保留一行，累加 visits / uses 并更新 last_ts。
+   */
+  private async handleVisit(request: Request): Promise<Response> {
+    let body: Record<string, unknown>;
+    try {
+      const parsed = await request.json();
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad body');
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return json({ ok: false, error: { code: 'bad_json', message: '请求体不是合法的 JSON 对象' } }, { status: 400 });
+    }
+    const visitor = String(body.visitor ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{16,64}$/.test(visitor)) {
+      return json({ ok: false, error: { code: 'bad_visitor', message: 'visitor 必须为 16–64 位十六进制字符串' } }, { status: 400 });
+    }
+    const event = body.event === 'open' ? 'open' : body.event === 'use' ? 'use' : '';
+    if (!event) {
+      return json({ ok: false, error: { code: 'bad_event', message: 'event 只支持 open 或 use' } }, { status: 400 });
+    }
+    const now = Date.now();
+    let ts = now;
+    if (body.ts !== undefined && body.ts !== null) {
+      const raw = Number(body.ts);
+      if (!Number.isFinite(raw) || raw <= 0) {
+        return json({ ok: false, error: { code: 'bad_ts', message: 'ts 必须为毫秒时间戳' } }, { status: 400 });
+      }
+      // 不接受未来时间，避免伪造「未来某天」的活跃数据。
+      ts = Math.min(Math.floor(raw), now);
+    }
+    const day = shanghaiDay(ts);
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      if (event === 'open') {
+        sql.exec(
+          `INSERT INTO visitor_days (day, visitor, visits, uses, first_ts, last_ts)
+           VALUES (?, ?, 1, 0, ?, ?)
+           ON CONFLICT(day, visitor) DO UPDATE SET
+             visits = visits + 1,
+             first_ts = MIN(first_ts, excluded.first_ts),
+             last_ts = MAX(last_ts, excluded.last_ts)`,
+          day,
+          visitor,
+          ts,
+          ts,
+        );
+      } else {
+        sql.exec(
+          `INSERT INTO visitor_days (day, visitor, visits, uses, first_ts, last_ts)
+           VALUES (?, ?, 0, 1, ?, ?)
+           ON CONFLICT(day, visitor) DO UPDATE SET
+             uses = uses + 1,
+             first_ts = MIN(first_ts, excluded.first_ts),
+             last_ts = MAX(last_ts, excluded.last_ts)`,
+          day,
+          visitor,
+          ts,
+          ts,
+        );
+      }
+    });
+    return json({ ok: true, day });
+  }
+
   private handleSnapshot(url: URL): Response {
     const days = clampDays(url.searchParams.get('days'));
     const now = Date.now();
     const today = shanghaiDay(now);
     const start = shiftDay(today, -(days - 1));
     const sql = this.ctx.storage.sql;
+
+    // 访客明细只保留最近 90 天（含今天）：在读取快照时顺手清理，避免每次 /visit 都全表删除。
+    sql.exec(`DELETE FROM visitor_days WHERE day < ?`, shiftDay(today, -(VISITOR_KEEP_DAYS - 1)));
 
     // totals 与 daily 同口径：仅统计 [start, today] 区间（前端「近 N 天」看板直接展示）。
     const totalRow = sql
@@ -312,6 +412,66 @@ export class Stats implements DurableObject {
       });
     }
 
+    // 访客活跃（DAU/WAU/MAU）：按 visitor 去重；tool 用户 = 当天 uses > 0 的访客。
+    const dauRow = sql
+      .exec<VisitorAggRow>(
+        `SELECT COUNT(*) AS visitors,
+                COALESCE(SUM(visits), 0) AS visits,
+                COALESCE(SUM(CASE WHEN uses > 0 THEN 1 ELSE 0 END), 0) AS toolUsers
+           FROM visitor_days WHERE day = ?`,
+        today,
+      )
+      .one();
+    const yesterdayRow = sql
+      .exec<{ visitors: number }>(`SELECT COUNT(*) AS visitors FROM visitor_days WHERE day = ?`, shiftDay(today, -1))
+      .one();
+    const wauRow = sql
+      .exec<{ visitors: number }>(
+        `SELECT COUNT(DISTINCT visitor) AS visitors FROM visitor_days WHERE day >= ? AND day <= ?`,
+        shiftDay(today, -(WAU_DAYS - 1)),
+        today,
+      )
+      .one();
+    const mauRow = sql
+      .exec<{ visitors: number }>(
+        `SELECT COUNT(DISTINCT visitor) AS visitors FROM visitor_days WHERE day >= ? AND day <= ?`,
+        shiftDay(today, -(MAU_DAYS - 1)),
+        today,
+      )
+      .one();
+    const toolWauRow = sql
+      .exec<{ visitors: number }>(
+        `SELECT COUNT(DISTINCT visitor) AS visitors FROM visitor_days
+          WHERE day >= ? AND day <= ? AND uses > 0`,
+        shiftDay(today, -(WAU_DAYS - 1)),
+        today,
+      )
+      .one();
+    const visitorRows = sql
+      .exec<VisitorDayRow>(
+        `SELECT day, COUNT(*) AS visitors,
+                COALESCE(SUM(visits), 0) AS visits,
+                COALESCE(SUM(CASE WHEN uses > 0 THEN 1 ELSE 0 END), 0) AS toolUsers
+           FROM visitor_days WHERE day >= ? AND day <= ?
+           GROUP BY day ORDER BY day ASC`,
+        start,
+        today,
+      )
+      .toArray();
+    const visitorsByDay = new Map<string, VisitorDayRow>();
+    for (const row of visitorRows) visitorsByDay.set(String(row.day), row);
+    const visitorsDaily = [] as { day: string; visitors: number; visits: number; toolUsers: number }[];
+    for (let i = 0; i < days; i++) {
+      const day = shiftDay(start, i);
+      const row = visitorsByDay.get(day);
+      visitorsDaily.push({
+        day,
+        visitors: Number(row?.visitors ?? 0),
+        visits: Number(row?.visits ?? 0),
+        toolUsers: Number(row?.toolUsers ?? 0),
+      });
+    }
+
     const actions = sql
       .exec<ActionRow>(
         `SELECT service, action, count, errors, bytes FROM actions
@@ -355,6 +515,17 @@ export class Stats implements DurableObject {
         bytes: Number(totalRow?.bytes ?? 0),
       },
       daily,
+      visitors: {
+        today,
+        dau: Number(dauRow?.visitors ?? 0),
+        dauYesterday: Number(yesterdayRow?.visitors ?? 0),
+        wau: Number(wauRow?.visitors ?? 0),
+        mau: Number(mauRow?.visitors ?? 0),
+        visitsToday: Number(dauRow?.visits ?? 0),
+        toolDau: Number(dauRow?.toolUsers ?? 0),
+        toolWau: Number(toolWauRow?.visitors ?? 0),
+        daily: visitorsDaily,
+      },
       actions,
       recent,
     });

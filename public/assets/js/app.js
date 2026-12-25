@@ -8,6 +8,7 @@ import { initTasksView, subscribeTasks, activeCount, taskList } from './download
 import { enhanceSelects } from './theme-select.js';
 import { initSettings } from './settings.js';
 import { HOME_VIEW_META } from './seo-meta.js';
+import { initVisitTracking } from './visit.js';
 
 wireTheme();
 wireDialogs();
@@ -34,6 +35,9 @@ function showAnnouncement(announcement) {
 }
 
 wireReadouts(document);
+
+// 匿名访客统计：仅在工作台入口上报一次 open，失败静默忽略、不阻塞页面。
+initVisitTracking();
 
 const VIEWS = ['netease', 'bilibili', 'pack', 'tasks', 'settings'];
 const FALLBACK_VIEW_META = { title: '解析工作台', heading: '解析工作台' };

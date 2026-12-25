@@ -149,19 +149,22 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 
 ### DO 契约
 - `POST https://stats/inc` body `{ service:string, action:string, ok:boolean, ms:number, bytes:number, detail:string }` → 写入并 `{ok:true}`。
+- `POST https://stats/visit` body `{ visitor:string, event:'open'|'use', ts?:number }` → 写入 `visitor_days` 并返回 `{ok:true, day}`。`visitor` 必须为 16–64 位十六进制（公开路由传入 `sha256Hex(id)` 的 64 位结果）；`event` 仅 `open`/`use`；`ts` 缺省 `Date.now()`（非法返回 400 `bad_ts`，未来时间截断到当前）。同一 `(day, visitor)` 一行：`open` 累加 `visits`，`use` 累加 `uses`；`first_ts` 取最小、`last_ts` 取最大。写入在事务中完成。
 - `GET https://stats/snapshot?days=14` → 返回（不要包 `ok`）：
   ```ts
   { days, generatedAt, today: 'YYYY-MM-DD',
     totals: { requests, errors, downloads, bytes },
     daily: [{ day:'YYYY-MM-DD', requests, errors, downloads, bytes, netease, bilibili, proxy }],
+    visitors: { today:'YYYY-MM-DD', dau, dauYesterday, wau, mau, visitsToday, toolDau, toolWau,
+                daily: [{ day:'YYYY-MM-DD', visitors, visits, toolUsers }] },
     actions: [{ service, action, count, errors, bytes }],
     recent: [{ ts, service, action, ok, ms, detail }] }
-  }
-  }
+  ```
 - `requests` = 所有 inc 的次数；`errors` = ok=false 的次数；`downloads` = `action === 'download' || action === 'redirect'` 的次数（`redirect` 表示已发出 302 直连，未经过 Worker 传输字节，`bytes` 记 0）；`bytes` = 字节总数（直接由 inc 的 bytes 累加，不要重复算）。`netease`/`bilibili`/`proxy` 为该服务请求数。
+- `visitors`（访客活跃，全部为 number）：`today` 为上海日；`dau` = 当天 `visitor_days` 行数（每个 visitor 一行），`dauYesterday` = 昨天行数，`wau` = 最近 7 天（含今天，`today-6..today`）的 `COUNT(DISTINCT visitor)`，`mau` = 最近 30 天（`today-29..today`）的 `COUNT(DISTINCT visitor)`；`visitsToday` = 当天 `SUM(visits)`；`toolDau` = 当天 `uses > 0` 的行数，`toolWau` = 最近 7 天 `uses > 0` 的 `COUNT(DISTINCT visitor)`；`visitors.daily` 覆盖 `[start, today]`，`visitors=COUNT(*)`、`visits=SUM(visits)`、`toolUsers=SUM(CASE WHEN uses>0 THEN 1 ELSE 0 END)`，无数据补 0，按日期升序。`visitor_days` 只保留 90 天（`day < today-89` 的行在读取 snapshot 时清理）；不保存原始访客 ID 与 IP。
 - 日期按 `Asia/Shanghai`（UTC+8）切日；`daily` 必须补齐最近 `days` 天的空格子（从 `today-(days-1)` 到 today），按日期升序。`days` 限制 1–90。
 - `actions` 按 count 倒序，最多 30 行。`recent` 为最近 50 条，时间倒序。`recent` 表只保留最近 500 行。
-- 用 `this.ctx.storage.sql.exec(...)`（SQLite DO）建表（`CREATE TABLE IF NOT EXISTS ...`），`state.blockConcurrencyWhile` 里初始化表。
+- 用 `this.ctx.storage.sql.exec(...)`（SQLite DO）建表（`CREATE TABLE IF NOT EXISTS ...`），`state.blockConcurrencyWhile` 里初始化表。访客表：`visitor_days(day TEXT, visitor TEXT, visits INTEGER DEFAULT 0, uses INTEGER DEFAULT 0, first_ts INTEGER, last_ts INTEGER, PRIMARY KEY(day, visitor))`，并建索引 `visitor_days(visitor)`。
 
 ### 路由（`src/routes/admin.ts`，前缀 `/api/admin`）
 公共（无需登录）：
@@ -185,7 +188,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 - `GET /api/admin/qr/:service/poll?key=` → 调对应 `pollNeteaseQr` / `pollBiliQr`。成功时（网易云拿到 `cookie`；B 站拿到 `cookie` + `profile`）保存账号：网易云用 `getNeteaseProfile` 拿资料 + `upsertAccount`；B 站直接 `upsertAccount(..., profile)`；随后返回 `ok({ state:'success', message, account })`。未成功返回 `ok({ state, message })`。**绝不返回 cookie**。
 
 用量与设置：
-- `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`。
+- `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`；`snapshot` 现已包含 `visitors`（见上文 DO 契约与文末「访客活跃统计」）。
 - `GET /api/admin/settings` → `ok(await getSettings(env))`，包含 `announcement: { title, content, active, updatedAt }`。
 - `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string, direct?:boolean }, bilibili?: { enabled?:boolean, defaultQn?:number }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`direct` 必须为布尔值，`defaultQn` 必须为正整数；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`（含 `netease.direct`）。公告内容/状态变化时 `updatedAt` 递增，记录最后更新时间（工作台每次进入都会显示当前生效公告）。
 - `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`），以及 `services.netease: { enabled, defaultLevel, direct }`、`services.bilibili: { enabled, defaultQn }`。
@@ -245,3 +248,37 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 4. **下载策略（前端）**：网易云单文件下载与 ZIP 打包的音频条目先尝试 `directUrl`（302 到 CDN 直连），失败（网络错误、超时、非 2xx、返回 HTML）自动回退 `proxyUrl`（`/api/proxy`）；试听/播放、B 站全部、封面 `/api/img` 仍走代理。不要依赖上游 CORS，也不要给直连请求加自定义头。
 5. **统计**：`action='redirect'` 表示已成功发出 302 直连（`bytes: 0`，`detail` 为 `<kind>:<hostname>`），只记 `GET`；`downloads` 指标同时计入 `download` 与 `redirect`。直连关闭时的 302 回 `/api/proxy`、以及验签/校验失败均不计 `redirect`；回退后的 `/api/proxy` 仍按 `download` 统计。
 6. **不变**：`/api/proxy`、`/api/img` 的签名/白名单/流式转发逻辑与 `/api/netease/*` 的 `url` / `proxyUrl` / `playUrl` 字段语义均不变；B 站不启用直连。
+
+---
+
+## 访客活跃统计（2026.12.25 新增）
+
+面向匿名访客的 DAU/WAU/MAU 统计，复用 Stats Durable Object。前端埋点（`public/assets/js/visit.js`）与管理后台「用户活跃」面板由前端任务实现，本节固定后端契约。
+
+### 公开路由 `POST /api/visit`（新文件 `src/routes/visit.ts`，已在 `src/index.ts` 的 handlers 注册）
+- 请求：`POST /api/visit`，`content-type: application/json`，body `{ id: string, event: 'open' | 'use' }`。
+  - `id`：访客本地随机 ID，允许标准 UUID（36 位带连字符）或 16–64 位字母数字（`[0-9a-zA-Z]{16,64}`）。
+  - `event`：`open`（打开页面）或 `use`（成功调用一次业务接口，前端同一会话只报一次）。
+- 响应：成功 `204 No Content`，`Cache-Control: no-store`，无响应体；非法请求返回 400 JSON 失败信封：JSON 解析失败 `bad_json`、body 非对象 `bad_body`、`id` 非法 `bad_id`、`event` 非法 `bad_event`；非 POST 返回 405 `method_not_allowed`。
+- 处理：校验通过后用 `sha256Hex(id)`（`src/lib/crypto.ts`）作为 `visitor`，经 `recordVisit(env, ctx, { visitor, event })`（`src/stats.ts`）在 `ctx.waitUntil` 中调用 DO `POST https://stats/visit`；**不保存原始 id、不保存 IP、不写 Cookie**（管理员会话 Cookie 仅用于判断是否跳过管理员），也不调用 `recordStat`（不污染请求统计）。
+- 跳过：`isAdmin(request, env)` 为 true 的管理员请求、以及常见爬虫/自动化 UA（`bot|crawl|spider|slurp|bingpreview|headless|curl|wget|python-requests|undici|node-fetch|axios|go-http-client` 等；空 UA 也跳过）静默返回 204、不记录。
+- 客户端约定：`localStorage` 保存随机 ID，`open` 用 `keepalive`/`sendBeacon` 上报；`navigator.webdriver` 时不埋点。
+
+### 后台数据（`GET /api/admin/stats?days=N`）
+`ok(snapshot)` 新增 `visitors`；现有 `totals`/`daily`/`actions`/`recent` 保持不变：
+```ts
+visitors: {
+  today: 'YYYY-MM-DD',
+  dau: number,          // 今日活跃访客（当天 visitor_days 行数）
+  dauYesterday: number, // 昨日活跃访客
+  wau: number,          // 最近 7 天（含今天）去重访客
+  mau: number,          // 最近 30 天（含今天）去重访客
+  visitsToday: number,  // 今日打开次数（SUM(visits)）
+  toolDau: number,      // 今日使用了工具（uses > 0）的访客数
+  toolWau: number,      // 最近 7 天使用了工具的去重访客数
+  daily: [{ day, visitors, visits, toolUsers }] // [start, today] 升序、无数据补 0
+}
+```
+- **统计口径**：日期按 Asia/Shanghai（UTC+8，`shanghaiDay`）切日；`visitor` = SHA-256 哈希；DAU/WAU/MAU 均按 `visitor` 去重（同一访客同一天只占一行，跨天可重复出现）；`toolUsers`/`toolDau`/`toolWau` 只统计 `uses > 0` 的访客；`visits` 只由 `open` 累加，`uses` 只由 `use` 累加。
+- **保留**：`visitor_days` 只保留最近 90 天（读取 snapshot 时删除 `day < today-89` 的行）；`wau`/`mau` 的 7/30 天窗口不受 `days` 参数影响。
+- **隐私**：只存 `(day, visitor 哈希, visits, uses, first_ts, last_ts)`；不存原始访客 ID、IP、UA、Cookie；管理员会话 Cookie 仅用于跳过管理员计数。

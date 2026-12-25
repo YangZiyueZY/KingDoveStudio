@@ -6,6 +6,7 @@ import { handleDlRoutes } from './routes/dl';
 import { handleAdminRoutes } from './routes/admin';
 import { handleNeteaseRoutes } from './routes/netease';
 import { handleBilibiliRoutes } from './routes/bilibili';
+import { handleVisitRoutes } from './routes/visit';
 
 export { Stats } from './durable/stats';
 
@@ -48,7 +49,7 @@ export default {
           }, { headers: { 'cache-control': 'no-store' } });
         }
 
-        const handlers = [handleProxyRoutes, handleDlRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes];
+        const handlers = [handleProxyRoutes, handleDlRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes];
         for (const handler of handlers) {
           const response = await handler(request, env, ctx, url);
           if (response) return response;

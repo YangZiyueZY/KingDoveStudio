@@ -691,6 +691,40 @@ for (const file of htmlFiles) {
   }
 }
 
+// ---------- 站点图标（favicon / apple-touch-icon / manifest） ----------
+const ICON_FILES = [
+  'favicon.ico',
+  'apple-touch-icon.png',
+  'site.webmanifest',
+  'assets/favicon-16x16.png',
+  'assets/favicon-32x32.png',
+  'assets/icon-192.png',
+  'assets/icon-512.png',
+];
+for (const rel of ICON_FILES) {
+  if (!isFile(join(PUBLIC_DIR, rel))) error(`缺少站点图标文件: public/${rel}`);
+}
+for (const file of htmlFiles) {
+  const html = readFileSync(file, 'utf8');
+  const label = relative(ROOT, file).split(sep).join('/');
+  if (!/href="\/favicon\.ico"/i.test(html)) error(`页面缺少 favicon.ico 链接: ${label}`);
+  if (!/rel="apple-touch-icon"/i.test(html)) error(`页面缺少 apple-touch-icon 链接: ${label}`);
+  if (!/rel="manifest"/i.test(html)) error(`页面缺少 manifest 链接: ${label}`);
+}
+const manifestPath = join(PUBLIC_DIR, 'site.webmanifest');
+if (isFile(manifestPath)) {
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    for (const icon of Array.isArray(manifest.icons) ? manifest.icons : []) {
+      const src = String(icon && icon.src ? icon.src : '').replace(/^\/+/, '');
+      if (!src || !isFile(join(PUBLIC_DIR, src))) error(`manifest 图标文件不存在: ${icon && icon.src}`);
+    }
+    if (!Array.isArray(manifest.icons) || manifest.icons.length === 0) error('site.webmanifest 缺少 icons');
+  } catch (err) {
+    error(`site.webmanifest 不是合法 JSON: ${err && err.message ? err.message : err}`);
+  }
+}
+
 // ---------- 汇总输出 ----------
 
 for (const message of warnings) console.warn(`WARN  ${message}`);

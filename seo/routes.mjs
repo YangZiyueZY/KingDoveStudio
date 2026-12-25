@@ -282,6 +282,10 @@ export const ROUTES = [
       {
         "question": "本站可以用于商业用途或公开分发吗？",
         "answer": "不可以。KingDove Studio 仅供个人学习与备份自己有权访问的内容使用，请遵守网易云音乐、哔哩哔哩的用户协议和当地法律。站点不存储音视频文件，也不提供绕过付费或会员权限的能力；解析功能依赖第三方接口，可能随时调整或失效。"
+      },
+      {
+        "question": "站点会统计访问量吗？",
+        "answer": "会。工作台页面会使用保存在浏览器 localStorage 中的随机匿名访客 ID 估算日活 / 周活 / 月活（不统计指南、FAQ 等文档页）；上报时服务端只保存该 ID 的 SHA-256 哈希，不保存 IP、不写 Cookie，并排除管理员与常见爬虫。清除站点数据或更换浏览器会被视为新访客；访问明细保留最近 90 天。"
       }
     ]
   },
@@ -291,9 +295,9 @@ export const ROUTES = [
     "kind": "page",
     "title": "关于 KingDove Studio｜网易云音乐与哔哩哔哩视频解析工作台",
     "description": "了解 KingDove Studio 的定位、主要功能、技术架构、隐私措施与免责声明：网易云音乐解析、歌单批量解析、Bilibili（哔哩哔哩）视频与番剧解析。",
-    "lastmod": "2026-12-23",
+    "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
-    "dateModified": "2026-12-23",
+    "dateModified": "2026-12-25",
     "changefreq": "monthly",
     "priority": 0.6,
     "inRss": false,
@@ -313,7 +317,7 @@ export const ROUTES = [
     "file": "changelog.html",
     "kind": "changelog",
     "title": "更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析",
-    "description": "KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、B 站 DASH 浏览器重封装与管理后台。",
+    "description": "KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、匿名访客统计、站点图标、B 站 DASH 浏览器重封装与管理后台。",
     "lastmod": "2026-12-25",
     "datePublished": "2026-12-21",
     "dateModified": "2026-12-25",

@@ -51,3 +51,37 @@ export function recordStat(env: Env, ctx: ExecutionContext | undefined, event: S
   if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
   else void task;
 }
+
+export interface VisitEvent {
+  /** 访客标识的 SHA-256 十六进制哈希（不保存原始 ID / IP）。 */
+  visitor: string;
+  event: 'open' | 'use';
+  ts?: number;
+}
+
+/**
+ * 写入匿名访客活跃（open=打开页面，use=成功使用业务接口）。
+ * 与 recordStat 分离，不污染请求统计；失败不影响主流程；有 ctx 时放到 waitUntil。
+ */
+export function recordVisit(env: Env, ctx: ExecutionContext | undefined, event: VisitEvent): void {
+  const payload = JSON.stringify({
+    visitor: event.visitor,
+    event: event.event,
+    ...(typeof event.ts === 'number' && Number.isFinite(event.ts) ? { ts: event.ts } : {}),
+  });
+  const task = (async () => {
+    try {
+      const stub = env.STATS.get(env.STATS.idFromName('global'));
+      const res = await stub.fetch('https://stats/visit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+      });
+      if (!res.ok) await res.text();
+    } catch {
+      // 访客统计失败不能影响业务请求
+    }
+  })();
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
+  else void task;
+}

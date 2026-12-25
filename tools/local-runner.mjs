@@ -55,10 +55,44 @@ class MemoryKV {
 
 function makeStats() {
   const rows = [];
+  // 访客活跃模拟：key = day|visitor，与真实 Stats DO 的 visitor_days 同口径。
+  const visitors = new Map();
   const dayOf = (ts) => new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const shiftDay = (day, delta) => new Date(Date.parse(day + 'T00:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
   const stub = {
     async fetch(url, init = {}) {
       const u = new URL(typeof url === 'string' ? url : url.url);
+      if (u.pathname === '/visit') {
+        let e;
+        try { e = JSON.parse(init.body || '{}'); } catch { e = null; }
+        if (!e || typeof e !== 'object' || Array.isArray(e)) {
+          return Response.json({ ok: false, error: { code: 'bad_json', message: '请求体不是合法的 JSON 对象' } }, { status: 400 });
+        }
+        const visitor = String(e.visitor ?? '').trim().toLowerCase();
+        if (!/^[0-9a-f]{16,64}$/.test(visitor)) {
+          return Response.json({ ok: false, error: { code: 'bad_visitor', message: 'visitor 必须为 16–64 位十六进制字符串' } }, { status: 400 });
+        }
+        if (e.event !== 'open' && e.event !== 'use') {
+          return Response.json({ ok: false, error: { code: 'bad_event', message: 'event 只支持 open 或 use' } }, { status: 400 });
+        }
+        const now = Date.now();
+        let ts = now;
+        if (e.ts !== undefined && e.ts !== null) {
+          const n = Number(e.ts);
+          if (!Number.isFinite(n) || n <= 0) {
+            return Response.json({ ok: false, error: { code: 'bad_ts', message: 'ts 必须为毫秒时间戳' } }, { status: 400 });
+          }
+          ts = Math.min(Math.floor(n), now);
+        }
+        const day = dayOf(ts);
+        const key = day + '|' + visitor;
+        const row = visitors.get(key) || { day, visitor, visits: 0, uses: 0, firstTs: ts, lastTs: ts };
+        if (e.event === 'open') row.visits++; else row.uses++;
+        row.firstTs = Math.min(row.firstTs, ts);
+        row.lastTs = Math.max(row.lastTs, ts);
+        visitors.set(key, row);
+        return Response.json({ ok: true, day });
+      }
       if (u.pathname === '/inc') {
         const e = JSON.parse(init.body);
         rows.push({ ts: Date.now(), service: e.service, action: e.action, ok: e.ok !== false, ms: e.ms || 0, bytes: e.bytes || 0, detail: e.detail || '' });
@@ -75,6 +109,37 @@ function makeStats() {
           dayList.push({ day: d, requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 });
         }
         const byDay = new Map(dayList.map((d) => [d.day, d]));
+        // 访客活跃汇总：90 天保留、DAU/WAU/MAU 与 tool 用户同真实 DO。
+        const keepFrom = shiftDay(today, -89);
+        for (const [key, v] of visitors) if (v.day < keepFrom) visitors.delete(key);
+        const vByDay = new Map(dayList.map((d) => [d.day, { visitors: 0, visits: 0, toolUsers: 0 }]));
+        for (const v of visitors.values()) {
+          const agg = vByDay.get(v.day);
+          if (!agg) continue;
+          agg.visitors++; agg.visits += v.visits;
+          if (v.uses > 0) agg.toolUsers++;
+        }
+        const todayRows = [...visitors.values()].filter((v) => v.day === today);
+        const distinctVisitors = (from, to, toolOnly) => {
+          const set = new Set();
+          for (const v of visitors.values()) {
+            if (v.day < from || v.day > to) continue;
+            if (toolOnly && !(v.uses > 0)) continue;
+            set.add(v.visitor);
+          }
+          return set.size;
+        };
+        const visitorsSummary = {
+          today,
+          dau: todayRows.length,
+          dauYesterday: [...visitors.values()].filter((v) => v.day === shiftDay(today, -1)).length,
+          wau: distinctVisitors(shiftDay(today, -6), today, false),
+          mau: distinctVisitors(shiftDay(today, -29), today, false),
+          visitsToday: todayRows.reduce((sum, v) => sum + v.visits, 0),
+          toolDau: todayRows.filter((v) => v.uses > 0).length,
+          toolWau: distinctVisitors(shiftDay(today, -6), today, true),
+          daily: dayList.map((d) => ({ day: d.day, ...vByDay.get(d.day) })),
+        };
         const actions = new Map();
         for (const r of rows) {
           const d = byDay.get(dayOf(r.ts));
@@ -95,6 +160,7 @@ function makeStats() {
         };
         return Response.json({
           days, generatedAt: now, today, totals: rangeTotals, daily: dayList,
+          visitors: visitorsSummary,
           actions: [...actions.values()].sort((a, b) => b.count - a.count).slice(0, 30),
           recent: rows.slice(-50).reverse(),
         });

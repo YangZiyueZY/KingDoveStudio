@@ -1,6 +1,7 @@
 // KingDove Studio 工作台公共工具：接口信封、格式化、转义与常量。
 // 只依赖浏览器原生 API；不引入任何框架或 CDN。
 import { toast } from '/assets/endfield/fx.js';
+import { markUse } from './visit.js';
 
 export { toast };
 
@@ -23,6 +24,12 @@ export class ApiError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+// 访客“使用”统计：成功调用网易云 / B 站业务接口即视为使用。
+function tracksToolUse(path) {
+  const bare = String(path == null ? '' : path).split('?')[0].split('#')[0];
+  return bare.indexOf('/api/netease/') === 0 || bare.indexOf('/api/bilibili/') === 0;
 }
 
 // 所有接口都按 { ok, data | error } 信封解析；错误统一抛出可读的 ApiError。
@@ -50,6 +57,10 @@ export async function apiJSON(path, { method = 'GET', body, signal } = {}) {
     const detail = payload && payload.error;
     const message = (detail && detail.message) || '请求失败（HTTP ' + response.status + '）';
     throw new ApiError(message, (detail && detail.code) || '', response.status);
+  }
+  // 网易云 / B 站业务接口成功返回即记一次“使用”；埋点失败不影响业务。
+  if (tracksToolUse(path)) {
+    try { markUse(); } catch (error) { /* 忽略 */ }
   }
   return payload.data;
 }

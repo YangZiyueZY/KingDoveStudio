@@ -18,7 +18,7 @@
 - [全部指南｜KingDove Studio](https://studio.sumuxi.cfd/guides): KingDove Studio 全部使用指南与教程：网易云音乐解析、歌单与专辑批量解析、会员音质、哔哩哔哩视频解析、番剧解析、大会员高清、打包与格式转换、常见问题。
 - [常见问题：网易云会员音质、B站大会员高清与解析失败｜KingDove Studio](https://studio.sumuxi.cfd/faq): KingDove Studio 常见问题：网易云音乐会员音质与 B 站大会员高清为什么未生效、视频解析失败、412 风控、Cookie 与隐私、歌单批量打包、格式转换和版权说明。
 - [关于 KingDove Studio｜网易云音乐与哔哩哔哩视频解析工作台](https://studio.sumuxi.cfd/about): 了解 KingDove Studio 的定位、主要功能、技术架构、隐私措施与免责声明：网易云音乐解析、歌单批量解析、Bilibili（哔哩哔哩）视频与番剧解析。
-- [更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析](https://studio.sumuxi.cfd/changelog): KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、B 站 DASH 浏览器重封装与管理后台。
+- [更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析](https://studio.sumuxi.cfd/changelog): KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、匿名访客统计、站点图标、B 站 DASH 浏览器重封装与管理后台。
 
 ## Sitemap 与 RSS
 
