@@ -13,7 +13,10 @@ import {
   getNeteaseSong,
   getNeteaseUrls,
   resolveNeteaseSource,
+  searchNeteaseAlbums,
   searchNeteaseSongs,
+  searchNeteasePlaylists,
+  type NeteaseSearchType,
   type NeteaseSourceKind,
   type NeteaseUrlItem,
 } from '../services/netease';
@@ -25,6 +28,7 @@ const MAX_LYRIC_IDS = 200;
 const LYRIC_CONCURRENCY = 6;
 const AUDIO_EXT_RE = /\.(mp3|flac|m4a|mp4|aac|ogg|wav)$/i;
 const SOURCE_KINDS: NeteaseSourceKind[] = ['song', 'playlist', 'album', 'program'];
+const SEARCH_TYPES: NeteaseSearchType[] = ['all', 'song', 'album', 'playlist'];
 
 interface HandlerResult {
   data: unknown;
@@ -217,8 +221,32 @@ async function handleSearch(request: Request, env: Env): Promise<HandlerResult> 
   const keywords = str(body.keywords).slice(0, 100);
   if (!keywords) throw new HttpError('请输入搜索关键词', 400, 'bad_request');
   const limit = parseLimit(body.limit, 10, 1, 100);
+  const typeRaw = str(body.type);
+  if (typeRaw && !SEARCH_TYPES.includes(typeRaw as NeteaseSearchType)) {
+    throw new HttpError('type 只支持 all / song / album / playlist', 400, 'bad_request');
+  }
+  const type = (typeRaw || 'song') as NeteaseSearchType;
+  if (type === 'all') {
+    const [songs, albums, playlists] = await Promise.all([
+      searchNeteaseSongs(env, cookie, keywords, limit),
+      searchNeteaseAlbums(env, cookie, keywords, limit),
+      searchNeteasePlaylists(env, cookie, keywords, limit),
+    ]);
+    return {
+      data: { type, songs, albums, playlists },
+      detail: `type:all limit:${limit} songs:${songs.length} albums:${albums.length} playlists:${playlists.length}`,
+    };
+  }
+  if (type === 'album') {
+    const albums = await searchNeteaseAlbums(env, cookie, keywords, limit);
+    return { data: { type, songs: [], albums, playlists: [] }, detail: `type:album limit:${limit} albums:${albums.length}` };
+  }
+  if (type === 'playlist') {
+    const playlists = await searchNeteasePlaylists(env, cookie, keywords, limit);
+    return { data: { type, songs: [], albums: [], playlists }, detail: `type:playlist limit:${limit} playlists:${playlists.length}` };
+  }
   const songs = await searchNeteaseSongs(env, cookie, keywords, limit);
-  return { data: { songs }, detail: `limit:${limit}` };
+  return { data: { type: 'song', songs, albums: [], playlists: [] }, detail: `type:song limit:${limit} songs:${songs.length}` };
 }
 
 async function handleParse(request: Request, env: Env): Promise<HandlerResult> {

@@ -37,6 +37,27 @@ export interface NeteaseAlbumDetail {
   songs: NeteaseSong[];
 }
 
+export type NeteaseSearchType = 'all' | 'song' | 'album' | 'playlist';
+
+export interface NeteaseAlbumSummary {
+  id: number;
+  name: string;
+  cover: string;
+  artist: string;
+  songCount: number;
+  publishTime: number;
+  company: string;
+}
+
+export interface NeteasePlaylistSummary {
+  id: number;
+  name: string;
+  cover: string;
+  creator: string;
+  trackCount: number;
+  playCount: number;
+}
+
 export interface NeteaseUrlItem {
   id: number;
   url: string;
@@ -295,15 +316,66 @@ function vipLabelOf(vipType: number): string {
 
 // ===== 歌曲 / 歌单 / 专辑 ===== //
 
-/** 搜索单曲。 */
+function searchTake(limit: number): number {
+  const requested = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 10;
+  return Math.min(requested, 100);
+}
+
+/** 搜索单曲（cloudsearch type 1）。 */
 export async function searchNeteaseSongs(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseSong[]> {
   void env;
-  const requested = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 10;
-  const take = Math.min(requested, 100);
+  const take = searchTake(limit);
   const data = await plainPost('搜索歌曲', SEARCH_API, { s: keywords, type: '1', limit: String(take) }, cookie);
   ensureApiOk('搜索歌曲', data);
   const list = Array.isArray(data?.result?.songs) ? data.result.songs : [];
   return list.map((item: any) => normalizeSong(item)).filter((song: NeteaseSong) => song.id > 0).slice(0, take);
+}
+
+/** 搜索专辑（cloudsearch type 10）。 */
+export async function searchNeteaseAlbums(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseAlbumSummary[]> {
+  void env;
+  const take = searchTake(limit);
+  const data = await plainPost('搜索专辑', SEARCH_API, { s: keywords, type: '10', limit: String(take) }, cookie);
+  ensureApiOk('搜索专辑', data);
+  const list = Array.isArray(data?.result?.albums) ? data.result.albums : [];
+  const albums: NeteaseAlbumSummary[] = list.map((item: any): NeteaseAlbumSummary => {
+    const directArtist = Array.isArray(item?.artist)
+      ? item.artist.map((artist: any) => str(artist?.name ?? artist)).filter(Boolean).join('/')
+      : typeof item?.artist === 'string' || typeof item?.artist === 'number'
+        ? str(item.artist)
+        : str(item?.artist?.name);
+    const artists = directArtist || (Array.isArray(item?.artists)
+      ? item.artists.map((artist: any) => str(artist?.name)).filter(Boolean).join('/')
+      : '');
+    return {
+      id: Number(item?.id) || 0,
+      name: str(item?.name),
+      cover: toHttpsUrl(item?.picUrl) || getPicUrl(item?.picId_str || item?.pic),
+      artist: artists,
+      songCount: Number(item?.size) || 0,
+      publishTime: Number(item?.publishTime) || 0,
+      company: str(item?.company),
+    };
+  });
+  return albums.filter((album) => album.id > 0).slice(0, take);
+}
+
+/** 搜索歌单（cloudsearch type 1000）。 */
+export async function searchNeteasePlaylists(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteasePlaylistSummary[]> {
+  void env;
+  const take = searchTake(limit);
+  const data = await plainPost('搜索歌单', SEARCH_API, { s: keywords, type: '1000', limit: String(take) }, cookie);
+  ensureApiOk('搜索歌单', data);
+  const list = Array.isArray(data?.result?.playlists) ? data.result.playlists : [];
+  const playlists: NeteasePlaylistSummary[] = list.map((item: any): NeteasePlaylistSummary => ({
+    id: Number(item?.id) || 0,
+    name: str(item?.name),
+    cover: toHttpsUrl(item?.coverImgUrl),
+    creator: str(item?.creator?.nickname),
+    trackCount: Number(item?.trackCount) || 0,
+    playCount: Number(item?.playCount) || 0,
+  }));
+  return playlists.filter((playlist) => playlist.id > 0).slice(0, take);
 }
 
 async function fetchSongDetailsByIds(cookie: string, ids: number[]): Promise<NeteaseSong[]> {

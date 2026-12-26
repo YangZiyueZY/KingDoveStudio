@@ -131,6 +131,36 @@ function looksLikeSource(text) {
   return false;
 }
 
+const NETEASE_SEARCH_TYPES = [
+  { value: 'all', label: '综合', limit: 20 },
+  { value: 'song', label: '单曲', limit: 100 },
+  { value: 'album', label: '专辑', limit: 30 },
+  { value: 'playlist', label: '歌单', limit: 30 },
+];
+
+function neteaseSearchMeta(type) {
+  for (const item of NETEASE_SEARCH_TYPES) {
+    if (item.value === type) return item;
+  }
+  return null;
+}
+
+function neteaseSearchLabel(type) {
+  const meta = neteaseSearchMeta(type);
+  return meta ? meta.label : NETEASE_SEARCH_TYPES[0].label;
+}
+
+function neteaseSearchLimit(type) {
+  const meta = neteaseSearchMeta(type);
+  return meta ? meta.limit : NETEASE_SEARCH_TYPES[0].limit;
+}
+
+// 响应里的 type（新版接口）优先；缺失或未知时回退到本次请求的 type，再回退「综合」。
+function neteaseSearchType(value, fallback) {
+  const meta = neteaseSearchMeta(value) || neteaseSearchMeta(fallback);
+  return meta ? meta.value : NETEASE_SEARCH_TYPES[0].value;
+}
+
 export function initNetease() {
   const root = document.getElementById('view-netease');
   if (!root) return { applyConfig() {} };
@@ -217,6 +247,11 @@ export function initNetease() {
   function getKind() {
     const checked = form.querySelector('input[name="ne-kind"]:checked');
     return checked ? checked.value : '';
+  }
+
+  function getSearchType() {
+    const checked = form.querySelector('input[name="ne-search-type"]:checked');
+    return checked ? neteaseSearchType(checked.value, '') : NETEASE_SEARCH_TYPES[0].value;
   }
 
   function showLoading(label) {
@@ -365,7 +400,41 @@ export function initNetease() {
     updateSelectionUi();
   }
 
-  function renderSearch(keyword, songs) {
+  function searchBlockHtml(eyebrow, label, count, bodyHtml) {
+    return '<div class="bs-search-block"><h3 class="bs-subhead"><span class="ef-pair"><span class="ef-eyebrow">' + eyebrow + '</span><span>' + label + '</span></span><span class="ef-field">' + count + '</span></h3>' + bodyHtml + '</div>';
+  }
+
+  function albumRowHtml(album) {
+    const facts = [];
+    if (album.artist) facts.push(album.artist);
+    if (album.songCount) facts.push(album.songCount + ' 首');
+    if (album.company) facts.push(album.company);
+    if (album.publishTime) facts.push(fmtDate(album.publishTime));
+    return '<li class="bs-vrow is-plain">' +
+      coverHtml(album.cover, 'bs-cover-thumb') +
+      '<div class="bs-vrow-main"><span class="bs-vrow-title">' + esc(album.name || '未命名专辑') + '</span><span class="ef-field">' + esc(facts.join(' / ')) + '</span></div>' +
+      '<div class="bs-vrow-acts"><button class="ef-btn small" type="button" data-ne-open="album" data-ne-id="' + esc(album.id) + '" aria-label="查看专辑：' + esc(album.name || '未命名专辑') + '" title="打开专辑并载入曲目">查看专辑</button></div>' +
+    '</li>';
+  }
+
+  function playlistRowHtml(playlist) {
+    const facts = [];
+    if (playlist.creator) facts.push('创建者 ' + playlist.creator);
+    if (playlist.trackCount) facts.push(playlist.trackCount + ' 首');
+    if (playlist.playCount) facts.push('播放 ' + fmtCount(playlist.playCount));
+    return '<li class="bs-vrow is-plain">' +
+      coverHtml(playlist.cover, 'bs-cover-thumb') +
+      '<div class="bs-vrow-main"><span class="bs-vrow-title">' + esc(playlist.name || '未命名歌单') + '</span><span class="ef-field">' + esc(facts.join(' / ')) + '</span></div>' +
+      '<div class="bs-vrow-acts"><button class="ef-btn small" type="button" data-ne-open="playlist" data-ne-id="' + esc(playlist.id) + '" aria-label="查看歌单：' + esc(playlist.name || '未命名歌单') + '" title="打开歌单并载入曲目">查看歌单</button></div>' +
+    '</li>';
+  }
+
+  function renderSearch(keyword, data, fallbackType) {
+    const payload = data && typeof data === 'object' ? data : {};
+    const songs = (Array.isArray(payload.songs) ? payload.songs : []).filter((song) => song && Number(song.id) > 0);
+    const albums = (Array.isArray(payload.albums) ? payload.albums : []).filter((album) => album && Number(album.id) > 0);
+    const playlists = (Array.isArray(payload.playlists) ? payload.playlists : []).filter((playlist) => playlist && Number(playlist.id) > 0);
+    const searchType = neteaseSearchType(payload.type, fallbackType);
     state.mode = 'search';
     state.song = null;
     state.playlist = null;
@@ -374,12 +443,28 @@ export function initNetease() {
     state.shuffleHistory = [];
     state.selected = new Set();
     state.songsById = new Map(songs.map((song) => [Number(song.id), song]));
-    if (!songs.length) {
-      showResult('<section class="ef-panel"><h2><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索结果</span></span><span class="ef-field">0 首</span></h2><p class="ef-empty">没有找到与「' + esc(keyword) + '」相关的歌曲。换个关键词，或直接粘贴歌曲 / 歌单链接解析。</p></section>');
+    if (!songs.length && !albums.length && !playlists.length) {
+      const label = neteaseSearchLabel(searchType);
+      const scope = searchType === 'all' ? '歌曲、专辑或歌单' : label;
+      showResult('<section class="ef-panel"><h2><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索结果</span></span><span class="ef-field">' + esc(label) + '</span></h2><p class="ef-empty">没有找到与「' + esc(keyword) + '」相关的' + esc(scope) + '。换个关键词或切换搜索类型试试。</p></section>');
       return;
     }
-    showResult('<section class="ef-panel"><h2><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索结果</span></span><span class="ef-field">' + esc(keyword) + ' / ' + songs.length + ' 首</span></h2>' +
-      '<ul class="bs-track-list">' + songs.map((song, index) => trackRow(song, index, false)).join('') + '</ul></section>');
+    const blocks = [];
+    if (songs.length) {
+      blocks.push(searchBlockHtml('Tracks', '单曲', songs.length + ' 首',
+        '<ul class="bs-track-list">' + songs.map((song, index) => trackRow(song, index, false)).join('') + '</ul>'));
+    }
+    if (albums.length) {
+      blocks.push(searchBlockHtml('Albums', '专辑', albums.length + ' 张',
+        '<ul class="bs-vlist">' + albums.map(albumRowHtml).join('') + '</ul>'));
+    }
+    if (playlists.length) {
+      blocks.push(searchBlockHtml('Playlists', '歌单', playlists.length + ' 个',
+        '<ul class="bs-vlist">' + playlists.map(playlistRowHtml).join('') + '</ul>'));
+    }
+    showResult('<section class="ef-panel" aria-labelledby="ne-search-title"><h2 id="ne-search-title"><span class="ef-pair"><span class="ef-eyebrow">Search</span><span>搜索结果</span></span><span class="ef-field">' + esc(keyword) + '</span></h2>' +
+      blocks.join('') +
+    '</section>');
   }
 
   async function runParse(source, kind) {
@@ -414,15 +499,17 @@ export function initNetease() {
 
   async function runSearch(keyword) {
     const seq = ++state.seq;
+    const type = getSearchType();
+    const limit = neteaseSearchLimit(type);
     setNotice(notice, '');
     setBusy(searchBtn, true, '搜索中…');
-    showLoading('正在搜索歌曲…');
+    showLoading(type === 'all' ? '正在搜索歌曲、专辑与歌单…' : ('正在搜索' + neteaseSearchLabel(type) + '…'));
     try {
-      const data = await apiJSON('/api/netease/search', { method: 'POST', body: { keywords: keyword, limit: 100 } });
+      const data = await apiJSON('/api/netease/search', { method: 'POST', body: { keywords: keyword, limit: limit, type: type } });
       if (seq !== state.seq) return;
       loading.hidden = true;
       root.setAttribute('aria-busy', 'false');
-      renderSearch(keyword, Array.isArray(data && data.songs) ? data.songs : []);
+      renderSearch(keyword, data, type);
     } catch (error) {
       if (seq !== state.seq) return;
       const message = error && error.message ? error.message : String(error);
@@ -1083,6 +1170,17 @@ export function initNetease() {
   });
 
   result.addEventListener('click', (event) => {
+    const opener = event.target.closest('[data-ne-open]');
+    if (opener) {
+      const kind = String(opener.dataset.neOpen || '');
+      const id = Number(opener.dataset.neId);
+      if ((kind === 'album' || kind === 'playlist') && Number.isSafeInteger(id) && id > 0) {
+        const url = 'https://music.163.com/' + kind + '?id=' + encodeURIComponent(String(id));
+        input.value = url;
+        runParse(url, kind);
+      }
+      return;
+    }
     const bulk = event.target.closest('[data-ne-bulk]');
     if (bulk) {
       const action = bulk.dataset.neBulk;

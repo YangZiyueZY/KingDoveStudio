@@ -40,16 +40,22 @@ KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态
 关键点：
 - 请求 `https://interface3.music.163.com/eapi/...` 的 `params` 用 AES-ECB（key `e82ckenh8dichen8`，PKCS#7，hex 输出）。加密原文：`urlPath.replace('/eapi/', '/api/') + '-36cd479b6b5-' + JSON.stringify(payload) + '-36cd479b6b5-' + md5hex('nobody' + apiPath + 'use' + JSON.stringify(payload) + 'md5forencrypt')`。
 - eapi 请求头：`User-Agent`（原项目 UA 或 `UA_PC` 均可）、`Referer: https://music.163.com/`、`Cookie`（账号 cookie 合并 `os=pc; appver=8.9.70; deviceId=pyncm!`），`Content-Type: application/x-www-form-urlencoded`，body `params=<hex>`。
-- 公开接口（可直接普通 POST 表单）：搜索 `https://music.163.com/api/cloudsearch/pc`（`s,type=1,limit`）；歌单 `https://music.163.com/api/v6/playlist/detail`（`id`）；歌曲详情 `https://interface3.music.163.com/api/v3/song/detail`（`c=[{"id":ID,"v":0}]`）；专辑 `https://music.163.com/api/v1/album/{id}`；歌词 `https://interface3.music.163.com/api/song/lyric`（`id,cp=false,tv=0,lv=0,rv=0,kv=0,yv=0,ytv=0,yrv=0`）；账号资料 `https://music.163.com/api/nuser/account/get`（带 Cookie）。
+- 公开接口（可直接普通 POST 表单）：搜索 `https://music.163.com/api/cloudsearch/pc`（`s,type,limit`；`type=1` 单曲、`10` 专辑、`1000` 歌单，一次请求只搜一类，返回对应分类的 `result.songs` / `result.albums` / `result.playlists`）；歌单 `https://music.163.com/api/v6/playlist/detail`（`id`）；歌曲详情 `https://interface3.music.163.com/api/v3/song/detail`（`c=[{"id":ID,"v":0}]`）；专辑 `https://music.163.com/api/v1/album/{id}`；歌词 `https://interface3.music.163.com/api/song/lyric`（`id,cp=false,tv=0,lv=0,rv=0,kv=0,yv=0,ytv=0,yrv=0`）；账号资料 `https://music.163.com/api/nuser/account/get`（带 Cookie）。
 - 歌曲详情/搜索的歌曲对象：`{ id:number, name:string, artists:string /* 'A/B' */, album:string, picUrl:string, duration:number /* 毫秒 */ }`。封面直接取 `al.picUrl` / `album.picUrl`，没有再走加密图片 ID。
 - 歌单需要先用 `trackIds` 拿全部 id，再按 100 个一批调用歌曲详情。歌单返回 `{ id,name,cover,creator,trackCount,description,tracks }`；专辑返回 `{ id,name,cover,artist,publishTime,description,songs }`。`trackCount` 用接口给的数，tracks 数量可能少于它（无版权），以实际返回为准。
+- 搜索结果对象：单曲即上面的 `NeteaseSong`；专辑 `NeteaseAlbumSummary` 为 `{ id,name,cover,artist,songCount,publishTime,company }`（`cover` 取 `picUrl`，没有则用 `picId_str` / `pic` 加密拼接；`artist` 兼容 `artist[]`（对象或字符串）、`artist` 字符串、`artist.name` 与 `artists[]`，多歌手以 `/` 拼接；`songCount` 取上游 `size`；`publishTime` 为毫秒时间戳；`company` 为发行公司）；歌单 `NeteasePlaylistSummary` 为 `{ id,name,cover,creator,trackCount,playCount }`（`cover` 取 `coverImgUrl`，`creator` 取 `creator.nickname`，`playCount` 为播放数）。三类搜索都会丢弃 `id <= 0` 的条目并按 `limit` 截断，`cover` 统一升级为 `https://`。
 - 音质列表：`standard, exhigh, lossless, hires, jyeffect, sky, jymaster, dolby`。`dolby` 时 eapi payload `encodeType:'mp4'`，其它 `'flac'`；payload 另有 `ids:[id]`、`level`、`header: JSON.stringify({os:'pc',appver:'',osver:'',deviceId:'pyncm!',requestId:'2xxxxxxx'})`；`sky` 加 `immerseType:'c51'`。歌曲播放地址接口：`https://interface3.music.163.com/eapi/song/enhance/player/url/v1`。
 - 网易云返回的 code 可能是 200 但 `data[].url` 为 null（无版权/无会员）：返回 `url:''`，不要编造。`code` 字段是 HTTP 层；业务失败用 `code` 或 message。
 
 ### 服务导出（管理后台也会调用，名字固定）
 ```ts
 export interface NeteaseSong { id:number; name:string; artists:string; album:string; picUrl:string; duration:number; }
+export type NeteaseSearchType = 'all'|'song'|'album'|'playlist';
+export interface NeteaseAlbumSummary { id:number; name:string; cover:string; artist:string; songCount:number; publishTime:number; company:string; }
+export interface NeteasePlaylistSummary { id:number; name:string; cover:string; creator:string; trackCount:number; playCount:number; }
 export async function searchNeteaseSongs(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseSong[]>;
+export async function searchNeteaseAlbums(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseAlbumSummary[]>;
+export async function searchNeteasePlaylists(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteasePlaylistSummary[]>;
 export async function getNeteaseSong(env: Env, cookie: string, id: number): Promise<NeteaseSong>;
 export async function getNeteasePlaylist(env: Env, cookie: string, id: number): Promise<{ id:number; name:string; cover:string; creator:string; trackCount:number; description:string; tracks:NeteaseSong[] }>;
 export async function getNeteaseAlbum(env: Env, cookie: string, id: number): Promise<{ id:number; name:string; cover:string; artist:string; publishTime:number; description:string; songs:NeteaseSong[] }>;
@@ -62,6 +68,7 @@ export async function pollNeteaseQr(env: Env, key: string): Promise<{ state:'wai
 export function parseNeteaseSource(source: string, kind?: 'song'|'playlist'|'album'): { kind:'song'|'playlist'|'album'; id:number };
 ```
 
+- 搜索：`NeteaseSearchType` 是公开接口的字符串类型，`all` 由路由层并发调用 `searchNeteaseSongs` / `searchNeteaseAlbums` / `searchNeteasePlaylists` 实现；三个服务函数各自只发一次 cloudsearch 请求（上游数字 `type` 分别为 1 / 10 / 1000），返回 `result.songs` / `result.albums` / `result.playlists` 归一化后的数组。服务层对 `limit` 兜底：非正/非法按 10，上限 100（路由侧另有严格校验，见下）。
 - `verifyNeteaseCookie` 用测试曲目 `1330348068`、`lossless` 请求播放地址：拿到 url 则 `ok:true, message:'Cookie 可用，已成功解析无损音质'`；否则 `ok:false` 并说明（不要用周杰伦曲目做验证）。
 - `getNeteaseProfile`：请求 `/api/nuser/account/get`，取 `profile.nickname`、`profile.userId`、`account.vipType`；`vipType===11` → `黑胶VIP`，`0` → `非会员`，其它 → `会员(vipType=N)`。网络失败返回 `{}`，不抛错。
 - `createNeteaseQr` 走 eapi `https://interface3.music.163.com/eapi/login/qrcode/unikey`（payload `{type:1,header}`）；`pollNeteaseQr` 走 `https://interface3.music.163.com/eapi/login/qrcode/client/login`（payload `{key,type:1,header}`）；`code 801` waiting、`802` scanned、`803` success 并从该响应头 `Set-Cookie` 取 `MUSIC_U`，拼出 `MUSIC_U=<value>;os=pc;appver=8.9.70;` 作为 `cookie` 返回。`800`/其它 → expired/error。
@@ -71,7 +78,7 @@ export function parseNeteaseSource(source: string, kind?: 'song'|'playlist'|'alb
 ### 路由
 | 方法 | 路径 | 请求 | 成功 `data` |
 | --- | --- | --- | --- |
-| POST | `/api/netease/search` | `{ keywords:string, limit?:number }`（limit 1–30，默认 10） | `{ songs: NeteaseSong[] }` |
+| POST | `/api/netease/search` | `{ keywords:string, type?:'all'|'song'|'album'|'playlist', limit?:number }`（type 缺省 song；limit 须为 1–100 的整数，默认 10，按分类计数；type=all 时同时搜索三类） | `{ type, songs: NeteaseSong[], albums: NeteaseAlbumSummary[], playlists: NeteasePlaylistSummary[] }`（`type` 为实际生效类型；未选分类为空数组） |
 | POST | `/api/netease/parse` | `{ source:string, kind?:'song'|'playlist'|'album' }` | `{ kind, song?, playlist?, album? }` |
 | POST | `/api/netease/url` | `{ id:number, level?:string, filename?:string }` | `{ id, level, url, proxyUrl, playUrl, directUrl, size, br, type, md5?, qualityLabel }`；无 url 时 404 `no_url` |
 | POST | `/api/netease/urls` | `{ ids:number[], level?:string }`（最多 500 个） | `{ level, items: [{id,url,proxyUrl,directUrl,size,br,type,level,error?}] }`；单曲无源不整体失败 |
@@ -79,6 +86,7 @@ export function parseNeteaseSource(source: string, kind?: 'song'|'playlist'|'alb
 | GET | `/api/netease/lyric?id=` | — | `{ lrc, tlyric }` |
 
 - `level` 缺省用 `getSettings(env).netease.defaultLevel`；校验在 `NETEASE_LEVELS` 中，非法则 400。
+- 搜索：`keywords` 必填（取前 100 字）；`type` 缺省或空串按 `song`，非法值 400 `bad_request`「type 只支持 all / song / album / playlist」；`limit` 必须是 1–100 的整数（越界/非整数 400 `bad_request`，不会夹取），缺省 10。`type=all` 时并发搜索三类，每类最多 `limit` 条；详见文末「网易云搜索类型」。
 - `filename` 仅用于签名的 `Content-Disposition`；扩展名按返回 `type`（如 `mp3`/`flac`/`m4a`）追加。`proxyUrl` 用 `signProxyUrl(env, { url, service:'netease', kind:'audio', filename: safeName, download:true })`。
 - 路由要确保 `url` 是 `https://` 才签代理；否则 proxyUrl 给空字符串。
 - `directUrl`：仅当 `getSettings(env).netease.direct === true` 且上游音频 URL 的 host 通过 `isAllowedDirectHost(host, 'netease')`（仅 `music.126.net` 及其子域）时，由 `directUrlFromProxyUrl(proxyUrl)` 把 `/api/proxy?` 换成 `/api/dl?` 得到；否则为空字符串。`url` / `proxyUrl` / `playUrl` 字段语义不变；`playUrl` 仍指向 `/api/proxy`（试听不走直连）。
@@ -218,7 +226,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 - 移动端 ≤720px 用底部标签栏（`.ef-tabbar`），处理 `viewport-fit=cover` 与 safe-area；360/390/430 宽不能横向滚动，触控目标 ≥44px，输入框字号 ≥16px。
 - 主工作台（`public/index.html`）需要覆盖：
   1. 顶栏：KingDove Studio 字标、服务切换（网易云/B 站）、下载任务入口（显示进行中数量）、管理后台链接、深浅切换；移动端底部标签栏。
-  2. 网易云台：输入框 + 类型选择（自动/单曲/歌单/专辑）+ 解析；没有协议/ID 时可当搜索用（搜索框单独或复用均可）；音质选择（来自 `NETEASE_LEVELS`）；结果区：单曲卡片（封面、歌名、歌手、专辑、时长、音质、试听、下载、加入打包），歌单/专辑列表（封面头图、歌曲复选列表、全选、下载选中/ZIP 打包）；搜索列表。
+  2. 网易云台：输入框 + 解析类型选择（自动/单曲/歌单/专辑）+ 解析；关键词搜索另设搜索类型选择（综合/单曲/专辑/歌单，默认综合），请求 `/api/netease/search` 时携带 `type`，`limit` 取 综合 20 / 单曲 100 / 专辑 30 / 歌单 30；音质选择（来自 `NETEASE_LEVELS`）；结果区：单曲卡片（封面、歌名、歌手、专辑、时长、音质、试听、下载、加入打包），歌单/专辑列表（封面头图、歌曲复选列表、全选、下载选中/ZIP 打包）；搜索结果按单曲 / 专辑 / 歌单分块展示（带数量，空分类不显示），专辑 / 歌单行提供「查看专辑」「查看歌单」按钮，点击按 `https://music.163.com/<album|playlist>?id=<id>` 走 `/api/netease/parse` 载入曲目。
   3. 试听：原生 `<audio>` 用代理音频 URL；可选歌词（`/api/netease/lyric`），逐行高亮不做强制。注意浏览器 autoplay 限制。
   4. B 站台：输入框（链接/BV/av/短链/ep/ss/合集/收藏夹）+ 解析；视频详情（封面、标题、UP、播放/点赞/弹幕数、分P 选择、清晰度档位）；操作：播放（`format=mp4` 的 durl proxyUrl 给 `<video>`；没有 durl 时用最高可用档位就提示）、下载 MP4（durl，单文件）、下载高清（DASH：把视频+音频流加入打包或分别下载）、加入打包；番剧/合集/收藏夹/UP 主投稿：列表可勾选、打包下载；搜索：视频/番剧切换、结果列表可直接解析或加入打包。
   5. 浏览器 ZIP 打包：`public/assets/vendor/fflate.js` 已拷贝（ESM，`import { Zip, ZipPassThrough, ZipDeflate } from '/assets/vendor/fflate.js'`）。用 fflate 流式 `Zip` + `ZipPassThrough` 把多个文件按目录/文件名打包（音视频本身已压缩，用 store 不压缩），逐块写入；支持 File System Access API（`showSaveFilePicker`）时边下边写文件，不支持时回退到 Blob 下载（>1.5GB 时提示可能失败）。显示每个条目的进度、总进度、速度、取消。**ZIP 与下载任务的网易云音频条目先尝试后端返回的 `directUrl`（`/api/dl?...` 302 直连，为空则跳过），失败/非 2xx/返回 HTML 时回退 `proxyUrl`（`/api/proxy?...`）用 fetch 读取**；B 站与封面仍走代理，不能依赖上游 CORS。ZIP 内的元数据文本（如 `歌单名.txt` 或 `合集.txt`，含来源链接/抓取时间/音质）可选但推荐。
@@ -231,7 +239,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
   3. 账号：网易云与 B 站两块；每块显示账号行（名称、会员标签、等级、Cookie 脱敏预览、默认/禁用/验证状态、上次验证时间），操作：设为默认、验证、启用/停用、重命名、删除（红色仅用于删除）。添加表单：粘贴 Cookie（网易云可只贴 MUSIC_U 值，B 站可只贴 SESSDATA 值）+ 可选名称；「扫码添加」按钮弹出对话框：显示 `qrSvg`、轮询 `/api/admin/qr/:service/poll?key=`（2 秒），等待/已扫码/成功/过期状态，成功后关闭并刷新账号列表。
   4. 设置：网易云启用开关 + 默认音质；B 站启用开关 + 默认清晰度；保存后 toast。
   5. 顶部有「返回工作台」链接；遵循同一套终末地主题与响应式要求。
-- 验收：headless Chromium 1440 与 390 宽、浅色/深色截图不得横向滚动，控制台无报错；真实接口（wrangler dev）跑通至少「网易云搜索 → 歌曲 → 取 URL」「B 站解析 → 清晰度」「管理后台登录 → 添加账号/统计」。
+- 验收：headless Chromium 1440 与 390 宽、浅色/深色截图不得横向滚动，控制台无报错；真实接口（wrangler dev）跑通至少「网易云搜索（综合 / 单曲 / 专辑 / 歌单）→ 查看专辑/歌单 → 取 URL」「B 站解析 → 清晰度」「管理后台登录 → 添加账号/统计」。
 ---
 
 ## 实现完成后的口径修订（2026.12.17，以此为准）
@@ -369,3 +377,19 @@ visitors: {
 - `DELETE /api/admin/client-errors` → 转发 DO `DELETE https://stats/client-errors`，成功返回 `ok({ cleared: true, count: <清空条数> })`（`data.cleared` 恒为 `true`；`count` 为本次清空条数）；DO 失败返回 `502 stats_error`。
 - 其他方法返回 405 `method_not_allowed`；未登录由管理员中间件返回 401 `unauthorized`。
 - 管理后台「报错监测」页展示 `errors` 列表（`device` 直接是对象）；`total`/`retained` 为累计/当前保留计数。工具栏「导出」按钮调用 `GET /api/admin/client-errors/export`，下载 `client-errors-YYYYMMDD-HHmm.json`（含 `exportedAt`、`site`、`generatedAt`、`total`、`retained`、`count` 与全部保留记录）。
+
+---
+
+## 网易云搜索类型（2026.12.26 新增）
+
+网易云关键词搜索新增类型选择与专辑 / 歌单结果；后端契约与前端约定如下（上文对应段落已同步）：
+
+1. **路由**：`POST /api/netease/search`，body `{ keywords:string, type?:'all'|'song'|'album'|'playlist', limit?:number }`。
+   - `keywords` 必填，取前 100 字；空则 400 `bad_request`「请输入搜索关键词」。
+   - `type` 缺省或空串按 `song`；仅接受 `all` / `song` / `album` / `playlist`，其它值 400 `bad_request`「type 只支持 all / song / album / playlist」。
+   - `limit` 必须是 1–100 的整数（越界或非整数 400 `bad_request`，不会夹取），缺省 10；`limit` 按分类计数。
+   - 响应 `data` 为 `{ type, songs: NeteaseSong[], albums: NeteaseAlbumSummary[], playlists: NeteasePlaylistSummary[] }`：`type` 为实际生效类型（缺省请求时为 `'song'`）；未选分类为空数组；`type=all` 并发搜索三类，每类最多 `limit` 条。
+   - 统计 `detail` 为 `type:<type> limit:<limit>` 加本次请求各分类的 `<分类>:<条数>`（如 `type:all limit:20 songs:20 albums:20 playlists:20`、`type:album limit:30 albums:20`）。
+2. **上游**：cloudsearch/pc 一次只搜一类，body `s,type,limit`，数字 `type`：`1` 单曲 → `result.songs`、`10` 专辑 → `result.albums`、`1000` 歌单 → `result.playlists`。公开接口的字符串 `type` 与上游数字 `type` 是两个字段，`all` 由路由层拆成三次请求。
+3. **服务导出**：新增 `NeteaseSearchType`、`NeteaseAlbumSummary`（`id,name,cover,artist,songCount,publishTime,company`）、`NeteasePlaylistSummary`（`id,name,cover,creator,trackCount,playCount`）、`searchNeteaseAlbums`、`searchNeteasePlaylists`；`searchNeteaseSongs` 保留。字段来源：专辑 `cover` 取 `picUrl` 或 `picId_str` / `pic` 加密拼接、`artist` 兼容 `artist[]` / `artist` / `artists[]`、`songCount` 取 `size`；歌单 `cover` 取 `coverImgUrl`、`creator` 取 `creator.nickname`；`id <= 0` 的条目丢弃。
+4. **前端**：搜索类型单选（综合 / 单曲 / 专辑 / 歌单，默认综合）与解析类型（`ne-kind`）相互独立；请求 `limit` 为综合 20、单曲 100、专辑 30、歌单 30；结果按单曲 / 专辑 / 歌单分块展示并带数量（空分类不显示）；专辑 / 歌单行点「查看专辑」「查看歌单」时以 `https://music.163.com/<album|playlist>?id=<id>` 调用 `/api/netease/parse`（带 `kind`）载入曲目。
