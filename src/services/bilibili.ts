@@ -551,29 +551,50 @@ async function videoDetail(ctx: BiliCtx, bvid: string, aid: number, page = 1): P
   };
 }
 
+function mapPgcEpisode(raw: any, sectionTitle = ''): Record<string, any> {
+  const ep = asRecord(raw);
+  const title = cleanText(ep.title) || `第 ${str(ep.title)} 话`;
+  return {
+    ep_id: ep.id ?? ep.ep_id ?? null,
+    aid: ep.aid ?? null,
+    bvid: ep.bvid ?? null,
+    cid: ep.cid ?? null,
+    title,
+    long_title: cleanText(ep.long_title),
+    cover: httpsUrl(ep.cover),
+    // PGC 接口的 duration 是毫秒，统一换成秒
+    duration: Math.round(toNumber(ep.duration, 0) / 1000),
+    pub_time: toNumber(ep.pub_time, 0),
+    badge: ep.badge || '',
+    section: sectionTitle,
+  };
+}
+
 async function bangumiDetail(ctx: BiliCtx, seasonId?: number, epId?: number): Promise<Record<string, any>> {
   if (!seasonId && !epId) throw new HttpError('番剧需要 season_id 或 ep_id', 400, 'bad_request');
   const params: Record<string, unknown> = seasonId ? { season_id: seasonId } : { ep_id: epId };
   const payload = await fetchJson(ctx, API_PGC_SEASON, params);
   const result = asRecord(payload.result);
 
-  const episodes: any[] = asArray(result.episodes).map((raw) => {
-    const ep = asRecord(raw);
-    const title = cleanText(ep.title) || `第 ${str(ep.title)} 话`;
-    return {
-      ep_id: ep.id ?? null,
-      aid: ep.aid ?? null,
-      bvid: ep.bvid ?? null,
-      cid: ep.cid ?? null,
-      title,
-      long_title: cleanText(ep.long_title),
-      cover: httpsUrl(ep.cover),
-      // PGC 接口的 duration 是毫秒，统一换成秒
-      duration: Math.round(toNumber(ep.duration, 0) / 1000),
-      pub_time: toNumber(ep.pub_time, 0),
-      badge: ep.badge || '',
-    };
-  });
+  const episodes: any[] = asArray(result.episodes).map((raw) => mapPgcEpisode(raw));
+
+  // 活动 / 未开播的番剧常把花絮、官宣等可播放内容放在 section[].episodes，顶层 episodes 为空。
+  // 仅在这种情况下合并各分栏里的 PGC 剧集（ep_id 与 cid 均有效），避免把普通番剧的大量花絮 / 预告塞进剧集列表。
+  if (episodes.length === 0) {
+    const seen = new Set<number>();
+    for (const sectionRaw of asArray(result.section)) {
+      const section = asRecord(sectionRaw);
+      const sectionTitle = cleanText(section.title);
+      for (const raw of asArray(section.episodes)) {
+        const ep = asRecord(raw);
+        const itemEpId = toNumber(ep.id ?? ep.ep_id, 0);
+        const itemCid = toNumber(ep.cid, 0);
+        if (itemEpId <= 0 || itemCid <= 0 || seen.has(itemEpId)) continue;
+        seen.add(itemEpId);
+        episodes.push(mapPgcEpisode(ep, sectionTitle));
+      }
+    }
+  }
 
   let wanted: any = null;
   if (epId) wanted = episodes.find((item) => Number(item.ep_id) === Number(epId)) || null;

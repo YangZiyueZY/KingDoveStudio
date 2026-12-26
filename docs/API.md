@@ -137,6 +137,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 
 - 归一化字段与 `BiliBiliDown/bili_api.py` 保持一致（`video_detail/bangumi_detail/season_archives/series_archives/fav_items/fav_folders/space_videos/search/playinfo` 的返回结构）。
 - `biliPlayinfo`：`format==='mp4'` 时 `fnval=1`，否则 `fnval=4048`。返回 `{ qn, qualityLabel, qualities:[{qn,label,short,available,vip}], dash:{video,audio,dolby,flac}, durl:[{order,url,backupUrls,length,size}], loggedIn, format }`；stream 字段：`{id,baseUrl,backupUrls,bandwidth,codecs,width,height,frameRate,mimeType}`。`qualityLabel` 用 `BILI_QUALITY_LABELS`，`short` 用 `BILI_QUALITY_SHORT`。番剧用 PGC playurl。
+- `bangumiDetail`（`ss`/`ep` 链接）：顶层 `result.episodes` 非空时保持原有映射；为空（活动 / 未开播番剧，如 `ss318350`）时合并 `result.section[].episodes` 中 `ep_id`、`cid` 均有效的 PGC 剧集并按 `ep_id` 去重，每个剧集带 `section` 分栏标题；`ep_id` 定位同时覆盖合并后的剧集。UGC 分栏（`ep_id=0`、只有 `aid`/BV 链接）不并入。
 - `biliCollection` 支持的 `kind`：`season`（`season_id,mid,page,page_size`）、`series`（`series_id,mid`）、`fav`（`media_id,page`）、`fav_folders`（`mid?`，缺省从 cookie 对应账号或 nav 取 mid）、`space`（`mid,page,keyword?`）、`bangumi`（`season_id` 或 `ep_id`）。返回结构与参考实现一致（season: `{kind:'season',title,cover,description,total,page,page_size,items}`；fav: `{kind:'fav',title,total,page,items}`；fav_folders: `{folders:[...]}`；space: `{kind:'space',title,total,page,items}`；bangumi: `bangumi_detail` 结构）。
 - 多个出站请求尽量并行（`Promise.all`），注意 Worker 单次调用子请求上限（免费版 50）。歌单/合集分页不要递归无限循环。
 - `biliDanmaku` 请求 `https://comment.bilibili.com/{cid}.xml`（带 Referer），若返回非 XML 尝试 `DecompressionStream('deflate')` 或直接按文本返回。

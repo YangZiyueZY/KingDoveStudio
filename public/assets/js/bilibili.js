@@ -362,14 +362,22 @@ export function initBilibili() {
   }
 
   function episodesHtml(episodes) {
+    const groups = [];
+    episodes.forEach((ep) => {
+      const label = typeof ep.section === 'string' ? ep.section : '';
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) last.items.push(ep);
+      else groups.push({ label, items: [ep] });
+    });
+    const listHtml = (items) => '<ul class="bs-part-list">' + items.map((ep) =>
+      '<li><button class="bs-part bs-ep" type="button" data-bi-ep="' + esc(ep.ep_id) + '" aria-current="' + (Number(ep.ep_id) === Number(state.epId) ? 'true' : 'false') + '">' +
+        '<span class="ef-field">' + esc(ep.title || '剧集') + '</span>' +
+        '<span class="bs-part-name">' + esc(ep.long_title || ep.title || '') + (ep.badge ? ' <span class="ef-state">' + esc(ep.badge) + '</span>' : '') + '</span>' +
+        '<span class="ef-field">' + esc(fmtSec(ep.duration)) + '</span>' +
+      '</button></li>').join('') + '</ul>';
     return '<div class="bs-section"><h3 class="bs-subhead"><span class="ef-pair"><span class="ef-eyebrow">Episodes</span><span>剧集</span></span><span class="ef-field">共 ' + episodes.length + ' 集</span></h3>' +
-      '<ul class="bs-part-list">' + episodes.map((ep) =>
-        '<li><button class="bs-part bs-ep" type="button" data-bi-ep="' + esc(ep.ep_id) + '" aria-current="' + (Number(ep.ep_id) === Number(state.epId) ? 'true' : 'false') + '">' +
-          '<span class="ef-field">' + esc(ep.title || '剧集') + '</span>' +
-          '<span class="bs-part-name">' + esc(ep.long_title || ep.title || '') + (ep.badge ? ' <span class="ef-state">' + esc(ep.badge) + '</span>' : '') + '</span>' +
-          '<span class="ef-field">' + esc(fmtSec(ep.duration)) + '</span>' +
-        '</button></li>').join('') +
-      '</ul></div>';
+      groups.map((group) => (group.label ? '<p class="ef-field bs-ep-group">' + esc(group.label) + '</p>' : '') + listHtml(group.items)).join('') +
+    '</div>';
   }
 
   function productActionsHtml(detail) {

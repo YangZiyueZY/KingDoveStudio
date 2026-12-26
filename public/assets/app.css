@@ -823,6 +823,14 @@ body { min-height: 100vh; min-height: 100dvh; }
 
 .bs-subhead .ef-field { margin-left: auto; }
 
+.bs-ep-group {
+  margin: 0.85rem 0 0.35rem;
+  color: var(--ef-ink-2);
+  font-weight: 600;
+}
+
+.bs-section > .bs-ep-group:first-of-type { margin-top: 0.35rem; }
+
 .bs-part-list {
   margin: 0;
   padding: 0;
