@@ -520,7 +520,8 @@ export class Stats implements DurableObject {
       )
       .toArray();
     const retainedRow = sql.exec<{ retained: number }>(`SELECT COUNT(*) AS retained FROM client_errors`).one();
-    const totalRow = sql.exec<{ total: number }>(`SELECT total FROM client_error_meta WHERE id = 1`).one();
+    // client_error_meta 在清空后会没有行（或从未上报过）：不能用 .one()（空结果会抛错），改为取首行或 0。
+    const totalRow = sql.exec<{ total: number }>(`SELECT total FROM client_error_meta WHERE id = 1`).toArray()[0];
     const retained = Number(retainedRow?.retained ?? rows.length);
     const total = Math.max(Number(totalRow?.total ?? 0), retained);
     return json({

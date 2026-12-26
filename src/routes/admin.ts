@@ -57,6 +57,19 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 读取 DO 返回的错误详情（{ error: { message } }），拿不到就返回空串，避免丢失诊断信息。 */
+async function doErrorDetail(response: Response): Promise<string> {
+  try {
+    const text = await response.text();
+    if (!text) return '';
+    const parsed = JSON.parse(text) as { error?: { message?: unknown } };
+    const message = parsed && parsed.error && typeof parsed.error.message === 'string' ? parsed.error.message : '';
+    return message.replace(/\s+/g, ' ').trim().slice(0, 200);
+  } catch {
+    return '';
+  }
+}
+
 function isHttpsRequest(request: Request): boolean {
   return new URL(request.url).protocol === 'https:';
 }
@@ -367,8 +380,8 @@ async function handleClientErrors(env: Env, url: URL): Promise<Response> {
     const stub = env.STATS.get(env.STATS.idFromName('global'));
     const response = await stub.fetch(`https://stats/client-errors?limit=${limit}`, { method: 'GET' });
     if (!response.ok) {
-      await response.text().catch(() => '');
-      return fail('读取前端错误日志失败', 502, 'stats_error');
+      const detail = await doErrorDetail(response);
+      return fail(detail ? `读取前端错误日志失败：${detail}` : '读取前端错误日志失败', 502, 'stats_error');
     }
     const snapshot = await response.json();
     return ok(snapshot);
@@ -382,8 +395,8 @@ async function handleExportClientErrors(env: Env): Promise<Response> {
     const stub = env.STATS.get(env.STATS.idFromName('global'));
     const response = await stub.fetch('https://stats/client-errors/export', { method: 'GET' });
     if (!response.ok) {
-      await response.text().catch(() => '');
-      return fail('导出前端错误日志失败', 502, 'stats_error');
+      const detail = await doErrorDetail(response);
+      return fail(detail ? `导出前端错误日志失败：${detail}` : '导出前端错误日志失败', 502, 'stats_error');
     }
     const snapshot = await response.json();
     return ok(snapshot);
@@ -397,8 +410,8 @@ async function handleClearClientErrors(env: Env): Promise<Response> {
     const stub = env.STATS.get(env.STATS.idFromName('global'));
     const response = await stub.fetch('https://stats/client-errors', { method: 'DELETE' });
     if (!response.ok) {
-      await response.text().catch(() => '');
-      return fail('清空前端错误日志失败', 502, 'stats_error');
+      const detail = await doErrorDetail(response);
+      return fail(detail ? `清空前端错误日志失败：${detail}` : '清空前端错误日志失败', 502, 'stats_error');
     }
     const result = await response.json() as { cleared?: unknown };
     const raw = result && typeof result === 'object' ? Number(result.cleared) : 0;
