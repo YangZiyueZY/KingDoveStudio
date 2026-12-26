@@ -29,7 +29,7 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 - **浏览器内 ZIP**：歌单、专辑、合集、多 P 批量打包，使用 `fflate` 流式生成；支持 File System Access API 时边下边写盘，否则回退 Blob 下载。
 - **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天；流量为代理流量，网易云直连跳转按已发出 302 计数）、报错监测（前端错误日志）、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、网易云下载 302 直连开关、B 站下载代理接口、公告发布与下线。
 - **匿名访客统计**：管理后台概览展示今日 / 近 7 日 / 近 30 日活跃访客、今日访问次数、使用用户与访客趋势；访客 ID 为浏览器 localStorage 中的随机值，服务端只存 SHA-256 哈希，不存 IP / 原始 ID、不写 Cookie；排除管理员与常见爬虫，明细保留最近 90 天。
-- **前端错误日志**：工作台、管理后台与内容页会捕获脚本异常、未处理的 Promise 拒绝、资源 / 模块加载失败、主脚本启动失败与旧浏览器兼容回退失败，上报到 `POST /api/client-error` 并存入 `Stats` Durable Object。只记录错误信息、堆栈、页面路径、最小化的设备环境摘要（屏幕 / 视口 / DPR / 平台 / 核心数 / 内存 / 网络 / 能力探测与 UA），不采集 Cookie、输入内容、账号信息；IP 仅以哈希形式参与每分钟限流且不落库。最多保留最近 1000 条，可在后台「报错监测」按类型 / 关键词查看、刷新与清空。
+- **前端错误日志**：工作台、管理后台与内容页会捕获脚本异常、未处理的 Promise 拒绝、资源 / 模块加载失败、主脚本启动失败与旧浏览器兼容回退失败，上报到 `POST /api/client-error` 并存入 `Stats` Durable Object。只记录错误信息、堆栈、页面路径、最小化的设备环境摘要（屏幕 / 视口 / DPR / 平台 / 核心数 / 内存 / 网络 / 能力探测与 UA），不采集 Cookie、输入内容、账号信息；IP 仅以哈希形式参与每分钟限流且不落库。只上报同源脚本/样式和同源异常，跨域第三方脚本（如 Cloudflare Insights）被拦截不算站内错误。最多保留最近 1000 条，可在后台「报错监测」按类型 / 关键词查看、刷新、一键导出（JSON）与清空。
 - **旧设备兼容**：工作台 ES Module 源码保持 ES2017 语法，并由 `public/assets/js/polyfills.js` 在模块之前补齐旧 WebView 缺失的 API（`Promise.allSettled`、`matchAll`、`replaceAll`、`getAnimations`、`AbortController` 等）；不支持 ES Module 的内核会加载 `*.legacy.js`（esbuild 打出的 IIFE 包）；若模块图在部分内核上仍无法解析或加载，页面会在 `load` 后自动回退到 legacy 包。已针对 Chromium 74 / 480×640 这类低分辨率旧设备修复 CSS（`inset`、`clamp()`、`:is()` / `:has()`、flex `gap` 等）并做小屏布局适配。
 - **公告弹窗**：管理后台发布的公告会随 `/api/config` 返回，工作台每次进入时展示。
 - **视觉与交互**：终末地（endfield）风格主题、深浅双主题、移动端底部标签栏；无外部字体 / 图表 / 图标 CDN。
@@ -228,7 +228,7 @@ Cloudflare Worker 没有持久磁盘，因此只提供以下交付方式：
 - KV 为最终一致存储：高并发下刚添加的账号 / 设置可能延迟数秒生效。
 - 用量统计存于 Durable Object（单实例 `global`），按北京时间（UTC+8）切日；`recent` 保留最近 500 条。解析任务记录（`GET /api/admin/diagnostics`）单独保留最近 500 条；服务关闭时产生的 `service_disabled` 拒绝不计入统计。
 - 访客活跃（DAU / WAU / MAU）与使用用户存于同一 Stats Durable Object 的 `visitor_days` 表，按上海日聚合、仅保留最近 90 天；`/api/visit` 为公开接口，按访客 ID 去重，管理员与常见爬虫不计；详细口径见 `docs/API.md`。
-- 前端错误日志存于同一 Durable Object 的 `client_errors` 表：最多保留最近 1000 条，`GET /api/admin/client-errors` 默认返回最近 100 条（最大 300），`DELETE` 可清空；公开上报接口按 IP 哈希限流每分钟 30 次，常见爬虫 / 空 UA 静默丢弃；字段全部截断并转义展示，不保存 IP / Cookie / 请求体原文。
+- 前端错误日志存于同一 Durable Object 的 `client_errors` 表：最多保留最近 1000 条，`GET /api/admin/client-errors` 默认返回最近 100 条（最大 300），`GET /api/admin/client-errors/export` 导出全部保留记录（≤1000 条），`DELETE` 可清空；公开上报接口按 IP 哈希限流每分钟 30 次，常见爬虫 / 空 UA 静默丢弃；字段全部截断并转义展示，不保存 IP / Cookie / 请求体原文。
 - **公开部署提示**：工作台 API 默认使用账号库中的默认 Cookie，任何能访问站点的人都可以调用解析 / 下载接口。若只打算自己使用，建议将整站放到 Cloudflare Access（Zero Trust）之后，或在 WAF 中限制来源；管理后台本身已有密码保护。
 
 ## 项目结构
@@ -287,7 +287,7 @@ BetterStudio/
 | 网易云 | `POST /api/netease/search`、`POST /api/netease/parse`、`POST /api/netease/url`、`POST /api/netease/urls`、`POST /api/netease/lyrics`、`GET /api/netease/lyric` |
 | 哔哩哔哩 | `POST /api/bilibili/resolve`、`GET /api/bilibili/playinfo`、`GET /api/bilibili/search`、`GET /api/bilibili/collections`、`GET /api/bilibili/subtitles`、`GET /api/bilibili/danmaku` |
 | 代理 | `GET /api/dl`（网易云 302 直连，签名）、`GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
-| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET /api/admin/diagnostics`、`GET/DELETE /api/admin/client-errors`、`GET/POST /api/admin/settings` |
+| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET /api/admin/diagnostics`、`GET/DELETE /api/admin/client-errors`、`GET /api/admin/client-errors/export`、`GET/POST /api/admin/settings` |
 | 内部 | `POST /api/internal/bili-proxy/stat`（独立下载代理的用量回传，HMAC 认证） |
 
 ## 已知限制

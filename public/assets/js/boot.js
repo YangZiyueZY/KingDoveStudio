@@ -80,6 +80,28 @@
   function pagePath() {
     try { return clean(global.location.pathname + (global.location.hash || ''), 300); } catch (error) { return ''; }
   }
+  // 资源/第三方脚本失败噪音过滤：只把同源脚本、样式和同源 JS 异常视为站内错误。
+  // （例如 Cloudflare Web Analytics 自动注入到页面的 static.cloudflareinsights.com beacon 被广告拦截器挡住时不上报。）
+  function isSameOriginUrl(url) {
+    if (!url) return false;
+    try {
+      var resolved = new URL(String(url), global.location.href);
+      return resolved.protocol === global.location.protocol && resolved.host === global.location.host;
+    } catch (error) {
+      // 无法解析时：以 // 开头的协议相对地址或带协议的绝对地址按跨域处理，其余相对路径按同源处理
+      var text = String(url);
+      if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(text)) return false;
+      return text.charAt(0) === '/';
+    }
+  }
+  function shortUrl(url) {
+    try {
+      var parsed = new URL(String(url), global.location.href);
+      return parsed.pathname + (parsed.search || '');
+    } catch (error) {
+      return clean(url, 200);
+    }
+  }
   function send(payload) {
     var body = JSON.stringify(payload);
     var sent = false;
@@ -140,6 +162,8 @@
       if (!event) return;
       if (event.message) {
         if (/ResizeObserver loop/i.test(String(event.message))) return;
+        // 跨域第三方脚本抛出的异常同样忽略（本站脚本均为同源加载）
+        if (event.filename && !isSameOriginUrl(event.filename)) return;
         var error = event.error;
         report({
           kind: 'js',
@@ -156,10 +180,14 @@
       var tag = String(target.tagName).toLowerCase();
       if (tag !== 'script' && tag !== 'link') return;
       var url = target.src || target.href || '';
+      if (!url) return;
+      // 只上报本站资源加载失败；第三方统计/广告脚本被拦截不算站点故障
+      if (!isSameOriginUrl(url)) return;
+      var path = shortUrl(url);
       if (tag === 'script' && target.type === 'module') {
-        report({ kind: 'module', message: '模块脚本加载失败', source: url });
+        report({ kind: 'module', message: '模块脚本加载失败: ' + path, source: url });
       } else {
-        report({ kind: 'resource', message: '资源加载失败: ' + tag, source: url });
+        report({ kind: 'resource', message: '资源加载失败: ' + tag + ' ' + path, source: url });
       }
     } catch (error) {}
   }

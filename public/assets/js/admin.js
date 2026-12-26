@@ -1013,15 +1013,22 @@ function updateErrorsToolbar() {
   const queryInput = $('#errQuery');
   if (queryInput && document.activeElement !== queryInput) queryInput.value = state.errQuery || '';
   const clearing = state.busy.has('clearErrors');
+  const exporting = state.busy.has('exportErrors');
   const refresh = $('#errRefresh');
   if (refresh) {
-    refresh.disabled = state.clientErrorsLoading || clearing;
+    refresh.disabled = state.clientErrorsLoading || clearing || exporting;
     if (state.clientErrorsLoading) refresh.setAttribute('aria-busy', 'true');
     else refresh.removeAttribute('aria-busy');
   }
+  const exportButton = $('#errExport');
+  if (exportButton) {
+    exportButton.disabled = state.clientErrorsLoading || clearing || exporting;
+    if (exporting) exportButton.setAttribute('aria-busy', 'true');
+    else exportButton.removeAttribute('aria-busy');
+  }
   const clear = $('#errClear');
   if (clear) {
-    clear.disabled = state.clientErrorsLoading || clearing;
+    clear.disabled = state.clientErrorsLoading || clearing || exporting;
     if (clearing) clear.setAttribute('aria-busy', 'true');
     else clear.removeAttribute('aria-busy');
   }
@@ -1137,6 +1144,61 @@ async function onClearClientErrors() {
   }
 }
 
+
+/* ---------- 趋势图（自绘 SVG） ---------- */
+function errExportStamp() {
+  const d = new Date();
+  const pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes());
+}
+
+function triggerJsonDownload(filename, payload) {
+  const text = JSON.stringify(payload, null, 2);
+  const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(function () { try { URL.revokeObjectURL(url); } catch (error) { /* 忽略 */ } }, 2000);
+}
+
+/** 一键导出全部当前保留的错误日志（后端 /export 最多返回 1000 条），生成 JSON 文件下载。 */
+async function onExportClientErrors() {
+  if (!state.authenticated || state.busy.has('exportErrors') || state.clientErrorsLoading) return;
+  state.busy.add('exportErrors');
+  state.clientErrorsError = '';
+  state.clientErrorsNotice = '';
+  updateErrorsToolbar();
+  try {
+    const data = await api('/api/admin/client-errors/export');
+    const errors = data && Array.isArray(data.errors) ? data.errors : [];
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      site: location.origin,
+      generatedAt: data && typeof data.generatedAt === 'number' ? data.generatedAt : Date.now(),
+      total: data && typeof data.total === 'number' ? data.total : errors.length,
+      retained: data && typeof data.retained === 'number' ? data.retained : errors.length,
+      count: errors.length,
+      errors: errors
+    };
+    triggerJsonDownload('client-errors-' + errExportStamp() + '.json', payload);
+    state.clientErrorsNotice = '已导出 ' + errors.length + ' 条错误日志（JSON 文件已开始下载）';
+    toast('已导出 ' + errors.length + ' 条错误日志');
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      state.clientErrorsError = (err && err.message) || '导出错误日志失败，请重试。';
+    }
+  } finally {
+    state.busy.delete('exportErrors');
+    updateErrorsToolbar();
+    if (state.view === 'diagnostics') renderClientErrors();
+  }
+}
 
 /* ---------- 趋势图（自绘 SVG） ---------- */
 
@@ -2533,6 +2595,8 @@ function bindEvents() {
   });
   const errClear = $('#errClear');
   if (errClear) errClear.addEventListener('click', onClearClientErrors);
+  const errExport = $('#errExport');
+  if (errExport) errExport.addEventListener('click', onExportClientErrors);
 
   const qrDialog = $('#qrDialog');
   if (qrDialog) qrDialog.addEventListener('close', function () { stopQr(); });

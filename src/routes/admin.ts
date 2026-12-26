@@ -377,6 +377,21 @@ async function handleClientErrors(env: Env, url: URL): Promise<Response> {
   }
 }
 
+async function handleExportClientErrors(env: Env): Promise<Response> {
+  try {
+    const stub = env.STATS.get(env.STATS.idFromName('global'));
+    const response = await stub.fetch('https://stats/client-errors/export', { method: 'GET' });
+    if (!response.ok) {
+      await response.text().catch(() => '');
+      return fail('导出前端错误日志失败', 502, 'stats_error');
+    }
+    const snapshot = await response.json();
+    return ok(snapshot);
+  } catch (error) {
+    return fail(`导出前端错误日志失败：${errorText(error)}`, 502, 'stats_error');
+  }
+}
+
 async function handleClearClientErrors(env: Env): Promise<Response> {
   try {
     const stub = env.STATS.get(env.STATS.idFromName('global'));
@@ -549,6 +564,10 @@ export async function handleAdminRoutes(request: Request, env: Env, ctx: Executi
   if (segments.length === 1 && segments[0] === 'diagnostics') {
     if (method !== 'GET') return methodNotAllowed();
     return handleDiagnostics(env);
+  }
+  if (segments.length === 2 && segments[0] === 'client-errors' && segments[1] === 'export') {
+    if (method !== 'GET') return methodNotAllowed();
+    return handleExportClientErrors(env);
   }
   if (segments.length === 1 && segments[0] === 'client-errors') {
     if (method === 'GET') return handleClientErrors(env, url);

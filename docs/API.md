@@ -336,6 +336,7 @@ visitors: {
   - 字段校验/截断集中在 `src/lib/client-error.ts`：`cleanClientErrorText`（去控制字符；`stack` 保留换行；其他字段折叠空白）、`cleanClientErrorDevice`（白名单 + 字符串化 + 截断）与 `cleanClientErrorPage`（去掉 URL 查询串、保留 hash）。未知字段忽略；`device` 非对象/数组时按 `{}` 处理。
   - 失败信封（400）：JSON 解析失败 `bad_json`；body 非对象/数组 `bad_body`；`kind` 不在白名单 `bad_kind`；`message` 为空 `bad_message`；`visitor` 非 UUID / 16–64 位 hex `bad_visitor`。
   - `ts` 由服务端写入接收时间（毫秒）；请求体里的 `ts` 忽略。UA 取请求头 `user-agent` 并截断 300 保存。**不保存 IP、不保存 Cookie**。
+- 噪音过滤（`boot.js`）：只上报同源脚本 / 样式的资源加载失败与同源脚本异常；跨域第三方脚本（例如 Cloudflare Web Analytics 注入的 `static.cloudflareinsights.com/beacon.min.js`）加载失败或被拦截时直接忽略，不写入日志；资源失败文案附带同源路径（如 `模块脚本加载失败: /assets/js/app.js`）。
 - 跳过：常见爬虫/自动化 UA（复用 `src/routes/visit.ts` 的 `isBotUserAgent`，空 UA 也按 bot）静默返回 204、不写入；管理员请求不跳过（管理员的错误日志照常记录）。
 - 限流：按 `cf-connecting-ip`（缺失时 `'unknown'`）的 `sha256Hex(ip)` 与当前分钟（`Math.floor(Date.now() / 60000)`）生成 KV key `cerr:rl:<sha256>:<minute>`；`get` 后计数 `>= 30` 直接静默 204（不写入）；否则 `put(count + 1, { expirationTtl: 90 })`。KV 异常时放行，不阻断上报。非法请求同样计入次数；被限流/超限不新增记录。
 - 写入：`recordClientError(env, ctx, ...)`（`src/stats.ts`）在 `ctx.waitUntil` 中调用 DO `POST https://stats/client-error`；DO 写入失败不影响 204。
@@ -358,10 +359,12 @@ visitors: {
   }
   ```
   - `total` 取 `client_error_meta.total`，`retained` 取 `COUNT(*)`；`errors.length` 为本次返回条数。
+- `GET https://stats/client-errors/export` → 与 `GET /client-errors` 同结构，但返回当前**全部保留**记录（最多 1000 条，`limit=1000`），供管理后台一键导出；仅 GET，其他方法返回 405。
 - `DELETE https://stats/client-errors` → 清空 `client_errors` 并删除 `client_error_meta` 计数行（累计归零），返回 `{ ok: true, cleared: <删除前条数> }`；其他方法返回 405。
 
 ### 管理端路由（需登录，`/api/admin`）
 - `GET /api/admin/client-errors?limit=N` → 转发 DO `GET https://stats/client-errors?limit=N`（`limit` 夹取 1..300，默认 100），成功返回 `ok(data)`（`data` 即上节 DO 对象）；DO 失败返回 `502 stats_error`。
+- `GET /api/admin/client-errors/export` → 转发 DO `GET https://stats/client-errors/export`，成功返回 `ok({ generatedAt, limit: 1000, total, retained, errors })`（全部保留记录，≤1000 条）；DO 失败返回 `502 stats_error`。
 - `DELETE /api/admin/client-errors` → 转发 DO `DELETE https://stats/client-errors`，成功返回 `ok({ cleared: true, count: <清空条数> })`（`data.cleared` 恒为 `true`；`count` 为本次清空条数）；DO 失败返回 `502 stats_error`。
 - 其他方法返回 405 `method_not_allowed`；未登录由管理员中间件返回 401 `unauthorized`。
-- 管理后台「错误」面板展示 `errors` 列表（`device` 直接是对象）；`total`/`retained` 为累计/当前保留计数。
+- 管理后台「报错监测」页展示 `errors` 列表（`device` 直接是对象）；`total`/`retained` 为累计/当前保留计数。工具栏「导出」按钮调用 `GET /api/admin/client-errors/export`，下载 `client-errors-YYYYMMDD-HHmm.json`（含 `exportedAt`、`site`、`generatedAt`、`total`、`retained`、`count` 与全部保留记录）。

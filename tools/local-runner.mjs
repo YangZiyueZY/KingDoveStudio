@@ -148,6 +148,18 @@ function makeStats() {
           errors: clientErrors.slice().reverse().slice(0, limit),
         });
       }
+      if (u.pathname === '/client-errors/export') {
+        if (String(init.method || 'GET').toUpperCase() !== 'GET') {
+          return Response.json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        }
+        return Response.json({
+          generatedAt: Date.now(),
+          limit: 1000,
+          total: clientErrorTotal,
+          retained: clientErrors.length,
+          errors: clientErrors.slice().reverse(),
+        });
+      }
       if (u.pathname === '/snapshot') {
         const days = Math.max(1, Math.min(90, Number(u.searchParams.get('days') || 14)));
         const now = Date.now();

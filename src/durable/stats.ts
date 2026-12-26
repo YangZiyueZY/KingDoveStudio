@@ -271,6 +271,10 @@ export class Stats implements DurableObject {
         if (request.method === 'DELETE') return this.handleDeleteClientErrors();
         return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
       }
+      if (url.pathname === '/client-errors/export') {
+        if (request.method !== 'GET') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return this.handleExportClientErrors();
+      }
       return json({ ok: false, error: { code: 'not_found', message: '未知的统计接口' } }, { status: 404 });
     } catch (error) {
       return json(
@@ -498,6 +502,15 @@ export class Stats implements DurableObject {
    */
   private handleClientErrors(url: URL): Response {
     const limit = clampClientErrorLimit(url.searchParams.get('limit'));
+    return this.readClientErrors(limit);
+  }
+
+  /** 导出全部当前保留的前端错误日志（最多 CLIENT_ERROR_KEEP 条，默认 1000）。 */
+  private handleExportClientErrors(): Response {
+    return this.readClientErrors(CLIENT_ERROR_KEEP);
+  }
+
+  private readClientErrors(limit: number): Response {
     const sql = this.ctx.storage.sql;
     const rows = sql
       .exec<ClientErrorRow>(
