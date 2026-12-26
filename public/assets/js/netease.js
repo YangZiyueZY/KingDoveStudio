@@ -2,7 +2,7 @@
 import {
   $, $$, esc, apiJSON, toast, safeName, fmtCount, fmtMs, fmtSize, fmtDate, fmtDateTime,
   coverHtml, bindCovers, filenameFromProxy, proxyImg, setNotice, setBusy,
-  neteaseLevelMeta, NETEASE_LEVELS, scrollToEl, openLinkDialog,
+  neteaseLevelMeta, NETEASE_LEVELS, scrollToEl, openLinkDialog, loadModule,
 } from './common.js';
 import { startFileTask, startFilesTask, startZipTask } from './downloads.js';
 import { addPackItem } from './pack.js';
@@ -18,21 +18,30 @@ function abortError() {
   }
 }
 
+const LRC_TAG_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
 function parseLrc(raw) {
   const out = [];
   if (!raw) return out;
   for (const line of String(raw).split(/\r?\n/)) {
-    const tags = [...line.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)];
+    // 全局匹配迭代器是 Chrome 73 才有的 API：用 exec 循环收集标签，兼容更旧内核。
+    const tags = [];
+    LRC_TAG_RE.lastIndex = 0;
+    let tag = LRC_TAG_RE.exec(line);
+    while (tag) {
+      tags.push(tag);
+      tag = LRC_TAG_RE.exec(line);
+    }
     if (!tags.length) continue;
     const content = line.replace(/\[[^\]]*\]/g, '').trim();
     if (!content) continue;
-    for (const tag of tags) {
-      const minutes = Number(tag[1]);
-      const seconds = Number(tag[2]);
-      let frac = tag[3] ? Number(tag[3]) : 0;
-      if (tag[3]) {
-        if (tag[3].length === 2) frac *= 10;
-        else if (tag[3].length === 1) frac *= 100;
+    for (const match of tags) {
+      const minutes = Number(match[1]);
+      const seconds = Number(match[2]);
+      let frac = match[3] ? Number(match[3]) : 0;
+      if (match[3]) {
+        if (match[3].length === 2) frac *= 10;
+        else if (match[3].length === 1) frac *= 100;
       }
       out.push({ time: minutes * 60 + seconds + frac / 1000, text: content });
     }
@@ -108,7 +117,7 @@ function resolveNeteaseTarget(sourceExt, saveFormat) {
 // 转换器按需加载，默认原始格式时不会加载。
 function conversionTransform(sourceType, targetFormat, tag) {
   return async (sourceBlob, { signal } = {}) => {
-    const { convertAudioBlob } = await import('/assets/vendor/audio-convert.js');
+    const { convertAudioBlob } = await loadModule('/assets/vendor/audio-convert.js');
     return convertAudioBlob({ sourceBlob, sourceType, targetFormat, tag, signal });
   };
 }

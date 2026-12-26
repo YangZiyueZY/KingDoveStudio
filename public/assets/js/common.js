@@ -5,6 +5,40 @@ import { markUse } from './visit.js';
 
 export { toast };
 
+// 按需加载模块：把动态导入收进运行时字符串，让 Chrome 61-62 这类支持 ES Module、
+// 却还不能解析动态导入的内核也能加载整张模块图；真正调用时才用 new Function 编译，
+// 不支持的内核 reject 一个明确的中文错误。
+let moduleLoader = null;
+let moduleLoaderChecked = false;
+export function loadModule(url) {
+  return new Promise(function (resolve, reject) {
+    if (!moduleLoaderChecked) {
+      moduleLoaderChecked = true;
+      try {
+        moduleLoader = new Function('u', 'return import(u)');
+      } catch (error) {
+        moduleLoader = null;
+      }
+    }
+    if (!moduleLoader) {
+      reject(new Error('当前浏览器不支持按需加载模块，请升级浏览器后重试'));
+      return;
+    }
+    let target = String(url == null ? '' : url);
+    try {
+      target = new URL(target, document.baseURI).href;
+    } catch (error) {
+      /* 保留原始地址 */
+    }
+    try {
+      Promise.resolve(moduleLoader(target)).then(resolve, reject);
+    } catch (error) {
+      // 有的内核能编译 import() 却在调用时抛错，同样按“不支持按需加载”处理。
+      reject(new Error('当前浏览器不支持按需加载模块，请升级浏览器后重试'));
+    }
+  });
+}
+
 export const $ = (selector, root = document) => root.querySelector(selector);
 export const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 

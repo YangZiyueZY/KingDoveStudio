@@ -40,6 +40,9 @@
       if (bsTheme === 'light' || bsTheme === 'dark') document.documentElement.dataset.theme = bsTheme;
     } catch (e) { /* 无存储权限时跟随系统 */ }
   </script>
+  <!-- 兼容垫片与错误上报：尽早加载，保证旧 WebView 上也能捕获模块解析错误与运行时异常。 -->
+  <script src="/assets/js/polyfills.js"></script>
+  <script src="/assets/js/boot.js"></script>
   <script src="/assets/endfield/variant.js"></script>
   <link rel="stylesheet" href="/assets/endfield/fonts.css" />
   <link rel="stylesheet" href="/assets/endfield/endfield.css" />
@@ -143,5 +146,7 @@
   </footer>
 
   <script type="module" src="/assets/js/content.js"></script>
+  <script nomodule src="/assets/js/content.legacy.js"></script>
+  <script>window.__bsFallbackLegacy && window.__bsFallbackLegacy('/assets/js/content.legacy.js');</script>
 </body>
 </html>

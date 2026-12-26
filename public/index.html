@@ -44,6 +44,9 @@
   </script>
   <!-- 变体卡（endfield-ui）：standard（yellow / neutral / standard / contours / standard / full）。
        主视觉：顶部服务与任务总览读板 + 网易云 / B 站双控制台；页面类型：控制台。 -->
+  <!-- 兼容垫片与错误上报：尽早加载，保证旧 WebView 上也能捕获模块解析错误与运行时异常。 -->
+  <script src="/assets/js/polyfills.js"></script>
+  <script src="/assets/js/boot.js"></script>
   <script src="/assets/endfield/variant.js"></script>
   <link rel="stylesheet" href="/assets/endfield/fonts.css" />
   <link rel="stylesheet" href="/assets/endfield/endfield.css" />
@@ -111,7 +114,7 @@
         <form class="ef-form bs-parse" id="ne-form" autocomplete="off" novalidate>
           <div class="bs-parse-row">
             <label class="ef-search bs-parse-input">
-              <input id="ne-input" name="source" type="text" inputmode="search" spellcheck="false" placeholder="歌曲 / 歌单 / 专辑 / 声音节目链接或 ID，或直接输入关键词" aria-label="网易云链接、ID 或搜索关键词" />
+              <input id="ne-input" name="source" type="text" inputmode="search" spellcheck="false" placeholder="歌曲 / 歌单 / 专辑链接、ID 或关键词" aria-label="网易云链接、ID 或搜索关键词" />
             </label>
             <button class="ef-btn go" type="submit" id="ne-parse-btn">解析</button>
             <button class="ef-btn" type="button" id="ne-search-btn">搜索</button>
@@ -411,5 +414,7 @@
   </dialog>
 
   <script type="module" src="/assets/js/app.js"></script>
+  <script nomodule src="/assets/js/app.legacy.js"></script>
+  <script>window.__bsFallbackLegacy && window.__bsFallbackLegacy('/assets/js/app.legacy.js');</script>
 </body>
 </html>

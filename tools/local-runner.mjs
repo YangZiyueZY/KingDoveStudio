@@ -57,6 +57,10 @@ function makeStats() {
   const rows = [];
   // 访客活跃模拟：key = day|visitor，与真实 Stats DO 的 visitor_days 同口径。
   const visitors = new Map();
+  // 前端错误日志模拟：内存保留最近 1000 条，仅用于本机预览。
+  const clientErrors = [];
+  let clientErrorSeq = 0;
+  let clientErrorTotal = 0;
   const dayOf = (ts) => new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const shiftDay = (day, delta) => new Date(Date.parse(day + 'T00:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
   const stub = {
@@ -98,6 +102,51 @@ function makeStats() {
         rows.push({ ts: Date.now(), service: e.service, action: e.action, ok: e.ok !== false, ms: e.ms || 0, bytes: e.bytes || 0, detail: e.detail || '' });
         if (rows.length > 500) rows.splice(0, rows.length - 500);
         return Response.json({ ok: true });
+      }
+      if (u.pathname === '/client-error') {
+        let e;
+        try { e = JSON.parse(init.body || '{}'); } catch { e = null; }
+        if (!e || typeof e !== 'object' || Array.isArray(e)) {
+          return Response.json({ ok: false, error: { code: 'bad_json', message: '请求体不是合法的 JSON 对象' } }, { status: 400 });
+        }
+        const device = e.device && typeof e.device === 'object' && !Array.isArray(e.device) ? e.device : {};
+        const row = {
+          id: ++clientErrorSeq,
+          ts: Date.now(),
+          kind: String(e.kind || ''),
+          message: String(e.message || ''),
+          source: String(e.source || ''),
+          line: Number(e.line) || 0,
+          col: Number(e.col) || 0,
+          stack: String(e.stack || ''),
+          page: String(e.page || ''),
+          ua: String(e.ua || ''),
+          device,
+          visitor: String(e.visitor || ''),
+          app: String(e.app || ''),
+          mode: String(e.mode || ''),
+        };
+        clientErrors.push(row);
+        clientErrorTotal += 1;
+        if (clientErrors.length > 1000) clientErrors.splice(0, clientErrors.length - 1000);
+        return Response.json({ ok: true, id: row.id });
+      }
+      if (u.pathname === '/client-errors') {
+        const method = String(init.method || 'GET').toUpperCase();
+        if (method === 'DELETE') {
+          const cleared = clientErrors.length;
+          clientErrors.length = 0;
+          clientErrorTotal = 0;
+          return Response.json({ ok: true, cleared });
+        }
+        const limit = Math.max(1, Math.min(300, Number(u.searchParams.get('limit') || 100) || 100));
+        return Response.json({
+          generatedAt: Date.now(),
+          limit,
+          total: clientErrorTotal,
+          retained: clientErrors.length,
+          errors: clientErrors.slice().reverse().slice(0, limit),
+        });
       }
       if (u.pathname === '/snapshot') {
         const days = Math.max(1, Math.min(90, Number(u.searchParams.get('days') || 14)));

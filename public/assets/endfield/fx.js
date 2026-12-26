@@ -17,6 +17,14 @@ const running = new WeakMap();
 const MECH = 'cubic-bezier(0.7, 0, 0.2, 1)';
 const SNAP = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
+// 全量等待的最小实现（Chrome 76 才支持）：旧内核等待动画结束时直接返回。
+function allSettled(items) {
+  return Promise.all(Array.from(items || []).map((item) => Promise.resolve(item).then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason) => ({ status: 'rejected', reason }),
+  )));
+}
+
 const stand = (ch) => {
   if (/\d/.test(ch)) return String(Math.floor(Math.random() * 10));
   if (/[A-Za-z]/.test(ch)) return String.fromCharCode((ch < 'a' ? 65 : 97) + Math.floor(Math.random() * 26));
@@ -36,7 +44,7 @@ export function scramble(el, ms = 360) {
   if (still.matches) return;
   const before = running.get(el);
   if (before) cancelAnimationFrame(before.frame);
-  const nodes = before?.nodes ?? textNodes(el).map((n) => ({ n, final: n.data }));
+  const nodes = before && before.nodes != null ? before.nodes : textNodes(el).map((n) => ({ n, final: n.data }));
   const final = nodes.map((x) => x.final).join('');
   if (!/[0-9A-Za-z]/.test(final)) return;
   const labelled = before ? before.labelled : el.hasAttribute('aria-label');
@@ -91,7 +99,7 @@ export function wireTheme(root = document, { reveal = true } = {}) {
   try {
     const saved = localStorage.getItem('theme');
     if (saved === 'light' || saved === 'dark') html.dataset.theme = saved;
-  } catch {}
+  } catch (error) {}
   const isDark = () => (html.dataset.theme ? html.dataset.theme === 'dark' : system.matches);
   const buttons = [...root.querySelectorAll('[data-theme-toggle]')];
   const sync = () => buttons.forEach((b) => b.setAttribute('aria-pressed', String(isDark())));
@@ -99,7 +107,7 @@ export function wireTheme(root = document, { reveal = true } = {}) {
     html.dataset.theme = isDark() ? 'light' : 'dark';
     try {
       localStorage.setItem('theme', html.dataset.theme);
-    } catch {}
+    } catch (error) {}
     sync();
   };
   buttons.forEach((b) =>
@@ -142,8 +150,16 @@ export function wireParallax(el) {
 // motion is off or nothing runs.
 const settled = (el) =>
   new Promise((done) => {
-    if (still.matches || !el.getAnimations({ subtree: true }).length) return done();
-    Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => done());
+    // getAnimations 是 Chrome 84 才有的接口；旧内核没有动画查询，直接视为已结束。
+    if (still.matches || typeof el.getAnimations !== 'function') return done();
+    let anims = [];
+    try {
+      anims = el['getAnimations']({ subtree: true }) || [];
+    } catch (error) {
+      anims = [];
+    }
+    if (!anims.length) return done();
+    allSettled(anims.map((a) => (a && a.finished) || null)).then(() => done());
   });
 
 // Sheets and dialogs on <dialog class="ef-drawer"> / <dialog class="ef-dialog">.
@@ -162,9 +178,15 @@ export async function closeDialog(dialog, value) {
 
 export function wireDialogs(root = document) {
   root.querySelectorAll('[data-open]').forEach((b) =>
-    b.addEventListener('click', () => document.getElementById(b.dataset.open)?.showModal()),
+    b.addEventListener('click', () => {
+      const dialog = document.getElementById(b.dataset.open);
+      if (!dialog) return;
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+    }),
   );
-  root.querySelectorAll('dialog:is(.ef-drawer, .ef-dialog)').forEach((d) => {
+  // CSS Level 4 选择器函数是 Chrome 88 才支持的；拆成两个普通选择器逗号分隔，旧内核也能选中。
+  root.querySelectorAll('dialog.ef-drawer, dialog.ef-dialog').forEach((d) => {
     d.addEventListener('cancel', (e) => {
       e.preventDefault();
       closeDialog(d);
@@ -183,7 +205,8 @@ export function toast(text, ms = 2000) {
   el.className = 'ef-toast';
   el.setAttribute('role', 'status');
   el.textContent = text;
-  (document.querySelector('.ef') ?? document.body).append(el);
+  const host = document.querySelector('.ef');
+  (host != null ? host : document.body).append(el);
   setTimeout(async () => {
     el.classList.add('is-closing');
     await settled(el);

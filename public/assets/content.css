@@ -23,13 +23,14 @@ html { scrollbar-color: var(--ef-rule) transparent; }
   min-height: 2rem;
   color: #c9c9c9;
 }
-.ef-cmdbar .util a:is(:hover, :focus-visible) { color: #ffffff; text-decoration: underline; text-underline-offset: 0.25em; }
+.ef-cmdbar .util a:hover,
+.ef-cmdbar .util a:focus-visible { color: #ffffff; text-decoration: underline; text-underline-offset: 0.25em; }
 .ef-cmdbar .util .ef-btn { --fill: #282828; color: #ededed; }
 
 /* ---------- 阅读页 ---------- */
 
-.cg-spread { width: 100%; max-width: 88rem; margin: 0 auto; min-height: calc(100dvh - 3.5rem); }
-.cg-sheet { padding-top: clamp(1.75rem, 4vw, 3rem); }
+.cg-spread { width: 100%; max-width: 88rem; margin: 0 auto; min-height: calc(100vh - 3.5rem); min-height: calc(100dvh - 3.5rem); }
+.cg-sheet { padding-top: 1.75rem; padding-top: clamp(1.75rem, 4vw, 3rem); }
 .cg-sheet .ef-crumb { margin-bottom: 1rem; }
 .cg-prose { margin-top: 1.5rem; }
 .cg-prose h2 { font-size: 1.25rem; }
@@ -50,7 +51,8 @@ html { scrollbar-color: var(--ef-rule) transparent; }
 .cg-aside { display: grid; gap: 1.25rem; align-content: start; }
 .cg-aside .ef-eyebrow { display: block; margin-bottom: 0.35rem; }
 .cg-aside .ef-ledger a { border-bottom: 1px solid transparent; }
-.cg-aside .ef-ledger a:is(:hover, :focus-visible) { border-bottom-color: var(--ef-ink); }
+.cg-aside .ef-ledger a:hover,
+.cg-aside .ef-ledger a:focus-visible { border-bottom-color: var(--ef-ink); }
 .cg-aside-note { margin: 0; color: var(--ef-ink-2); font-size: 0.8rem; line-height: 1.7; }
 
 /* ---------- 页脚 ---------- */
@@ -59,7 +61,8 @@ html { scrollbar-color: var(--ef-rule) transparent; }
 .cg-foot-inner { display: grid; gap: 0.75rem; max-width: 88rem; margin: 0 auto; padding: 1.25rem var(--ef-pad) 2.5rem; }
 .cg-foot-links { display: flex; flex-wrap: wrap; gap: 0.35rem 1.1rem; }
 .cg-foot-links a { color: inherit; border-bottom: 1px solid var(--ef-rule); }
-.cg-foot-links a:is(:hover, :focus-visible) { color: var(--ef-ink); border-color: var(--ef-ink); }
+.cg-foot-links a:hover,
+.cg-foot-links a:focus-visible { color: var(--ef-ink); border-color: var(--ef-ink); }
 .cg-foot-note { max-width: 52rem; margin: 0; line-height: 1.7; }
 
 /* ---------- 响应式 ---------- */
@@ -78,4 +81,22 @@ html { scrollbar-color: var(--ef-rule) transparent; }
   .ef-cmdbar .util a { min-height: 44px; }
   .cg-spread { min-height: auto; }
   .cg-prose table { display: block; overflow-x: auto; }
+}
+
+/* ---------- 旧内核回退（Chromium < 87）：flex gap / :focus-visible ---------- */
+@supports not (inset: 0) {
+  .ef-cmdbar .brand > .seal { margin-right: 0.7rem; }
+  .ef-cmdbar .brand-sub { margin-left: calc(0.15em + 0.7rem); }
+  .ef-cmdbar .util > * + * { margin-left: 0.75rem; }
+  .cg-foot-links > * { margin: 0 1.1rem 0.35rem 0; }
+  .cg-foot-links { margin-bottom: -0.35rem; }
+
+  .ef-cmdbar .util a:focus { color: #ffffff; text-decoration: underline; text-underline-offset: 0.25em; }
+  .cg-aside .ef-ledger a:focus { border-bottom-color: var(--ef-ink); }
+  .cg-foot-links a:focus { color: var(--ef-ink); border-color: var(--ef-ink); }
+
+  @media (max-width: 720px) {
+    .ef-cmdbar .brand > .seal { margin-right: 0.5rem; }
+    .ef-cmdbar .util > * + * { margin-left: 0.4rem; }
+  }
 }

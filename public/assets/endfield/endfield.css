@@ -35,9 +35,11 @@
   --ef-tri-a: #ff00f0; /* the three-colour strip: magenta, yellow, mint */
   --ef-tri-b: var(--ef-signal);
   --ef-tri-c: #00ffa2;
-  --ef-mark: color-mix(in srgb, var(--ef-signal) 55%, transparent); /* highlighter */
-  --ef-contour: color-mix(in srgb, var(--ef-ink) 9%, transparent);
-  --ef-hatch: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in srgb, var(--ef-ink) 22%, transparent) 5px 6.5px);
+  /* 旧内核（Chromium < 111）不支持 color-mix()，这里用等值的固定 rgba；
+     深浅主题各自覆盖，不再依赖 color-mix() 动态取色。 */
+  --ef-mark: rgba(255, 250, 0, 0.55); /* highlighter */
+  --ef-contour: rgba(22, 22, 22, 0.09);
+  --ef-hatch: repeating-linear-gradient(-45deg, transparent 0 5px, rgba(22, 22, 22, 0.22) 5px 6.5px);
 
   /* type. Endfield pairs a wide, geometric Latin face (labels, figures, often
      upper case) with a plain Chinese sans in several weights. Saira stands in
@@ -60,7 +62,7 @@
   --ef-t-field: 0.8125rem;
 
   --ef-measure: 40rem; /* a reading line, about 38 Chinese characters */
-  --ef-pad: clamp(1rem, 4vw, 2.5rem);
+  --ef-pad: 1rem; /* 旧内核回退；现代内核由下方 @supports 提升为 clamp() */
   --ef-cut-k: 1; /* every corner cut scales with this (variant: tight 0.6, wide 1.6) */
   --ef-cut: calc(7px * var(--ef-cut-k)); /* the corner cut off small entrances */
 
@@ -69,6 +71,14 @@
   --ef-mech: cubic-bezier(0.7, 0, 0.2, 1); /* starts slow, closes hard, like a shutter */
 
   color-scheme: light;
+}
+
+/* clamp() 需 Chromium 79+。自定义属性不能用「先写静态值再写 clamp()」回退
+   （旧内核照样接受 token 流，使用时整条声明才失效），所以这里用 @supports 提升。 */
+@supports (width: clamp(1rem, 4vw, 2.5rem)) {
+  :root {
+    --ef-pad: clamp(1rem, 4vw, 2.5rem);
+  }
 }
 
 :root[data-theme='dark'] {
@@ -82,7 +92,9 @@
   --ef-tag-bg: #3a3a3a;
   --ef-tag-fg: var(--ef-ink);
   --ef-danger: #ff8a7a;
-  --ef-mark: color-mix(in srgb, var(--ef-signal) 22%, transparent);
+  --ef-mark: rgba(255, 250, 0, 0.22);
+  --ef-contour: rgba(237, 237, 237, 0.09);
+  --ef-hatch: repeating-linear-gradient(-45deg, transparent 0 5px, rgba(237, 237, 237, 0.22) 5px 6.5px);
   color-scheme: dark;
 }
 
@@ -98,7 +110,9 @@
     --ef-tag-bg: #3a3a3a;
     --ef-tag-fg: var(--ef-ink);
     --ef-danger: #ff8a7a;
-    --ef-mark: color-mix(in srgb, var(--ef-signal) 22%, transparent);
+    --ef-mark: rgba(255, 250, 0, 0.22);
+    --ef-contour: rgba(237, 237, 237, 0.09);
+    --ef-hatch: repeating-linear-gradient(-45deg, transparent 0 5px, rgba(237, 237, 237, 0.22) 5px 6.5px);
     color-scheme: dark;
   }
 }
@@ -114,6 +128,7 @@
 
 .ef {
   margin: 0;
+  min-height: 100vh; /* 旧内核没有 dvh */
   min-height: 100dvh;
   background: var(--ef-paper);
   color: var(--ef-ink);
@@ -129,7 +144,10 @@
   text-decoration: none;
 }
 
-.ef :is(a, button, summary, label[for]) {
+.ef a,
+.ef button,
+.ef summary,
+.ef label[for] {
   cursor: pointer;
 }
 
@@ -143,7 +161,10 @@
   outline-offset: 2px;
 }
 
-.ef :is(h1, h2, h3, h4) {
+.ef h1,
+.ef h2,
+.ef h3,
+.ef h4 {
   line-height: 1.35;
   text-wrap: balance;
 }
@@ -159,7 +180,10 @@
 .ef-contours::before {
   content: '';
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: -1;
   pointer-events: none;
   background: var(--ef-contour);
@@ -292,6 +316,7 @@
 }
 .ef-kv > :first-child {
   color: var(--ef-ink-2);
+  border-right: 1px solid var(--ef-rule); /* color-mix() 的回退，跟随主题 */
   border-right: 1px solid color-mix(in srgb, var(--ef-ink) 16%, transparent);
 }
 .ef-kv > :last-child {
@@ -374,7 +399,8 @@ a.ef-kv:hover > :first-child,
 .ef-notice:not([data-flag])::before {
   content: '注意';
 }
-.ef-notice:is([hidden], :empty) {
+.ef-notice[hidden],
+.ef-notice:empty {
   display: none;
 }
 
@@ -430,7 +456,10 @@ a.ef-kv:hover > :first-child,
 .ef-btn::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: -1;
   transform: translateX(-101%);
   transition: transform 0.28s var(--ef-mech);
@@ -443,19 +472,36 @@ a.ef-kv:hover > :first-child,
   background: linear-gradient(var(--ef-on-signal), var(--ef-on-signal)) left / 3px 100% no-repeat;
   opacity: 0;
 }
-.ef-btn:is(:hover, :focus-visible):not(:disabled),
-:is(a, .ef-host):is(:hover, :focus-visible) span.ef-btn {
+/* :is() / :focus-visible 在 Chromium 74 会让整条规则失效，故拆成独立规则。 */
+.ef-btn:hover:not(:disabled),
+a:hover span.ef-btn,
+.ef-host:hover span.ef-btn {
   color: var(--ef-on-signal);
 }
-.ef-btn.danger:is(:hover, :focus-visible):not(:disabled) {
+.ef-btn:focus-visible:not(:disabled),
+a:focus-visible span.ef-btn,
+.ef-host:focus-visible span.ef-btn {
+  color: var(--ef-on-signal);
+}
+.ef-btn.danger:hover:not(:disabled) {
   color: var(--ef-panel);
 }
-.ef-btn:is(:hover, :focus-visible):not(:disabled)::before,
-:is(a, .ef-host):is(:hover, :focus-visible) span.ef-btn::before {
+.ef-btn.danger:focus-visible:not(:disabled) {
+  color: var(--ef-panel);
+}
+.ef-btn:hover:not(:disabled)::before,
+a:hover span.ef-btn::before,
+.ef-host:hover span.ef-btn::before {
+  transform: none;
+}
+.ef-btn:focus-visible:not(:disabled)::before,
+a:focus-visible span.ef-btn::before,
+.ef-host:focus-visible span.ef-btn::before {
   transform: none;
 }
 .ef-btn:hover:not(:disabled)::after,
-:is(a, .ef-host):hover span.ef-btn::after {
+a:hover span.ef-btn::after,
+.ef-host:hover span.ef-btn::after {
   animation: ef-edge 0.3s var(--ef-mech);
 }
 /* (a <span class="ef-btn"> inside a bigger link wipes when the link is pointed at) */
@@ -478,7 +524,7 @@ a.ef-kv:hover > :first-child,
 @media (hover: none) {
   .ef-btn.go {
     --fill: var(--ef-signal);
-    --wipe: color-mix(in srgb, var(--ef-signal), #000 12%);
+    --wipe: #e0dc00; /* color-mix() 的旧内核静态回退：signal 88% */
     color: var(--ef-on-signal);
   }
   .ef-btn:active:not(:disabled) {
@@ -492,7 +538,9 @@ a.ef-kv:hover > :first-child,
     transition-duration: 0.1s;
   }
   /* 16px keeps iOS from zooming into a focused field */
-  .ef-form :is(input, select, textarea) {
+  .ef-form input,
+  .ef-form select,
+  .ef-form textarea {
     font-size: 1rem;
   }
 }
@@ -544,7 +592,10 @@ a.ef-kv:hover > :first-child,
 .ef-record::before {
   content: '';
   position: absolute;
-  inset: 0 auto 0 0;
+  top: 0;
+  right: auto;
+  bottom: 0;
+  left: 0;
   width: 4px;
   background: var(--ef-trace);
   transform: scaleY(0);
@@ -554,13 +605,16 @@ a.ef-kv:hover > :first-child,
 .ef-record > * {
   transition: transform 0.25s var(--ef-snap);
 }
-a.ef-record:is(:hover, :focus-visible) {
+a.ef-record:hover,
+a.ef-record:focus-visible {
   background: var(--ef-paper);
 }
-a.ef-record:is(:hover, :focus-visible)::before {
+a.ef-record:hover::before,
+a.ef-record:focus-visible::before {
   transform: none;
 }
-a.ef-record:is(:hover, :focus-visible) > * {
+a.ef-record:hover > *,
+a.ef-record:focus-visible > * {
   transform: translateX(6px);
 }
 .ef-record .name {
@@ -618,12 +672,14 @@ a.ef-record:is(:hover, :focus-visible) > * {
 }
 .ef-sheet {
   min-width: 0;
+  padding: 2rem var(--ef-pad) 4rem; /* clamp() 回退 */
   padding: clamp(2rem, 5vw, 3.5rem) var(--ef-pad) 4rem;
   background: var(--ef-panel);
   border-right: 1px solid var(--ef-rule);
 }
 .ef-margin {
   min-width: 0;
+  padding: 2rem var(--ef-pad) 3rem; /* clamp() 回退 */
   padding: clamp(2rem, 5vw, 3.5rem) var(--ef-pad) 3rem;
 }
 @media (max-width: 959px) {
@@ -710,7 +766,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
   font-size: var(--ef-t-body);
   line-height: 1.85;
 }
-.ef-prose :is(h2, h3) {
+.ef-prose h2,
+.ef-prose h3 {
   font-family: var(--ef-font-ui);
 }
 .ef-prose a {
@@ -772,10 +829,12 @@ a.ef-record:is(:hover, :focus-visible) > * {
   line-height: 0.84;
 }
 .ef-wordmark .solid {
+  font-size: var(--ef-wordmark, 3rem); /* 旧内核回退 */
   font-size: var(--ef-wordmark, clamp(3rem, 10vw, 11rem));
 }
 .ef-wordmark .hollow {
   margin-top: 0.12em;
+  font-size: calc(var(--ef-wordmark, 3rem) * 0.48); /* 旧内核回退 */
   font-size: calc(var(--ef-wordmark, clamp(3rem, 10vw, 11rem)) * 0.48);
   color: transparent;
   -webkit-text-stroke: 2px var(--ef-ink);
@@ -785,6 +844,7 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-hollow-no {
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wide);
+  font-size: 5rem; /* clamp() 回退 */
   font-size: clamp(5rem, 14vw, 14rem);
   font-weight: 800;
   line-height: 0.8;
@@ -796,7 +856,10 @@ a.ef-record:is(:hover, :focus-visible) > * {
   background-clip: text;
   transition: background-size 0.45s var(--ef-mech);
 }
-:is(a, .ef-host):is(:hover, :focus-visible) .ef-hollow-no {
+a:hover .ef-hollow-no,
+a:focus-visible .ef-hollow-no,
+.ef-host:hover .ef-hollow-no,
+.ef-host:focus-visible .ef-hollow-no {
   background-size: 100% 100%;
 }
 
@@ -827,12 +890,18 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-frame::before {
   content: '';
   position: absolute;
-  inset: 1.5rem -1rem -1rem 1.5rem;
+  top: 1.5rem;
+  right: -1rem;
+  bottom: -1rem;
+  left: 1.5rem;
   background: var(--ef-hatch);
 }
 .ef-frame .window {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   --frame-cut: calc(3.25rem * var(--ef-cut-k));
   clip-path: polygon(var(--frame-cut) 0, 100% 0, 100% calc(100% - var(--frame-cut)), calc(100% - var(--frame-cut)) 100%, 0 100%, 0 var(--frame-cut));
   background: var(--ef-panel);
@@ -953,7 +1022,10 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-cmdbar nav a::after {
   content: '';
   position: absolute;
-  inset: auto 0 0 0;
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
   height: 3px;
   background: var(--ef-signal);
   transform: scaleX(0);
@@ -1013,6 +1085,7 @@ a.ef-record:is(:hover, :focus-visible) > * {
   align-items: baseline;
   gap: 0.75rem;
   margin: 0;
+  font-size: 1.9rem; /* clamp() 回退 */
   font-size: clamp(1.9rem, 4vw, 2.6rem);
   font-weight: 800;
   line-height: 1.15;
@@ -1059,10 +1132,14 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-panel.tab-right::before {
   transform-origin: right;
 }
-.ef-panel:is(:hover, :focus-within)::before {
+.ef-panel:hover::before,
+.ef-panel:focus-within::before {
   transform: none;
 }
-.ef-panel:is(.cut-tl, .cut-tr, .cut-bl, .cut-br) {
+.ef-panel.cut-tl,
+.ef-panel.cut-tr,
+.ef-panel.cut-bl,
+.ef-panel.cut-br {
   border: 0;
 }
 .ef-panel.cut-br {
@@ -1085,7 +1162,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
   font-size: 1rem;
   font-weight: 800;
 }
-.ef-panel > h2 > :is(a, small) {
+.ef-panel > h2 > a,
+.ef-panel > h2 > small {
   margin-left: auto;
   color: var(--ef-ink-2);
   font-size: 0.75rem;
@@ -1094,7 +1172,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
 
 /* A lead from a panel to whatever it describes: a hairline ending in a square.
    Put .lead-right (or .lead-left) on a panel; set --lead to its length. */
-.ef-panel:is(.lead-right, .lead-left)::after {
+.ef-panel.lead-right::after,
+.ef-panel.lead-left::after {
   content: '';
   position: absolute;
   top: 50%;
@@ -1144,7 +1223,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
   font-size: 0.85rem;
   color: var(--ef-ink-2);
 }
-.ef-figs > :is(a:hover, a:focus-visible) b,
+.ef-figs > a:hover b,
+.ef-figs > a:focus b,
 .ef-figs .is-alert b {
   background-size: 100% 100%;
   color: var(--ef-on-signal);
@@ -1170,7 +1250,10 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-rows > li::before {
   content: '';
   position: absolute;
-  inset: 0 auto 0 0;
+  top: 0;
+  right: auto;
+  bottom: 0;
+  left: 0;
   width: 4px;
   background: var(--ef-trace);
   transform: scaleY(0);
@@ -1180,7 +1263,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-rows > li:hover {
   background: var(--ef-paper);
 }
-.ef-rows > li:is(:hover, :focus-within)::before {
+.ef-rows > li:hover::before,
+.ef-rows > li:focus-within::before {
   transform: none;
 }
 .ef-rows > li:last-child {
@@ -1216,7 +1300,9 @@ a.ef-record:is(:hover, :focus-visible) > * {
   color: var(--ef-ink-2);
   font-size: 0.82rem;
 }
-.ef-form :is(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea) {
+.ef-form input:not([type='checkbox']):not([type='radio']):not([type='range']),
+.ef-form select,
+.ef-form textarea {
   width: 100%;
   min-width: 0;
   padding: 0.55rem 0.7rem;
@@ -1227,15 +1313,20 @@ a.ef-record:is(:hover, :focus-visible) > * {
   font: inherit;
   transition: border-color 0.15s;
 }
-.ef-form :is(input, select, textarea):hover {
+.ef-form input:hover,
+.ef-form select:hover,
+.ef-form textarea:hover {
   border-color: var(--ef-ink-2);
 }
-.ef-form :is(input, select, textarea):focus-visible {
+.ef-form input:focus-visible,
+.ef-form select:focus-visible,
+.ef-form textarea:focus-visible {
   border-color: var(--ef-ink);
   outline: 2px solid var(--ef-trace);
   outline-offset: -1px;
 }
-.ef-form :is(input[type='checkbox'], input[type='radio']) {
+.ef-form input[type='checkbox'],
+.ef-form input[type='radio'] {
   accent-color: var(--ef-ink);
 }
 
@@ -1265,7 +1356,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
   .ef-ticker .track {
     animation: ef-pass 60s linear infinite;
   }
-  .ef-ticker:is(:hover, :focus-within) .track {
+  .ef-ticker:hover .track,
+  .ef-ticker:focus-within .track {
     animation-play-state: paused;
   }
 }
@@ -1391,7 +1483,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-dial .seg.is-here .plate {
   fill: var(--ef-ink);
 }
-.ef-dial .seg.is-here :is(.zh, .en) {
+.ef-dial .seg.is-here .zh,
+.ef-dial .seg.is-here .en {
   fill: var(--ef-panel);
 }
 .ef-dial .seg.is-alert .plate {
@@ -1413,13 +1506,20 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-dial .beam {
   stroke-width: 1.5;
 }
-.ef-dial .seg:is(:hover, :focus-visible) .plate {
+.ef-dial .seg:hover .plate,
+.ef-dial .seg:focus-visible .plate {
   fill: var(--ef-signal);
 }
-.ef-dial .seg:is(:hover, :focus-visible) :is(.zh, .en) {
+.ef-dial .seg:hover .zh,
+.ef-dial .seg:hover .en,
+.ef-dial .seg:focus-visible .zh,
+.ef-dial .seg:focus-visible .en {
   fill: var(--ef-on-signal);
 }
-.ef-dial .seg:is(:hover, :focus-visible) :is(.lock, .beam) {
+.ef-dial .seg:hover .lock,
+.ef-dial .seg:hover .beam,
+.ef-dial .seg:focus-visible .lock,
+.ef-dial .seg:focus-visible .beam {
   stroke-dashoffset: 0;
 }
 .ef-dial .seg:focus-visible {
@@ -1528,7 +1628,10 @@ a.ef-record:is(:hover, :focus-visible) > * {
    whole yellow block with a cut corner. */
 .ef-tabbar {
   position: fixed;
-  inset: auto 0 0;
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 10;
   display: grid;
   grid-auto-flow: column;
@@ -1570,7 +1673,10 @@ a.ef-record:is(:hover, :focus-visible) > * {
 @media (min-width: 600px) {
   /* tablets: the tab bar stands up along the left edge */
   .ef-tabbar.can-rail {
-    inset: 0 auto 0 0;
+    top: 0;
+    right: auto;
+    bottom: 0;
+    left: 0;
     width: 6.5rem;
     grid-auto-flow: row;
     grid-auto-rows: 64px;
@@ -1579,6 +1685,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
     border-top: 0;
     border-right: 1px solid var(--ef-rule);
   }
+  /* `.ef-has-tabbar:has(.ef-tabbar.can-rail)` 是旧内核不支持的 :has()；本项目的
+     tabbar 从未使用 can-rail（无 HTML/JS 生成），此处缺失只影响未启用的侧轨变体。 */
   .ef-has-tabbar:has(.ef-tabbar.can-rail) {
     padding-bottom: 0;
     padding-left: 6.5rem;
@@ -1650,8 +1758,14 @@ a.ef-record:is(:hover, :focus-visible) > * {
   background: none;
   color: var(--ef-ink);
   font: inherit;
+  font-size: 16px; /* max() 回退，也避免 iOS 聚焦缩放 */
   font-size: max(1rem, 16px);
   outline: none;
+  text-overflow: ellipsis;
+}
+.ef-search input::placeholder {
+  color: var(--ef-ink-2);
+  opacity: 1;
 }
 .ef-search:focus-within {
   border-bottom-color: var(--ef-trace);
@@ -1704,6 +1818,7 @@ a.ef-record:is(:hover, :focus-visible) > * {
 }
 .ef-seg label {
   position: relative;
+  z-index: 0; /* 让选中态的 ::before 叠在 label 背景之上、文字之下 */
   display: grid;
   place-items: center;
   min-height: 44px;
@@ -1719,9 +1834,20 @@ a.ef-record:is(:hover, :focus-visible) > * {
   opacity: 0;
   pointer-events: none;
 }
-.ef-seg label:has(:checked) {
-  background: var(--ef-ink);
+/* :has() 会让整条规则在 Chromium 74 里失效：选中态改为 input:checked + span，
+   span 的 ::before 铺满 label（含 padding），色彩与原 :has(:checked) 一致。 */
+.ef-seg input:checked + span {
   color: var(--ef-paper);
+}
+.ef-seg input:checked + span::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: -1;
+  background: var(--ef-ink);
 }
 .ef-seg label:has(:focus-visible) {
   outline: 2px solid var(--ef-trace);
@@ -1808,12 +1934,17 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-dialog::backdrop {
   background: rgb(22 22 22 / 0.5);
 }
-:root[data-theme='dark'] :is(.ef-drawer, .ef-dialog)::backdrop {
+:root[data-theme='dark'] .ef-drawer::backdrop,
+:root[data-theme='dark'] .ef-dialog::backdrop {
   background: rgb(0 0 0 / 0.63);
 }
 .ef-drawer {
-  inset: auto 0 0;
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
+  max-height: 85vh; /* dvh 回退 */
   max-height: 85dvh;
   margin: 0;
 }
@@ -1831,7 +1962,7 @@ a.ef-record:is(:hover, :focus-visible) > * {
   margin-left: 1.6rem;
   background: var(--ef-hatch);
   /* the band follows the sheet's cut instead of hanging over it */
-  --band-cut: max(0px, calc(var(--sheet-cut) - 1.6rem / 1.4142));
+  --band-cut: calc(var(--sheet-cut) * 0.2929); /* 等价于 max(0, sheet-cut - 1.6rem/1.4142)，不再依赖 max() */
   -webkit-mask: linear-gradient(135deg, transparent var(--band-cut), #000 calc(var(--band-cut) + 0.5px));
   mask: linear-gradient(135deg, transparent var(--band-cut), #000 calc(var(--band-cut) + 0.5px));
 }
@@ -1844,6 +1975,7 @@ a.ef-record:is(:hover, :focus-visible) > * {
 .ef-drawer header {
   /* the cut's legs are --sheet-cut × √2 long; start the eyebrow below where
      the cut still reaches the text column, so a wide cut never touches it */
+  padding: 1.25rem var(--ef-pad) 0.5rem; /* max() 回退 */
   padding: max(0.75rem, calc(var(--sheet-cut) * 1.4142 - 18px - var(--ef-pad) + 1.1rem)) var(--ef-pad) 0.5rem;
 }
 .ef-drawer .ef-pair > :last-child {
@@ -1886,6 +2018,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
 }
 
 .ef-dialog {
+  width: calc(100% - 2 * var(--ef-pad)); /* min() 回退 */
+  max-width: 24rem;
   width: min(24rem, calc(100% - 2 * var(--ef-pad)));
 }
 .ef-dialog > .ef-panel {
@@ -1944,7 +2078,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
   padding: 0.6rem 0.75rem;
   border-bottom: 1px solid var(--ef-rule);
 }
-.ef-table :is(th, td).num {
+.ef-table th.num,
+.ef-table td.num {
   text-align: right;
   font-stretch: var(--ef-wide);
 }
@@ -1975,10 +2110,12 @@ a.ef-record:is(:hover, :focus-visible) > * {
   position: relative;
   height: calc(var(--v, 0) * 100%);
   min-height: 2px;
+  background: var(--ef-rule); /* color-mix() 回退 */
   background: color-mix(in srgb, var(--ef-ink-2) 45%, transparent);
   transition: background-color 0.15s;
 }
-.ef-bars > li:is(:hover, .is-here) {
+.ef-bars > li:hover,
+.ef-bars > li.is-here {
   background: var(--ef-trace);
 }
 .ef-bars > li.is-over::before {
@@ -2032,7 +2169,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
   .ef-dialog.is-closing > * {
     animation: ef-shut 180ms var(--ef-mech) both;
   }
-  :is(.ef-drawer, .ef-dialog).is-closing::backdrop {
+  .ef-drawer.is-closing::backdrop,
+  .ef-dialog.is-closing::backdrop {
     animation: ef-fade 160ms linear reverse both;
   }
   .ef-toast {
@@ -2126,7 +2264,8 @@ a.ef-record:is(:hover, :focus-visible) > * {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.ef-drawer, .ef-dialog)::backdrop {
+  .ef-drawer::backdrop,
+  .ef-dialog::backdrop {
     animation: none !important;
   }
 }
@@ -2227,6 +2366,94 @@ a.ef-record:is(:hover, :focus-visible) > * {
 
 /* Calm motion: pages open without entrances; pointing, pressing, opening and
    closing still answer. For tools used all day. */
-:root[data-ef-motion='calm'] :is(.ef-in-drive, .ef-in-stroke, .ef-in-power, .ef-in-come, .ef-in-sweep) {
+:root[data-ef-motion='calm'] .ef-in-drive,
+:root[data-ef-motion='calm'] .ef-in-stroke,
+:root[data-ef-motion='calm'] .ef-in-power,
+:root[data-ef-motion='calm'] .ef-in-come,
+:root[data-ef-motion='calm'] .ef-in-sweep {
   animation: none !important;
+}
+
+/* ---------- 15. legacy engine fallbacks (Chromium < 87) ----------
+   思路：现代内核继续用 gap / :focus-visible；这里用 @supports not (inset: 0)
+   精确命中不支持 inset 的旧内核（如 Chromium 74 / Android 10 WebView）。
+   旧内核不支持 flex gap（Chromium 84 起支持），因此把关键 flex 间距改用
+   子项 margin 补上（可配负外边距）；现代内核完全不受影响。
+   inset 支持（Chrome 87）与 flex gap 支持（Chrome 84）之间的 84-86 版本
+   会同时应用 gap 与 margin，属已知的极小版本窗口。 */
+@supports not (inset: 0) {
+  /* --- 文本与标题 --- */
+  .ef-pair > * + * { margin-top: 0.15rem; }
+  .ef-crumb > * + *::before { margin-left: 0.6em; }
+  .ef-bar-title::after { margin-left: 1.25rem; }
+  .ef-head h1 small { margin-left: 0.75rem; }
+  .ef-panel > h2 > * + * { margin-left: 0.75rem; }
+  .ef-sheet-head { margin-left: -0.5rem; margin-right: -0.5rem; margin-bottom: -0.25rem; }
+  .ef-sheet-head > * { margin: 0 0.5rem 0.25rem; }
+  .ef-group-head > * + * { margin-left: 1rem; }
+  .ef-facts { margin-bottom: -0.35rem; }
+  .ef-facts > * { margin-bottom: 0.35rem; }
+  .ef-ledger > li > * + * { margin-left: 1rem; }
+
+  /* --- 提示 / 按钮 / 表单 --- */
+  .ef-notice::before { margin-right: 0.6rem; }
+  .ef-notice > * + * { margin-left: 0.6rem; }
+  .ef-chip > * + * { margin-left: 0.35em; }
+  .ef-chip.bs-qchip > * + * { margin-left: 0; }
+  .ef-btn > * + * { margin-left: 0.6em; }
+  .ef-search::before { margin-right: 0.6rem; }
+  .ef-actions { margin-bottom: -0.6rem; }
+  .ef-actions > * { margin: 0 0.6rem 0.6rem 0; }
+  .ef-dialog .ef-actions > * { margin: 0 0 0.6rem 0.6rem; }
+
+  /* --- 列表与行 --- */
+  .ef-rows .meta { margin-bottom: -0.2rem; }
+  .ef-rows .meta > * { margin: 0 0.9rem 0.2rem 0; }
+  .ef-rows .acts { margin: 0 -0.175rem -0.35rem; }
+  .ef-rows .acts > * { margin: 0 0.175rem 0.35rem; }
+  .ef-setting > * + * { margin-left: 1rem; }
+  .ef-act > * + * { margin-left: 0.75rem; }
+  .ef-act::after { margin-left: 0.75rem; }
+  .ef-ticker a > * + * { margin-left: 0.75rem; }
+
+  /* --- 命令栏 --- */
+  .ef-cmdbar > * + * { margin-left: 1.5rem; }
+  .ef-cmdbar .brand > .seal { margin-right: 0.7rem; }
+  .ef-cmdbar .util > * + * { margin-left: 1.1rem; }
+
+  /* --- 旧内核可用的焦点态（:focus-visible 在 Chrome 74 整条丢弃） --- */
+  .ef a:focus,
+  .ef button:focus,
+  .ef summary:focus,
+  .ef [tabindex]:focus {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+  .ef-btn:focus { outline-offset: -4px; }
+  .ef-btn:focus:not(:disabled),
+  a:focus span.ef-btn,
+  .ef-host:focus span.ef-btn { color: var(--ef-on-signal); }
+  .ef-btn.danger:focus:not(:disabled) { color: var(--ef-panel); }
+  .ef-btn:focus:not(:disabled)::before,
+  a:focus span.ef-btn::before,
+  .ef-host:focus span.ef-btn::before { transform: none; }
+  .ef-form input:focus,
+  .ef-form select:focus,
+  .ef-form textarea:focus {
+    border-color: var(--ef-ink);
+    outline: 2px solid var(--ef-trace);
+    outline-offset: -1px;
+  }
+  .ef-switch:focus { outline: 2px solid var(--ef-ink); outline-offset: 2px; }
+  .ef-seg label:focus-within { outline: 2px solid var(--ef-trace); outline-offset: -4px; }
+  a.ef-record:focus { background: var(--ef-paper); }
+  a.ef-record:focus::before { transform: none; }
+  a.ef-record:focus > * { transform: translateX(6px); }
+  a:focus .ef-hollow-no,
+  .ef-host:focus .ef-hollow-no { background-size: 100% 100%; }
+  .ef-dial .seg:focus .plate { fill: var(--ef-signal); }
+  .ef-dial .seg:focus .zh,
+  .ef-dial .seg:focus .en { fill: var(--ef-on-signal); }
+  .ef-dial .seg:focus .lock,
+  .ef-dial .seg:focus .beam { stroke-dashoffset: 0; }
 }

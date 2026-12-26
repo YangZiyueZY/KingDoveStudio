@@ -3,6 +3,13 @@
 import { wireTheme, wireReadouts, wireDialogs, toast, closeDialog, flashDone } from '/assets/endfield/fx.js';
 import { enhanceSelects } from './theme-select.js';
 
+// 主脚本已开始执行：通知 boot.js 的启动探测，避免误报“页面主脚本未启动”。
+try {
+  window.__BS_BOOTED__ = true;
+} catch (error) {
+  /* 忽略 */
+}
+
 const NETEASE_LEVEL_LABEL = {
   standard: '标准音质 128k',
   exhigh: '极高音质 320k',
@@ -149,12 +156,12 @@ const state = {
   settings: null,
   settingsLoading: false,
   settingsError: '',
-  diagnostics: null,
-  diagnosticsLoading: false,
-  diagnosticsError: '',
-  diagStatus: 'all',
-  diagService: 'all',
-  diagQuery: '',
+  clientErrors: null,
+  clientErrorsLoading: false,
+  clientErrorsError: '',
+  clientErrorsNotice: '',
+  errKind: 'all',
+  errQuery: '',
   busy: new Set(),
   trendActive: -1,
   trendGeom: null,
@@ -167,7 +174,7 @@ let authGen = 0;
 let seqStats = 0;
 let seqAccounts = 0;
 let seqSettings = 0;
-let seqDiagnostics = 0;
+let seqClientErrors = 0;
 let pendingRename = null;
 let pendingDelete = null;
 let qr = null;
@@ -210,18 +217,18 @@ function resetData() {
   state.stats = null;
   state.accounts = null;
   state.settings = null;
-  state.diagnostics = null;
+  state.clientErrors = null;
   state.statsError = '';
   state.accountsError = '';
   state.settingsError = '';
-  state.diagnosticsError = '';
+  state.clientErrorsError = '';
+  state.clientErrorsNotice = '';
   state.statsLoading = false;
   state.accountsLoading = false;
   state.settingsLoading = false;
-  state.diagnosticsLoading = false;
-  state.diagStatus = 'all';
-  state.diagService = 'all';
-  state.diagQuery = '';
+  state.clientErrorsLoading = false;
+  state.errKind = 'all';
+  state.errQuery = '';
   state.statsDays = 14;
   state.trendActive = -1;
   state.trendGeom = null;
@@ -239,7 +246,7 @@ function resetData() {
   seqStats += 1;
   seqAccounts += 1;
   seqSettings += 1;
-  seqDiagnostics += 1;
+  seqClientErrors += 1;
 }
 
 function closeAllDialogs() {
@@ -310,7 +317,8 @@ function showLogin(message) {
   closeAllDialogs();
   stopQr();
   clearAccountForms();
-  hideNotice($('#diagError'));
+  hideNotice($('#errError'));
+  hideNotice($('#errNotice'));
   const notice = $('#loginNotice');
   if (state.configured === false) {
     showNotice(notice, '尚未配置管理员密码：请在 Worker 的环境变量或密钥中设置 ADMIN_PASSWORD，然后重新加载此页。', '配置');
@@ -344,7 +352,8 @@ function enterConsole() {
     btn.hidden = false;
   });
   hideNotice($('#loginNotice'));
-  hideNotice($('#diagError'));
+  hideNotice($('#errError'));
+  hideNotice($('#errNotice'));
   hideNotice($('#ovError'));
   hideNotice($('#accNotice'));
   hideAccLoadError();
@@ -409,7 +418,7 @@ function applyView(view) {
   } else if (target === 'accounts') {
     loadAccounts();
   } else if (target === 'diagnostics') {
-    loadDiagnostics();
+    loadClientErrors();
   } else {
     loadSettings();
   }
@@ -810,154 +819,324 @@ function renderOverview() {
   buildVisitorChart();
 }
 
-/* ---------- 检测（解析 / 搜索任务） ---------- */
+/* ---------- 报错监测（前端错误日志） ---------- */
 
-function diagActionName(task) {
-  const action = String(task && task.action || '');
-  if (action === 'search') return '搜索';
-  if (action === 'parse' || action === 'resolve') return '解析';
-  return action || '—';
+const ERR_KIND_LABEL = {
+  js: '脚本错误',
+  promise: 'Promise 拒绝',
+  resource: '资源加载失败',
+  module: '模块加载失败',
+  startup: '启动失败',
+  manual: '手动上报'
+};
+const ERR_MODE_LABEL = { module: '模块加载', modern: '现代模块', legacy: '旧版兼容' };
+
+function errKindLabel(kind) {
+  const key = String(kind == null ? '' : kind).trim().toLowerCase();
+  return ERR_KIND_LABEL[key] || '';
 }
 
-function diagInputHtml(task) {
-  const input = String(task && task.input || '').trim();
-  return input ? '<code class="diag-raw" title="' + esc(input) + '">' + esc(input) + '</code>' : '<span class="ef-field">（空输入）</span>';
+function errModeText(mode) {
+  const raw = String(mode == null ? '' : mode).trim();
+  if (!raw) return '';
+  const label = ERR_MODE_LABEL[raw.toLowerCase()];
+  return label ? label + '（' + raw + '）' : raw;
 }
 
-function diagDetailHtml(task) {
-  if (!task || !task.ok) {
-    const code = task && task.errorCode ? '<code class="diag-code">' + esc(task.errorCode) + '</code> ' : '';
-    const message = task && task.errorMessage ? esc(task.errorMessage) : '执行失败';
-    return '<div class="diag-why is-fail">' + code + '<span>' + message + '</span></div>';
+function errFeaturesText(features) {
+  if (features === null || features === undefined || features === '') return '';
+  if (typeof features === 'string') return features.trim();
+  if (Array.isArray(features)) return features.join('; ');
+  if (typeof features === 'object') {
+    const parts = [];
+    Object.keys(features).forEach(function (key) {
+      const value = features[key];
+      if (value === null || value === undefined || value === '') return;
+      parts.push(key + '=' + String(value));
+    });
+    return parts.join('; ');
   }
-  const outcome = String(task && task.outcome || '').trim();
-  return '<div class="diag-why">' + (outcome ? '<code>' + esc(outcome) + '</code>' : '<span>执行成功</span>') + '</div>';
+  return String(features);
 }
 
-function filteredDiagnostics() {
-  const tasks = state.diagnostics && Array.isArray(state.diagnostics.tasks) ? state.diagnostics.tasks : [];
-  const query = state.diagQuery.trim().toLowerCase();
-  return tasks.filter(function (task) {
-    if (!task) return false;
-    if (state.diagStatus === 'fail' && task.ok) return false;
-    if (state.diagStatus === 'ok' && !task.ok) return false;
-    if (state.diagService !== 'all' && task.service !== state.diagService) return false;
+function errMemoryText(memory) {
+  const text = String(memory == null ? '' : memory).trim();
+  if (!text) return '';
+  const n = Number(text);
+  if (Number.isFinite(n) && n > 0) return text + ' GB';
+  return text;
+}
+
+function errDeviceFacts(device) {
+  const d = device && typeof device === 'object' ? device : {};
+  const facts = [];
+  function add(label, value) {
+    const text = String(value == null ? '' : value).trim();
+    if (text) facts.push({ label: label, value: text });
+  }
+  add('屏幕', d.screen);
+  add('视口', d.viewport);
+  add('DPR', d.dpr);
+  add('平台', d.platform);
+  add('内存', errMemoryText(d.memory));
+  add('核心', d.cores);
+  let network = '';
+  const online = d.online;
+  if (online === 0 || online === false || online === '0' || online === 'false' || online === 'offline') network = '离线';
+  else if (online === 1 || online === true || online === '1' || online === 'true' || online === 'online') network = '在线';
+  else if (online !== null && online !== undefined && online !== '') network = String(online);
+  add('网络', network);
+  add('语言', d.language);
+  add('features', errFeaturesText(d.features));
+  return facts;
+}
+
+function errSourceText(item) {
+  const source = String(item.source == null ? '' : item.source).trim();
+  const line = num(item.line);
+  const col = num(item.col);
+  if (!source) {
+    if (line > 0) return '第 ' + line + ' 行' + (col > 0 ? '，第 ' + col + ' 列' : '');
+    return '';
+  }
+  if (line <= 0) return source;
+  return source + ':' + line + (col > 0 ? ':' + col : '');
+}
+
+function errShortVisitor(visitor) {
+  const text = String(visitor == null ? '' : visitor).trim();
+  if (!text) return '';
+  return text.length > 10 ? text.slice(0, 10) + '…' : text;
+}
+
+function errRowHtml(label, valueHtml) {
+  return '<div class="err-row"><span class="ef-field">' + label + '</span><span class="err-val">' + valueHtml + '</span></div>';
+}
+
+function renderClientErrorItem(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  const kindRaw = String(it.kind == null ? '' : it.kind).trim();
+  const kindLabel = errKindLabel(kindRaw) || kindRaw || '未知类型';
+  const kindCode = kindRaw && kindLabel !== kindRaw ? '<code class="err-kind-code">' + esc(kindRaw) + '</code>' : '';
+  const message = String(it.message == null ? '' : it.message).trim() || '（无错误信息）';
+  const sourceText = errSourceText(it);
+  const page = String(it.page == null ? '' : it.page).trim();
+  const ua = String(it.ua == null ? '' : it.ua).trim();
+  let meta = '';
+  if (sourceText) meta += errRowHtml('来源', '<code>' + esc(sourceText) + '</code>');
+  if (page) meta += errRowHtml('页面', esc(page));
+  const facts = errDeviceFacts(it.device);
+  if (facts.length) {
+    let factHtml = '';
+    facts.forEach(function (fact, index) {
+      if (index) factHtml += '<span class="err-fact-sep" aria-hidden="true">/</span>';
+      factHtml += '<span class="err-fact"><span class="ef-field">' + esc(fact.label) + '</span> ' + esc(fact.value) + '</span>';
+    });
+    meta += errRowHtml('设备', '<span class="err-facts">' + factHtml + '</span>');
+  }
+  if (ua) meta += errRowHtml('UA', '<span class="err-ua">' + esc(ua) + '</span>');
+  const visitor = String(it.visitor == null ? '' : it.visitor).trim();
+  const shortVisitor = errShortVisitor(visitor);
+  const app = String(it.app == null ? '' : it.app).trim();
+  const modeText = errModeText(it.mode);
+  let ids = '';
+  ids += '<span class="err-id-item"><span class="ef-field">访客</span> ' +
+    (shortVisitor ? '<code title="' + esc(visitor) + '">' + esc(shortVisitor) + '</code>' : '<span class="ef-field">—</span>') + '</span>';
+  ids += '<span class="err-id-item"><span class="ef-field">版本</span> ' + (app ? esc(app) : '<span class="ef-field">—</span>') + '</span>';
+  ids += '<span class="err-id-item"><span class="ef-field">模式</span> ' + (modeText ? esc(modeText) : '<span class="ef-field">—</span>') + '</span>';
+  let stack = '';
+  const stackText = String(it.stack == null ? '' : it.stack).trim();
+  if (stackText) {
+    stack = '<details class="err-stack">' +
+      '<summary>调用堆栈 <small>Stack</small></summary>' +
+      '<pre class="err-stack-pre">' + esc(stackText) + '</pre>' +
+    '</details>';
+  }
+  return '<li class="err-item">' +
+    '<div class="err-top">' +
+      '<span class="err-kind">' + esc(kindLabel) + '</span>' + kindCode +
+      '<time class="err-time">' + esc(fmtTs(it.ts)) + '</time>' +
+    '</div>' +
+    '<p class="err-msg">' + esc(message) + '</p>' +
+    (meta ? '<div class="err-meta">' + meta + '</div>' : '') +
+    '<div class="err-id">' + ids + '</div>' +
+    stack +
+  '</li>';
+}
+
+function filteredClientErrors() {
+  const list = state.clientErrors && Array.isArray(state.clientErrors.errors) ? state.clientErrors.errors : [];
+  const kind = state.errKind || 'all';
+  const query = String(state.errQuery || '').trim().toLowerCase();
+  return list.filter(function (item) {
+    if (!item || typeof item !== 'object') return false;
+    if (kind !== 'all') {
+      const itemKind = String(item.kind == null ? '' : item.kind).trim().toLowerCase();
+      if (itemKind !== kind) return false;
+    }
     if (query) {
-      const haystack = [task.input, task.errorCode, task.errorMessage, task.outcome, task.action, task.service].join('\n').toLowerCase();
+      const haystack = [item.message, item.source, item.page, item.ua].join('\n').toLowerCase();
       if (haystack.indexOf(query) < 0) return false;
     }
     return true;
+  }).sort(function (x, y) {
+    return toMs(y && y.ts) - toMs(x && x.ts);
   });
 }
 
-function updateDiagnosticsToolbar() {
-  const updated = $('#diagUpdated');
+function updateErrorsToolbar() {
+  const data = state.clientErrors;
+  const updated = $('#errUpdated');
   if (updated) {
-    if (state.diagnostics && state.diagnostics.generatedAt) updated.textContent = '数据更新于 ' + fmtTs(state.diagnostics.generatedAt);
-    else if (state.diagnosticsLoading) updated.textContent = '正在读取…';
+    if (data && data.generatedAt) updated.textContent = '数据更新于 ' + fmtTs(data.generatedAt);
+    else if (state.clientErrorsLoading) updated.textContent = '正在读取…';
     else updated.textContent = '尚未读取';
   }
-  const refresh = $('#diagRefresh');
+  const count = $('#errCount');
+  if (count) {
+    if (data) {
+      const total = data.errors.length;
+      const shown = filteredClientErrors().length;
+      let text = shown === total ? ('显示 ' + total + ' 条') : ('显示 ' + shown + ' / ' + total + ' 条');
+      text += ' · 当前保留 ' + data.retained + ' 条';
+      if (data.total > 0) text += ' · 累计 ' + data.total + ' 条';
+      count.textContent = text;
+    } else if (state.clientErrorsLoading) {
+      count.textContent = '正在读取错误日志…';
+    } else {
+      count.textContent = '';
+    }
+  }
+  $$('input[name="err-kind"]').forEach(function (radio) {
+    radio.checked = radio.value === (state.errKind || 'all');
+  });
+  const queryInput = $('#errQuery');
+  if (queryInput && document.activeElement !== queryInput) queryInput.value = state.errQuery || '';
+  const clearing = state.busy.has('clearErrors');
+  const refresh = $('#errRefresh');
   if (refresh) {
-    if (state.diagnosticsLoading) refresh.setAttribute('aria-busy', 'true');
+    refresh.disabled = state.clientErrorsLoading || clearing;
+    if (state.clientErrorsLoading) refresh.setAttribute('aria-busy', 'true');
     else refresh.removeAttribute('aria-busy');
   }
-  $$('input[name="diag-status"]').forEach(function (radio) { radio.checked = radio.value === state.diagStatus; });
-  $$('input[name="diag-service"]').forEach(function (radio) { radio.checked = radio.value === state.diagService; });
-  const input = $('#diagQuery');
-  if (input && document.activeElement !== input) input.value = state.diagQuery;
+  const clear = $('#errClear');
+  if (clear) {
+    clear.disabled = state.clientErrorsLoading || clearing;
+    if (clearing) clear.setAttribute('aria-busy', 'true');
+    else clear.removeAttribute('aria-busy');
+  }
 }
 
-function renderDiagnostics() {
-  const errorEl = $('#diagError');
-  if (state.diagnosticsError) showNotice(errorEl, state.diagnosticsError, '出错');
+function renderClientErrors() {
+  const errorEl = $('#errError');
+  if (state.clientErrorsError) showNotice(errorEl, state.clientErrorsError, '出错');
   else hideNotice(errorEl);
-  updateDiagnosticsToolbar();
-  const host = $('#diagContent');
+  const noticeEl = $('#errNotice');
+  if (state.clientErrorsNotice) showNotice(noticeEl, state.clientErrorsNotice, '提示');
+  else hideNotice(noticeEl);
+  updateErrorsToolbar();
+  const host = $('#errContent');
   if (!host) return;
-  if (!state.diagnostics) {
-    host.innerHTML = state.diagnosticsLoading
-      ? loadingPanel('正在读取检测任务…')
-      : '<div class="ef-panel"><p class="ef-empty">还没有检测数据，点「刷新」重试。</p></div>';
+  if (!state.clientErrors) {
+    host.innerHTML = state.clientErrorsLoading
+      ? loadingPanel('正在读取错误日志…')
+      : '<div class="ef-panel"><p class="ef-empty">还没有读取错误日志，点「刷新」重试。</p></div>';
     return;
   }
-  const tasks = Array.isArray(state.diagnostics.tasks) ? state.diagnostics.tasks : [];
-  const filtered = filteredDiagnostics();
-  const failed = filtered.filter(function (task) { return !task.ok; }).length;
-  const retained = num(state.diagnostics.retained);
-  let summary = '显示 ' + filtered.length + ' / ' + tasks.length + ' 条';
-  summary += ' · 当前失败 ' + failed + ' 条 · 成功 ' + (filtered.length - failed) + ' 条';
-  if (retained > tasks.length) summary += ' · 已保留 ' + retained + ' 条，此处显示最近 ' + tasks.length + ' 条';
-  let html = '<p class="ef-field diag-summary" role="status">' + esc(summary) + '</p>';
-  if (!tasks.length) {
-    host.innerHTML = html + '<div class="ef-panel"><p class="ef-empty">暂无解析任务记录。工作台发起解析或搜索后，最近 100 条会出现在这里；服务停用期间被拒绝的请求不计入。</p></div>';
+  const total = state.clientErrors.errors.length;
+  const items = filteredClientErrors();
+  if (!total) {
+    host.innerHTML = '<div class="ef-panel"><p class="ef-empty">暂无前端错误记录。工作台或管理后台出现脚本错误、Promise 拒绝、资源 / 模块加载失败或启动失败时，会自动上报到这里；最多保留最近 1000 条。</p></div>';
     return;
   }
-  if (!filtered.length) {
-    host.innerHTML = html + '<div class="ef-panel"><p class="ef-empty">没有符合当前筛选条件的任务。调整结果 / 服务 / 关键词筛选后再试。</p></div>';
+  if (!items.length) {
+    host.innerHTML = '<div class="ef-panel"><p class="ef-empty">没有符合当前筛选条件的错误记录。调整类型筛选或关键词后再试。</p></div>';
     return;
   }
-  const rows = filtered.map(function (task) {
-    const status = task.ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>';
-    const service = SERVICE_LABEL[task.service] || task.service || '—';
-    return '<tr>' +
-      '<td class="nowrap">' + esc(fmtTs(task.ts)) + '</td>' +
-      '<td class="nowrap">' + esc(service) + '</td>' +
-      '<td class="nowrap"><b>' + esc(diagActionName(task)) + '</b><br><code>' + esc(task.action || '—') + '</code></td>' +
-      '<td class="nowrap">' + status + '</td>' +
-      '<td class="diag-input-cell">' + diagInputHtml(task) + '</td>' +
-      '<td class="diag-detail-cell">' + diagDetailHtml(task) + '</td>' +
-      '<td class="num nowrap">' + esc(fmtMs(task.ms)) + '</td>' +
-    '</tr>';
-  }).join('');
-  const mobile = filtered.map(function (task) {
-    const status = task.ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>';
-    const service = SERVICE_LABEL[task.service] || task.service || '—';
-    return '<li>' +
-      '<div class="diag-line"><time class="ef-field">' + esc(fmtTs(task.ts)) + '</time>' + status + '</div>' +
-      '<div class="diag-line"><b>' + esc(service) + ' / ' + esc(diagActionName(task)) + '</b><span class="ef-field">' + esc(task.action || '—') + ' │ ' + esc(fmtMs(task.ms)) + '</span></div>' +
-      '<div class="diag-line diag-input-line"><span class="ef-field">原始输入</span>' + diagInputHtml(task) + '</div>' +
-      '<div class="diag-line diag-detail-line"><span class="ef-field">' + (task.ok ? '结果' : '错误原因') + '</span>' + diagDetailHtml(task) + '</div>' +
-    '</li>';
-  }).join('');
-  html += '<div class="ef-table-wrap diag-table-wrap"><table class="ef-table diag-table">' +
-    '<caption class="sr-only">最近用户解析与搜索任务：时间、服务、动作、结果、原始输入、错误原因与耗时</caption>' +
-    '<thead><tr><th>时间</th><th>服务</th><th>动作</th><th>结果</th><th>原始输入</th><th>错误原因 / 结果</th><th class="num">耗时</th></tr></thead>' +
-    '<tbody>' + rows + '</tbody></table></div>' +
-    '<ul class="diag-mobile" aria-label="解析任务列表（移动版）">' + mobile + '</ul>';
+  let html = '';
+  const retained = num(state.clientErrors.retained);
+  if (retained > total) {
+    html += '<p class="ef-field err-note" role="status">当前保留 ' + retained + ' 条，这里只列出最近 ' + total + ' 条。</p>';
+  }
+  html += '<ul class="err-list" aria-label="前端错误日志列表">';
+  items.forEach(function (item) { html += renderClientErrorItem(item); });
+  html += '</ul>';
   host.innerHTML = html;
 }
 
-async function loadDiagnostics() {
+async function loadClientErrors(options) {
   if (!state.authenticated) return;
+  const opts = options || {};
   const gen = authGen;
-  const seq = ++seqDiagnostics;
-  state.diagnosticsLoading = true;
-  state.diagnosticsError = '';
-  updateDiagnosticsToolbar();
-  if (!state.diagnostics) renderDiagnostics();
+  const seq = ++seqClientErrors;
+  state.clientErrorsLoading = true;
+  state.clientErrorsError = '';
+  if (!opts.keepNotice) state.clientErrorsNotice = '';
+  updateErrorsToolbar();
+  if (!state.clientErrors) renderClientErrors();
   try {
-    const data = await api('/api/admin/diagnostics');
-    if (seq !== seqDiagnostics || gen !== authGen) return;
-    state.diagnostics = data && typeof data === 'object'
+    const data = await api('/api/admin/client-errors?limit=100');
+    if (seq !== seqClientErrors || gen !== authGen) return;
+    state.clientErrors = data && typeof data === 'object'
       ? {
-          generatedAt: num(data.generatedAt),
+          generatedAt: num(data.generatedAt) || Date.now(),
           limit: num(data.limit) || 100,
+          total: num(data.total),
           retained: num(data.retained),
-          tasks: Array.isArray(data.tasks) ? data.tasks : [],
+          errors: Array.isArray(data.errors) ? data.errors : []
         }
-      : { generatedAt: Date.now(), limit: 100, retained: 0, tasks: [] };
+      : { generatedAt: Date.now(), limit: 100, total: 0, retained: 0, errors: [] };
+    state.clientErrorsError = '';
   } catch (err) {
-    if (seq !== seqDiagnostics || gen !== authGen) return;
-    state.diagnosticsError = (err && err.message) || '读取检测任务失败。';
+    if (seq !== seqClientErrors || gen !== authGen) return;
+    state.clientErrorsError = (err && err.message) || '读取错误日志失败。';
   } finally {
-    if (seq === seqDiagnostics && gen === authGen) {
-      state.diagnosticsLoading = false;
-      updateDiagnosticsToolbar();
-      if (state.view === 'diagnostics') renderDiagnostics();
+    if (seq === seqClientErrors && gen === authGen) {
+      state.clientErrorsLoading = false;
+      updateErrorsToolbar();
+      if (state.view === 'diagnostics') renderClientErrors();
     }
   }
 }
+
+async function onClearClientErrors() {
+  if (state.busy.has('clearErrors') || state.clientErrorsLoading) return;
+  if (!window.confirm('确定清空全部前端错误日志？清空后无法恢复。')) return;
+  const button = $('#errClear');
+  state.busy.add('clearErrors');
+  state.clientErrorsError = '';
+  state.clientErrorsNotice = '';
+  updateErrorsToolbar();
+  renderClientErrors();
+  try {
+    const data = await api('/api/admin/client-errors', { method: 'DELETE' });
+    if (!data || data.cleared !== true) throw new ApiError('服务端未确认清空，请稍后重试。', 0, 'clear_not_confirmed');
+    const count = num(data.count);
+    const prev = state.clientErrors || { generatedAt: 0, limit: 100, total: 0, retained: 0, errors: [] };
+    const hasStats = data.retained !== undefined && data.total !== undefined;
+    state.clientErrors = {
+      generatedAt: data.generatedAt !== undefined ? (num(data.generatedAt) || Date.now()) : Date.now(),
+      limit: num(data.limit) || prev.limit || 100,
+      total: hasStats ? num(data.total) : prev.total,
+      retained: hasStats ? num(data.retained) : 0,
+      errors: []
+    };
+    state.clientErrorsNotice = '已清空前端错误日志' + (count > 0 ? '（删除 ' + count + ' 条）' : '');
+    toast('已清空前端错误日志');
+    flashDone(button, '已清空');
+    // DELETE 没带回 retained/total 时重新读取一次，确认服务端计数与列表一致。
+    if (!hasStats && state.authenticated) loadClientErrors({ keepNotice: true });
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) {
+      state.clientErrorsError = (err && err.message) || '清空错误日志失败，请重试。';
+    }
+  } finally {
+    state.busy.delete('clearErrors');
+    updateErrorsToolbar();
+    if (state.view === 'diagnostics') renderClientErrors();
+  }
+}
+
 
 /* ---------- 趋势图（自绘 SVG） ---------- */
 
@@ -2335,29 +2514,25 @@ function bindEvents() {
     if (el) el.addEventListener('input', updateAnnouncementPreview);
   });
 
-  $$('input[name="diag-status"]').forEach(function (radio) {
+  $$('input[name="err-kind"]').forEach(function (radio) {
     radio.addEventListener('change', function () {
       if (!radio.checked) return;
-      state.diagStatus = radio.value || 'all';
-      renderDiagnostics();
+      state.errKind = radio.value || 'all';
+      renderClientErrors();
     });
   });
-  $$('input[name="diag-service"]').forEach(function (radio) {
-    radio.addEventListener('change', function () {
-      if (!radio.checked) return;
-      state.diagService = radio.value || 'all';
-      renderDiagnostics();
-    });
+  const errQuery = $('#errQuery');
+  if (errQuery) errQuery.addEventListener('input', function () {
+    state.errQuery = errQuery.value || '';
+    renderClientErrors();
   });
-  const diagQuery = $('#diagQuery');
-  if (diagQuery) diagQuery.addEventListener('input', function () {
-    state.diagQuery = diagQuery.value || '';
-    renderDiagnostics();
+
+  const errRefresh = $('#errRefresh');
+  if (errRefresh) errRefresh.addEventListener('click', function () {
+    if (state.authenticated) loadClientErrors();
   });
-  const diagRefresh = $('#diagRefresh');
-  if (diagRefresh) diagRefresh.addEventListener('click', function () {
-    if (state.authenticated) loadDiagnostics();
-  });
+  const errClear = $('#errClear');
+  if (errClear) errClear.addEventListener('click', onClearClientErrors);
 
   const qrDialog = $('#qrDialog');
   if (qrDialog) qrDialog.addEventListener('close', function () { stopQr(); });

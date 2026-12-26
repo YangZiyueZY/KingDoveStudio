@@ -1,6 +1,8 @@
 // 浏览器内把 B 站 DASH 的 fMP4 视频轨 + AAC 音频轨重封装为单个 MP4。
 // 只做容器合并（remux），不重新编码；使用 Mediabunny（MPL-2.0），按需加载。
 
+import { loadModule } from './common.js';
+
 function abortError() {
   try { return new DOMException('已取消', 'AbortError'); } catch (error) { const err = new Error('已取消'); err.name = 'AbortError'; return err; }
 }
@@ -11,7 +13,7 @@ function abortError() {
  */
 export async function remuxToMp4({ videoBlob, audioBlob, onProgress, signal } = {}) {
   if (!videoBlob || !audioBlob) throw new Error('缺少视频轨或音频轨');
-  const mod = await import('/assets/vendor/mediabunny.min.mjs');
+  const mod = await loadModule('/assets/vendor/mediabunny.min.mjs');
   const {
     Input, ALL_FORMATS, BlobSource, Output, Mp4OutputFormat, BufferTarget,
     EncodedPacketSink, EncodedVideoPacketSource, EncodedAudioPacketSource,

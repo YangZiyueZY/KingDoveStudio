@@ -85,3 +85,54 @@ export function recordVisit(env: Env, ctx: ExecutionContext | undefined, event: 
   if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
   else void task;
 }
+
+export interface ClientErrorInput {
+  kind: string;
+  message: string;
+  source?: string;
+  line?: number;
+  col?: number;
+  stack?: string;
+  page?: string;
+  ua?: string;
+  device?: Record<string, string>;
+  visitor?: string;
+  app?: string;
+  mode?: string;
+}
+
+/**
+ * 写入前端错误日志（匿名，不保存 IP / Cookie）。
+ * 失败不影响主流程；有 ctx 时放到 waitUntil。
+ */
+export function recordClientError(env: Env, ctx: ExecutionContext | undefined, event: ClientErrorInput): void {
+  const payload = JSON.stringify({
+    kind: event.kind,
+    message: event.message,
+    source: event.source || '',
+    line: typeof event.line === 'number' && Number.isFinite(event.line) ? event.line : 0,
+    col: typeof event.col === 'number' && Number.isFinite(event.col) ? event.col : 0,
+    stack: event.stack || '',
+    page: event.page || '',
+    ua: event.ua || '',
+    device: event.device && typeof event.device === 'object' ? event.device : {},
+    visitor: event.visitor || '',
+    app: event.app || '',
+    mode: event.mode || '',
+  });
+  const task = (async () => {
+    try {
+      const stub = env.STATS.get(env.STATS.idFromName('global'));
+      const res = await stub.fetch('https://stats/client-error', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+      });
+      if (!res.ok) await res.text();
+    } catch {
+      // 错误日志写入失败不能影响上报请求
+    }
+  })();
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
+  else void task;
+}

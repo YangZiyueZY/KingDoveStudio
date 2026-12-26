@@ -3,7 +3,7 @@
 import {
   $, $$, esc, apiJSON, toast, safeName, fmtCount, fmtSec, fmtSize, fmtDate, fmtDateTime,
   coverHtml, bindCovers, filenameFromProxy, setNotice, setBusy,
-  biliQualityLabel, biliQualityShort, scrollToEl, openLinkDialog,
+  biliQualityLabel, biliQualityShort, scrollToEl, openLinkDialog, loadModule,
 } from './common.js';
 import { startFileTask, startTextFileTask, startZipTask, subscribeTasks } from './downloads.js';
 import { addPackItem } from './pack.js';
@@ -18,11 +18,28 @@ function abortError() {
   }
 }
 
+// 空值合并的等价实现（Chrome 80 才支持）：只跳过 null / undefined，0 与空字符串照常返回。
+function firstDefined() {
+  for (let i = 0; i < arguments.length; i += 1) {
+    const value = arguments[i];
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}
+
+// 全量等待的最小实现（Chrome 76 才支持）：逐项返回 { status, value | reason }，永不拒绝。
+function allSettled(items) {
+  return Promise.all(Array.from(items || []).map((item) => Promise.resolve(item).then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason) => ({ status: 'rejected', reason }),
+  )));
+}
+
 function normalizePlay(raw) {
   const p = raw || {};
   const dash = p.dash || {};
   const normStream = (s) => ({
-    id: Number(s.id ?? s.qn ?? 0),
+    id: Number(firstDefined(s.id, s.qn, 0)),
     baseUrl: s.baseUrl || s.base_url || s.url || '',
     backupUrls: (Array.isArray(s.backupUrls) ? s.backupUrls : (Array.isArray(s.backup_urls) ? s.backup_urls : [])).slice(0, 3),
     proxyUrl: s.proxyUrl || s.proxy_url || '',
@@ -35,14 +52,14 @@ function normalizePlay(raw) {
     qualityShort: s.qualityShort || s.quality_short || '',
   });
   const qualities = (Array.isArray(p.qualities) ? p.qualities : []).map((q) => ({
-    qn: Number(q.qn ?? q.id ?? 0),
-    label: q.label || q.qualityLabel || q.quality_label || biliQualityLabel(q.qn ?? q.id),
-    short: q.short || q.qualityShort || q.quality_short || biliQualityShort(q.qn ?? q.id),
+    qn: Number(firstDefined(q.qn, q.id, 0)),
+    label: q.label || q.qualityLabel || q.quality_label || biliQualityLabel(firstDefined(q.qn, q.id)),
+    short: q.short || q.qualityShort || q.quality_short || biliQualityShort(firstDefined(q.qn, q.id)),
     available: q.available !== false,
     vip: Boolean(q.vip),
   }));
   return {
-    qn: Number(p.qn ?? p.quality ?? 0),
+    qn: Number(firstDefined(p.qn, p.quality, 0)),
     qualityLabel: p.qualityLabel || p.quality_label || '',
     qualities,
     dash: {
@@ -58,7 +75,7 @@ function normalizePlay(raw) {
       size: Number(d.size || 0),
       length: Number(d.length || 0),
     })),
-    loggedIn: Boolean(p.loggedIn ?? p.logged_in),
+    loggedIn: Boolean(firstDefined(p.loggedIn, p.logged_in)),
     format: p.format || '',
   };
 }
@@ -837,7 +854,7 @@ export function initBilibili() {
       const limitBytes = (memoryGb > 0 && memoryGb < 4 ? 200 : 400) * 1024 * 1024;
       if (totalBytes > limitBytes) throw new Error('音视频轨合计 ' + fmtSize(totalBytes) + '，超过浏览器合并建议上限；请改用「转发下载 DASH」或「加入打包」');
       stage('合并 MP4', 0);
-      const { remuxToMp4 } = await import('./mp4-remux.js');
+      const { remuxToMp4 } = await loadModule('/assets/js/mp4-remux.js');
       const mp4 = await remuxToMp4({ videoBlob, audioBlob, onProgress: (ratio, label) => stage(label || '合并 MP4', ratio) });
       stage('保存 MP4', 1);
       const base = safeName(title, 'bilibili', 70);
@@ -968,7 +985,7 @@ export function initBilibili() {
     const title = state.fileTitle;
     const kind = state.kind === 'bangumi' ? 'bangumi' : 'video';
     try {
-      const [mp4Result, dashResult] = await Promise.allSettled([
+      const [mp4Result, dashResult] = await allSettled([
         fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'mp4' }, null),
         fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'dash' }, null),
       ]);
@@ -1335,7 +1352,7 @@ export function initBilibili() {
         lan: item.lan || '',
         lanDoc: item.lanDoc || item.lan_doc || item.lan || '',
         type: item.type,
-        aiStatus: item.aiStatus ?? item.ai_status,
+        aiStatus: firstDefined(item.aiStatus, item.ai_status),
         url: item.url || '',
         proxyUrl: item.proxyUrl || item.proxy_url || '',
       }));

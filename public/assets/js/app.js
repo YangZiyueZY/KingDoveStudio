@@ -1,3 +1,4 @@
+try { window.__BS_BOOTED__ = true; } catch (error) { /* 兼容旧内核 */ }
 // 主工作台入口：视图切换（网易云 / B 站 / 打包 / 任务）、读取 /api/config、导航角标与总览。
 import { wireTheme, wireDialogs, wireReadouts } from '/assets/endfield/fx.js';
 import { $, $$, apiJSON, setNotice, toast, neteaseLevelMeta, biliQualityLabel, fmtDateTime } from './common.js';

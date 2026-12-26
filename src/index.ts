@@ -8,6 +8,7 @@ import { handleNeteaseRoutes } from './routes/netease';
 import { handleBilibiliRoutes } from './routes/bilibili';
 import { handleVisitRoutes } from './routes/visit';
 import { handleInternalRoutes } from './routes/internal';
+import { handleClientErrorRoutes } from './routes/client-errors';
 
 export { Stats } from './durable/stats';
 
@@ -50,7 +51,7 @@ export default {
           }, { headers: { 'cache-control': 'no-store' } });
         }
 
-        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes];
+        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes, handleClientErrorRoutes];
         for (const handler of handlers) {
           const response = await handler(request, env, ctx, url);
           if (response) return response;

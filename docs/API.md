@@ -296,3 +296,72 @@ visitors: {
 - **统计口径**：日期按 Asia/Shanghai（UTC+8，`shanghaiDay`）切日；`visitor` = SHA-256 哈希；DAU/WAU/MAU 均按 `visitor` 去重（同一访客同一天只占一行，跨天可重复出现）；`toolUsers`/`toolDau`/`toolWau` 只统计 `uses > 0` 的访客；`visits` 只由 `open` 累加，`uses` 只由 `use` 累加。
 - **保留**：`visitor_days` 只保留最近 90 天（读取 snapshot 时删除 `day < today-89` 的行）；`wau`/`mau` 的 7/30 天窗口不受 `days` 参数影响。
 - **隐私**：只存 `(day, visitor 哈希, visits, uses, first_ts, last_ts)`；不存原始访客 ID、IP、UA、Cookie；管理员会话 Cookie 仅用于跳过管理员计数。
+
+---
+
+## 前端错误日志（2026.12.26 新增）
+
+匿名前端错误上报与管理员读取/清空，复用 Stats Durable Object。字段校验/截断公共辅助在 `src/lib/client-error.ts`；公开路由在 `src/routes/client-errors.ts`（已在 `src/index.ts` 的 handlers 末尾注册）；管理端分支在 `src/routes/admin.ts`；DO 在 `src/durable/stats.ts`。前端采集脚本为 `public/assets/js/boot.js`（kind 额外包含 `startup`）。
+
+### 公开路由 `POST /api/client-error`
+- 只处理精确路径 `/api/client-error` 的 `POST`（其他路径返回 `null` 交给后续路由；同路径非 POST 返回 405 `method_not_allowed`）。
+- 请求：`content-type: application/json`，原始请求体按 UTF-8 字节数 ≤ 16KB（`16384`）；超过返回 `413` JSON 失败信封 `body_too_large`。这是唯一有大小上限的公开上报接口；先 `request.text()` 检查字节数，再 `JSON.parse`。
+- 响应：成功（含静默跳过）`204 No Content`、`Cache-Control: no-store`、无响应体。
+- body：
+  ```ts
+  {
+    kind: 'js' | 'promise' | 'resource' | 'module' | 'startup' | 'manual',
+    message: string,            // ≤500，必填；去控制字符/折叠空白后不能为空
+    source?: string,            // ≤300（脚本/资源 URL）
+    line?: number,              // 整数，夹取 0..99999（非法值归 0）
+    col?: number,               // 整数，夹取 0..99999（非法值归 0）
+    stack?: string,             // ≤3000，保留换行（\r\n 归一化为 \n），其他控制字符去除
+    page?: string,              // ≤300；前端传 pathname + hash；后台兜底去掉 ? 查询串（保留 hash）
+    app?: string,               // ≤80，站点版本
+    mode?: 'modern' | 'legacy', // 缺省/其他值/前端历史值 'module' 统一归一化为 'modern'
+    visitor?: string,           // 可选；UUID 或 16–64 位十六进制，通过校验后存 sha256Hex(visitor)
+    device?: {                  // 可选；仅接受以下白名单字段，值全部字符串化并截断
+      platform?: string,        // ≤80
+      language?: string,        // ≤40
+      screen?: string,          // ≤40
+      viewport?: string,        // ≤40
+      dpr?: string,             // ≤16
+      cores?: string,           // ≤16
+      memory?: string,          // ≤16
+      online?: string,          // ≤8
+      features?: string,        // ≤500
+    }
+  }
+  ```
+  - 字段校验/截断集中在 `src/lib/client-error.ts`：`cleanClientErrorText`（去控制字符；`stack` 保留换行；其他字段折叠空白）、`cleanClientErrorDevice`（白名单 + 字符串化 + 截断）与 `cleanClientErrorPage`（去掉 URL 查询串、保留 hash）。未知字段忽略；`device` 非对象/数组时按 `{}` 处理。
+  - 失败信封（400）：JSON 解析失败 `bad_json`；body 非对象/数组 `bad_body`；`kind` 不在白名单 `bad_kind`；`message` 为空 `bad_message`；`visitor` 非 UUID / 16–64 位 hex `bad_visitor`。
+  - `ts` 由服务端写入接收时间（毫秒）；请求体里的 `ts` 忽略。UA 取请求头 `user-agent` 并截断 300 保存。**不保存 IP、不保存 Cookie**。
+- 跳过：常见爬虫/自动化 UA（复用 `src/routes/visit.ts` 的 `isBotUserAgent`，空 UA 也按 bot）静默返回 204、不写入；管理员请求不跳过（管理员的错误日志照常记录）。
+- 限流：按 `cf-connecting-ip`（缺失时 `'unknown'`）的 `sha256Hex(ip)` 与当前分钟（`Math.floor(Date.now() / 60000)`）生成 KV key `cerr:rl:<sha256>:<minute>`；`get` 后计数 `>= 30` 直接静默 204（不写入）；否则 `put(count + 1, { expirationTtl: 90 })`。KV 异常时放行，不阻断上报。非法请求同样计入次数；被限流/超限不新增记录。
+- 写入：`recordClientError(env, ctx, ...)`（`src/stats.ts`）在 `ctx.waitUntil` 中调用 DO `POST https://stats/client-error`；DO 写入失败不影响 204。
+
+### DO 契约补充（`src/durable/stats.ts`）
+- 表 `client_errors(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, kind TEXT, message TEXT, source TEXT, line INTEGER, col INTEGER, stack TEXT, page TEXT, ua TEXT, device_json TEXT, visitor TEXT, app TEXT, mode TEXT)`，索引 `idx_client_errors_ts ON client_errors(ts)`；另有单行计数表 `client_error_meta(id INTEGER PRIMARY KEY CHECK (id = 1), total INTEGER)` 记录累计上报条数（每次写入 +1，清空归零）。两张表随 `SCHEMA` 在 `blockConcurrencyWhile` 中初始化。
+- `POST https://stats/client-error` body 同上：DO 再兜底校验/截断后写入一行，`ts = Date.now()`；同一事务内执行 `DELETE FROM client_errors WHERE id NOT IN (SELECT id FROM client_errors ORDER BY id DESC LIMIT 1000)`，只保留最新 1000 条，并累加 `client_error_meta.total`；返回 `{ ok: true }`。`kind` 非白名单归为 `manual`；`message` 为空返回 400 `bad_message`；`visitor` 非 16–64 位 hex 时置空；`device_json` 保存白名单 device 的 JSON 字符串。
+- `GET https://stats/client-errors?limit=N` → 不包 `ok`：
+  ```ts
+  {
+    generatedAt: number,
+    limit: number,      // 夹取 1..300，默认 100
+    total: number,      // 累计上报条数（`client_error_meta.total`，含已被淘汰的；清空后归零）
+    retained: number,   // 当前表内保留条数（≤1000）
+    errors: [{
+      id, ts, kind, message, source, line, col, stack, page, ua,
+      device: Record<string, string>, // device_json 解析为 device 对象；解析失败/非对象给 {}
+      visitor, app, mode
+    }]                  // 按 ts DESC, id DESC，最多 limit 条
+  }
+  ```
+  - `total` 取 `client_error_meta.total`，`retained` 取 `COUNT(*)`；`errors.length` 为本次返回条数。
+- `DELETE https://stats/client-errors` → 清空 `client_errors` 并删除 `client_error_meta` 计数行（累计归零），返回 `{ ok: true, cleared: <删除前条数> }`；其他方法返回 405。
+
+### 管理端路由（需登录，`/api/admin`）
+- `GET /api/admin/client-errors?limit=N` → 转发 DO `GET https://stats/client-errors?limit=N`（`limit` 夹取 1..300，默认 100），成功返回 `ok(data)`（`data` 即上节 DO 对象）；DO 失败返回 `502 stats_error`。
+- `DELETE /api/admin/client-errors` → 转发 DO `DELETE https://stats/client-errors`，成功返回 `ok({ cleared: true, count: <清空条数> })`（`data.cleared` 恒为 `true`；`count` 为本次清空条数）；DO 失败返回 `502 stats_error`。
+- 其他方法返回 405 `method_not_allowed`；未登录由管理员中间件返回 401 `unauthorized`。
+- 管理后台「错误」面板展示 `errors` 列表（`device` 直接是对象）；`total`/`retained` 为累计/当前保留计数。

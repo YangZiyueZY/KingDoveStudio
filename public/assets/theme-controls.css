@@ -43,8 +43,13 @@ select.ef-select:hover:not(:disabled) {
 
 select.ef-select:focus { outline: none; }
 
-select.ef-select:focus-visible,
 select.ef-select.is-open {
+  border-color: var(--ef-ink);
+  outline: 2px solid var(--ef-trace);
+  outline-offset: -2px;
+}
+/* 旧内核会整条丢弃含 :focus-visible 的选择器列表，故拆分；键盘焦点用下方回退 */
+select.ef-select:focus-visible {
   border-color: var(--ef-ink);
   outline: 2px solid var(--ef-trace);
   outline-offset: -2px;
@@ -64,6 +69,7 @@ select.ef-select option { background: var(--ef-panel); color: var(--ef-ink); }
   border-radius: 0;
   background: var(--ef-panel);
   color: var(--ef-ink);
+  max-height: 18rem; /* min() 回退 */
   max-height: min(18rem, 56vh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -155,4 +161,18 @@ select.ef-select option { background: var(--ef-panel); color: var(--ef-ink); }
 
 @media (max-width: 720px) {
   .ef-form select.ef-select { width: 100%; min-width: 0; }
+}
+
+/* ---------- 旧内核回退（Chromium < 87）：flex gap / :focus-visible ---------- */
+@supports not (inset: 0) {
+  .ef-select-option > * + * { margin-left: 1rem; }
+  select.ef-select:focus {
+    border-color: var(--ef-ink);
+    outline: 2px solid var(--ef-trace);
+    outline-offset: -2px;
+  }
+  .ef-select-option:focus {
+    outline: 2px solid var(--ef-trace);
+    outline-offset: -2px;
+  }
 }

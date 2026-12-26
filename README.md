@@ -27,15 +27,17 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 
 - **下载不落服务端**：接口返回上游直链、带 HMAC 签名的 `/api/dl` 302 跳转链接（需开启直连开关）与 `/api/proxy` 转发链接（支持 Range）；网易云下载优先 302 直连、失败回退代理，B 站仍走代理；保存位置由用户选择。
 - **浏览器内 ZIP**：歌单、专辑、合集、多 P 批量打包，使用 `fflate` 流式生成；支持 File System Access API 时边下边写盘，否则回退 Blob 下载。
-- **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天；流量为代理流量，网易云直连跳转按已发出 302 计数）、最近解析任务检测、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、网易云下载 302 直连开关、B 站下载代理接口、公告发布与下线。
+- **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天；流量为代理流量，网易云直连跳转按已发出 302 计数）、报错监测（前端错误日志）、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、网易云下载 302 直连开关、B 站下载代理接口、公告发布与下线。
 - **匿名访客统计**：管理后台概览展示今日 / 近 7 日 / 近 30 日活跃访客、今日访问次数、使用用户与访客趋势；访客 ID 为浏览器 localStorage 中的随机值，服务端只存 SHA-256 哈希，不存 IP / 原始 ID、不写 Cookie；排除管理员与常见爬虫，明细保留最近 90 天。
+- **前端错误日志**：工作台、管理后台与内容页会捕获脚本异常、未处理的 Promise 拒绝、资源 / 模块加载失败、主脚本启动失败与旧浏览器兼容回退失败，上报到 `POST /api/client-error` 并存入 `Stats` Durable Object。只记录错误信息、堆栈、页面路径、最小化的设备环境摘要（屏幕 / 视口 / DPR / 平台 / 核心数 / 内存 / 网络 / 能力探测与 UA），不采集 Cookie、输入内容、账号信息；IP 仅以哈希形式参与每分钟限流且不落库。最多保留最近 1000 条，可在后台「报错监测」按类型 / 关键词查看、刷新与清空。
+- **旧设备兼容**：工作台 ES Module 源码保持 ES2017 语法，并由 `public/assets/js/polyfills.js` 在模块之前补齐旧 WebView 缺失的 API（`Promise.allSettled`、`matchAll`、`replaceAll`、`getAnimations`、`AbortController` 等）；不支持 ES Module 的内核会加载 `*.legacy.js`（esbuild 打出的 IIFE 包）；若模块图在部分内核上仍无法解析或加载，页面会在 `load` 后自动回退到 legacy 包。已针对 Chromium 74 / 480×640 这类低分辨率旧设备修复 CSS（`inset`、`clamp()`、`:is()` / `:has()`、flex `gap` 等）并做小屏布局适配。
 - **公告弹窗**：管理后台发布的公告会随 `/api/config` 返回，工作台每次进入时展示。
 - **视觉与交互**：终末地（endfield）风格主题、深浅双主题、移动端底部标签栏；无外部字体 / 图表 / 图标 CDN。
 
 ## 技术栈
 
 - **运行时**：Cloudflare Workers（TypeScript，Wrangler 打包部署）
-- **前端**：Workers Assets + 原生 ES Modules，无前端框架、无 jQuery / Bootstrap / CDN
+- **前端**：Workers Assets + 原生 ES Modules（现代浏览器）与 esbuild 生成的 IIFE 兼容包（旧浏览器），无前端框架、无 jQuery / Bootstrap / CDN
 - **存储**：Workers KV（账号库、设置）+ Durable Object（SQLite，用量统计 `Stats`）
 - **浏览器端处理**：`fflate`（ZIP）、`Mediabunny`（DASH → MP4 重封装）、`@audio/decode-*` / `@audio/encode-*`（音频格式转换）、`qrcode-generator`（扫码登录 SVG）
 - **加密**：WebCrypto + `js-md5`（网易云 eapi AES-ECB / 签名、管理员会话 HMAC）
@@ -115,7 +117,7 @@ npx wrangler deploy
 
 ### 自动部署（GitHub Actions）
 
-推送到 `main` 会触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)：`npm ci` → `npm run typecheck` → `npm run build:seo` → SEO 生成物检查 → `npm run check:seo` → `npx wrangler deploy` → IndexNow → 线上 SEO 冒烟。也可以在 GitHub Actions 页面手动 `workflow_dispatch`。
+推送到 `main` 会触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)：`npm ci` → `npm run typecheck` → `npm run build:client` → `npm run check:client` → `npm run build:seo` → 生成物检查（含 legacy 包与 SEO 产物）→ `npm run check:seo` → `npx wrangler deploy` → IndexNow → 线上 SEO 冒烟。也可以在 GitHub Actions 页面手动 `workflow_dispatch`。
 `bili-proxy/**` 变更还会触发 [`.github/workflows/deploy-bili-proxy.yml`](.github/workflows/deploy-bili-proxy.yml) 单独部署 B 站下载代理 Worker；首次部署后需手动给该 Worker 设置共享密钥（见下方「B 站独立下载代理」）。
 
 仓库 Secrets 需要配置：
@@ -166,6 +168,8 @@ npm run typecheck
 ```
 
 - `npm run dev:node`（`node tools/local-runner.mjs`）是用 Node 模拟 Workers 运行时的轻量预览器（内存 KV、内存统计，不持久化，不能替代真实 Cloudflare 运行时）。支持 `PORT` / `HOST`；设置 `SEED=1` 并配合 `NETEASE_COOKIE_FILE` / `BILIBILI_COOKIE_FILE` 可从本地 Cookie 文件加载测试账号。
+- 修改 `public/assets/js/*.js` 或 `public/assets/endfield/{fx,dial}.js` 后运行 `npm run build:client` 重新生成 `public/assets/js/{app,content,admin}.legacy.js`（产物需提交）；`npm run check:client` 会用 TypeScript AST 检查旧浏览器禁用语法 / API，并校验 legacy 包与当前源码一致，CI 在部署前执行。
+- 兼容基线：现代模块路径要求 Chromium 63+（含 `async generator` / `for await`）；Chromium 55–62 与不支持 ES Module 的内核走 legacy 包；Chromium 61–62 若无法解析模块，会自动由 `boot.js` 的 legacy 回退接管。`boot.js` / `polyfills.js` 必须在所有模块脚本之前同步加载。
 - 修改 `src/client/audio-convert.js` 后运行 `npm run build:audio` 重新生成 `public/assets/vendor/audio-convert.js`。
 - `npm run tail` 查看线上 Worker 日志。
 
@@ -222,8 +226,9 @@ Cloudflare Worker 没有持久磁盘，因此只提供以下交付方式：
 - 独立 B 站下载代理使用同一套 HMAC 签名与 B 站 CDN 白名单，签名 2 小时过期；主项目与子项目通过共享密钥的 HMAC 请求认证（`/api/issue` 与内部统计回传），不要把密钥写进前端。
 - 管理后台没有默认密码；请使用强随机 `ADMIN_PASSWORD`、`SESSION_SECRET`、`PROXY_SECRET`。
 - KV 为最终一致存储：高并发下刚添加的账号 / 设置可能延迟数秒生效。
-- 用量统计存于 Durable Object（单实例 `global`），按北京时间（UTC+8）切日；`recent` 保留最近 500 条。检测页的解析任务单独保留最近 500 条、展示最近 100 条；服务关闭时产生的 `service_disabled` 拒绝不计入统计。
+- 用量统计存于 Durable Object（单实例 `global`），按北京时间（UTC+8）切日；`recent` 保留最近 500 条。解析任务记录（`GET /api/admin/diagnostics`）单独保留最近 500 条；服务关闭时产生的 `service_disabled` 拒绝不计入统计。
 - 访客活跃（DAU / WAU / MAU）与使用用户存于同一 Stats Durable Object 的 `visitor_days` 表，按上海日聚合、仅保留最近 90 天；`/api/visit` 为公开接口，按访客 ID 去重，管理员与常见爬虫不计；详细口径见 `docs/API.md`。
+- 前端错误日志存于同一 Durable Object 的 `client_errors` 表：最多保留最近 1000 条，`GET /api/admin/client-errors` 默认返回最近 100 条（最大 300），`DELETE` 可清空；公开上报接口按 IP 哈希限流每分钟 30 次，常见爬虫 / 空 UA 静默丢弃；字段全部截断并转义展示，不保存 IP / Cookie / 请求体原文。
 - **公开部署提示**：工作台 API 默认使用账号库中的默认 Cookie，任何能访问站点的人都可以调用解析 / 下载接口。若只打算自己使用，建议将整站放到 Cloudflare Access（Zero Trust）之后，或在 WAF 中限制来源；管理后台本身已有密码保护。
 
 ## 项目结构
@@ -241,10 +246,10 @@ BetterStudio/
 │   ├── store.ts            # KV 账号库与设置
 │   ├── auth.ts             # 管理员会话
 │   ├── stats.ts            # 统计写入客户端
-│   ├── lib/                # crypto、cookie、http、sign、proxy、qr、upstream、bili-relay
+│   ├── lib/                # crypto、cookie、http、sign、proxy、qr、upstream、bili-relay、client-error
 │   ├── services/           # netease.ts / bilibili.ts 上游客户端
 │   ├── client/             # audio-convert.js：浏览器音频转换源码
-│   ├── routes/             # netease / bilibili / admin / proxy 路由
+│   ├── routes/             # netease / bilibili / admin / proxy / client-errors 路由
 │   └── durable/stats.ts    # SQLite Durable Object
 ├── public/
 │   ├── index.html          # 工作台
@@ -253,9 +258,11 @@ BetterStudio/
 │   ├── faq.html / about.html / changelog.html / 404.html
 │   ├── guide/              # 网易云 / 哔哩哔哩 / 打包等专题指南
 │   ├── robots.txt / sitemap.xml / rss.xml / llms.txt
-│   └── assets/             # endfield 主题、应用脚本与样式、vendor 资源、图标
+│   └── assets/             # endfield 主题、应用脚本与样式、vendor 资源、图标；js/ 含源码模块、boot.js、polyfills.js 与 *.legacy.js 兼容包
 ├── tools/
 │   ├── local-runner.mjs    # Node 本地预览器
+│   ├── build-client.mjs    # esbuild 生成 legacy IIFE 兼容包
+│   ├── check-client.mjs    # 旧浏览器语法 / API 静态检查与产物一致性校验
 │   ├── build-seo.mjs       # 生成 SEO 区块 / sitemap / RSS / llms
 │   ├── check-seo.mjs       # 静态 SEO 校验
 │   ├── check-seo-live.mjs  # 线上 SEO 冒烟
@@ -276,11 +283,11 @@ BetterStudio/
 
 | 分类 | 接口 |
 | --- | --- |
-| 公共 | `GET /api/health`、`GET /api/config` |
+| 公共 | `GET /api/health`、`GET /api/config`、`POST /api/client-error`（前端错误上报，匿名限流） |
 | 网易云 | `POST /api/netease/search`、`POST /api/netease/parse`、`POST /api/netease/url`、`POST /api/netease/urls`、`POST /api/netease/lyrics`、`GET /api/netease/lyric` |
 | 哔哩哔哩 | `POST /api/bilibili/resolve`、`GET /api/bilibili/playinfo`、`GET /api/bilibili/search`、`GET /api/bilibili/collections`、`GET /api/bilibili/subtitles`、`GET /api/bilibili/danmaku` |
 | 代理 | `GET /api/dl`（网易云 302 直连，签名）、`GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
-| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET/POST /api/admin/settings` |
+| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET /api/admin/diagnostics`、`GET/DELETE /api/admin/client-errors`、`GET/POST /api/admin/settings` |
 | 内部 | `POST /api/internal/bili-proxy/stat`（独立下载代理的用量回传，HMAC 认证） |
 
 ## 已知限制
@@ -293,6 +300,9 @@ BetterStudio/
 - Worker 单次请求存在子请求与 CPU 时间限制；歌单最多 500 首、批量歌词 200 首，超出请分批；Workers 免费计划每次调用有 50 个子请求上限。
 - 用量统计按请求写入 Durable Object：下载数包含 `download` 与 `redirect`（已发出的 302 直连跳转，bytes 记 0）；流量只统计代理转发的字节数，不统计 CDN 直链下载。启用独立 B 站下载代理且未配置其 `STATS_URL` 时，这部分下载不会计入主项目用量看板。
 - 需要登录态 / 大会员 / 会员权益的清晰度或音质，以账号实际权限与上游返回结果为准。
+- 浏览器兼容：现代模块路径最低 Chromium 63+；Chromium 55–62（以及不支持 ES Module 的旧 WebView）走 legacy 兼容包，脚本会在 `load` 后自动回退；Chrome 61–62 / 旧 Safari / Edge Legacy 也能自动落入 legacy 包。极旧内核（< Chrome 55）缺少 `Promise` / `fetch` / CSS 变量等基础能力，不在支持范围。
+- legacy 包中「浏览器内合并 MP4」与「音频格式转换」依赖动态导入，Chromium <63 会提示「当前浏览器不支持按需加载模块，请升级浏览器后重试」；搜索、解析与原始格式下载不受影响。
+- 前端错误上报是尽力而为：网络失败、被拦截器阻止或处于无痕/禁用存储环境时不上报，且不阻塞页面；报错监测页只展示最近 1000 条，清空后无法恢复。
 
 ## 贡献
 
@@ -300,6 +310,8 @@ BetterStudio/
 
 ```bash
 npm run typecheck
+npm run build:client
+npm run check:client
 npm run build:seo
 npm run check:seo
 ```

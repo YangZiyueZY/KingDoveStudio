@@ -1,4 +1,20 @@
 import type { Env } from '../env';
+import {
+  CLIENT_ERROR_APP_MAX,
+  CLIENT_ERROR_DEVICE_FIELDS,
+  CLIENT_ERROR_KEEP,
+  CLIENT_ERROR_MESSAGE_MAX,
+  CLIENT_ERROR_SOURCE_MAX,
+  CLIENT_ERROR_STACK_MAX,
+  CLIENT_ERROR_UA_MAX,
+  clampClientErrorInt,
+  clampClientErrorLimit,
+  cleanClientErrorDevice,
+  cleanClientErrorPage,
+  cleanClientErrorText,
+  normalizeClientErrorKind,
+  normalizeClientErrorMode,
+} from '../lib/client-error';
 import { json } from '../lib/http';
 
 const TZ_OFFSET_MS = 8 * 3600 * 1000; // Asia/Shanghai（UTC+8，无夏令时）
@@ -75,6 +91,23 @@ type VisitorDayRow = {
   toolUsers: number;
 };
 
+type ClientErrorRow = {
+  id: number;
+  ts: number;
+  kind: string;
+  message: string;
+  source: string;
+  line: number;
+  col: number;
+  stack: string;
+  page: string;
+  ua: string;
+  device_json: string;
+  visitor: string;
+  app: string;
+  mode: string;
+};
+
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS daily (
     day TEXT PRIMARY KEY,
@@ -126,6 +159,29 @@ const SCHEMA: string[] = [
     PRIMARY KEY (day, visitor)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_visitor_days_visitor ON visitor_days(visitor)`,
+  // 前端错误日志：最多保留最新 1000 条；device_json 为白名单设备字段的 JSON 字符串。
+  `CREATE TABLE IF NOT EXISTS client_errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    line INTEGER NOT NULL DEFAULT 0,
+    col INTEGER NOT NULL DEFAULT 0,
+    stack TEXT NOT NULL DEFAULT '',
+    page TEXT NOT NULL DEFAULT '',
+    ua TEXT NOT NULL DEFAULT '',
+    device_json TEXT NOT NULL DEFAULT '{}',
+    visitor TEXT NOT NULL DEFAULT '',
+    app TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT ''
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_client_errors_ts ON client_errors(ts)`,
+  // 累计上报计数（含已被淘汰的），清空错误日志时归零。
+  `CREATE TABLE IF NOT EXISTS client_error_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    total INTEGER NOT NULL DEFAULT 0
+  )`,
 ];
 
 function cleanText(value: unknown, max: number): string {
@@ -139,6 +195,24 @@ function toCount(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.min(Math.round(n), 1e15);
+}
+
+/** device_json 解析为 device 对象；解析失败或非对象给 {}（只保留白名单字段）。 */
+function parseClientErrorDevice(raw: unknown): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(String(raw ?? ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const input = parsed as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const field of CLIENT_ERROR_DEVICE_FIELDS) {
+      if (!(field.key in input)) continue;
+      const text = cleanClientErrorText(input[field.key], field.max);
+      if (text) out[field.key] = text;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 /** 按 Asia/Shanghai（UTC+8）切日。 */
@@ -187,6 +261,15 @@ export class Stats implements DurableObject {
       if (url.pathname === '/visit') {
         if (request.method !== 'POST') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
         return await this.handleVisit(request);
+      }
+      if (url.pathname === '/client-error') {
+        if (request.method !== 'POST') return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return await this.handleClientError(request);
+      }
+      if (url.pathname === '/client-errors') {
+        if (request.method === 'GET') return this.handleClientErrors(url);
+        if (request.method === 'DELETE') return this.handleDeleteClientErrors();
+        return json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
       }
       return json({ ok: false, error: { code: 'not_found', message: '未知的统计接口' } }, { status: 404 });
     } catch (error) {
@@ -354,6 +437,114 @@ export class Stats implements DurableObject {
       }
     });
     return json({ ok: true, day });
+  }
+
+  /**
+   * 记录一条前端错误日志（内部接口；公开路由已清洗，这里再兜底校验/截断）。
+   * body 同 POST /api/client-error；ts 取服务端时间；只保留最新 1000 条。
+   */
+  private async handleClientError(request: Request): Promise<Response> {
+    let body: Record<string, unknown>;
+    try {
+      const parsed: unknown = await request.json();
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad body');
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return json({ ok: false, error: { code: 'bad_json', message: '请求体不是合法的 JSON 对象' } }, { status: 400 });
+    }
+    const message = cleanClientErrorText(body.message, CLIENT_ERROR_MESSAGE_MAX);
+    if (!message) {
+      return json({ ok: false, error: { code: 'bad_message', message: 'message 不能为空' } }, { status: 400 });
+    }
+    const kind = normalizeClientErrorKind(body.kind) || 'manual';
+    const visitorRaw = cleanClientErrorText(body.visitor, 64).toLowerCase();
+    const visitor = /^[0-9a-f]{16,64}$/.test(visitorRaw) ? visitorRaw : '';
+    const deviceJson = JSON.stringify(cleanClientErrorDevice(body.device));
+    const ts = Date.now();
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(
+        `INSERT INTO client_errors (ts, kind, message, source, line, col, stack, page, ua, device_json, visitor, app, mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ts,
+        kind,
+        message,
+        cleanClientErrorText(body.source, CLIENT_ERROR_SOURCE_MAX),
+        clampClientErrorInt(body.line),
+        clampClientErrorInt(body.col),
+        cleanClientErrorText(body.stack, CLIENT_ERROR_STACK_MAX, true),
+        cleanClientErrorPage(body.page),
+        cleanClientErrorText(body.ua, CLIENT_ERROR_UA_MAX),
+        deviceJson,
+        visitor,
+        cleanClientErrorText(body.app, CLIENT_ERROR_APP_MAX),
+        normalizeClientErrorMode(body.mode),
+      );
+      sql.exec(
+        `INSERT INTO client_error_meta (id, total) VALUES (1, 1)
+         ON CONFLICT(id) DO UPDATE SET total = total + 1`,
+      );
+      sql.exec(
+        `DELETE FROM client_errors WHERE id NOT IN (SELECT id FROM client_errors ORDER BY id DESC LIMIT ?)`,
+        CLIENT_ERROR_KEEP,
+      );
+    });
+    return json({ ok: true });
+  }
+
+  /**
+   * 读取最近的前端错误日志：limit 默认 100、夹取 1..300；
+   * total = 累计上报条数（含已淘汰；清空后归零），retained = 当前保留条数（≤1000）。
+   */
+  private handleClientErrors(url: URL): Response {
+    const limit = clampClientErrorLimit(url.searchParams.get('limit'));
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec<ClientErrorRow>(
+        `SELECT id, ts, kind, message, source, line, col, stack, page, ua, device_json, visitor, app, mode
+           FROM client_errors ORDER BY ts DESC, id DESC LIMIT ?`,
+        limit,
+      )
+      .toArray();
+    const retainedRow = sql.exec<{ retained: number }>(`SELECT COUNT(*) AS retained FROM client_errors`).one();
+    const totalRow = sql.exec<{ total: number }>(`SELECT total FROM client_error_meta WHERE id = 1`).one();
+    const retained = Number(retainedRow?.retained ?? rows.length);
+    const total = Math.max(Number(totalRow?.total ?? 0), retained);
+    return json({
+      generatedAt: Date.now(),
+      limit,
+      total,
+      retained,
+      errors: rows.map((row) => ({
+        id: Number(row.id),
+        ts: Number(row.ts),
+        kind: String(row.kind ?? ''),
+        message: String(row.message ?? ''),
+        source: String(row.source ?? ''),
+        line: Number(row.line ?? 0),
+        col: Number(row.col ?? 0),
+        stack: String(row.stack ?? ''),
+        page: String(row.page ?? ''),
+        ua: String(row.ua ?? ''),
+        device: parseClientErrorDevice(row.device_json),
+        visitor: String(row.visitor ?? ''),
+        app: String(row.app ?? ''),
+        mode: String(row.mode ?? ''),
+      })),
+    });
+  }
+
+  /** 清空前端错误日志并重置累计计数，返回清空条数。 */
+  private handleDeleteClientErrors(): Response {
+    const sql = this.ctx.storage.sql;
+    let cleared = 0;
+    this.ctx.storage.transactionSync(() => {
+      const row = sql.exec<{ cleared: number }>(`SELECT COUNT(*) AS cleared FROM client_errors`).one();
+      cleared = Number(row?.cleared ?? 0);
+      sql.exec(`DELETE FROM client_errors`);
+      sql.exec(`DELETE FROM client_error_meta WHERE id = 1`);
+    });
+    return json({ ok: true, cleared });
   }
 
   private handleSnapshot(url: URL): Response {

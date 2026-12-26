@@ -29,7 +29,7 @@ export function drawDial(svg, { sections, gauges = [], idle }) {
     return [+(W + r * Math.sin(a)).toFixed(1), +(W - r * Math.cos(a)).toFixed(1)];
   };
   svg.setAttribute('viewBox', '0 0 600 600');
-  svg.replaceChildren();
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
   svg.append(node('circle', { class: 'orbit', cx: W, cy: W, r: 296 }));
 
   // the centre: one readout at a time
@@ -38,10 +38,10 @@ export function drawDial(svg, { sections, gauges = [], idle }) {
   const big = node('text', { class: 'core', x: W, y: W + 30, 'text-anchor': 'middle' });
   const sub = node('text', { class: 'core-label', x: W, y: W + 54, 'text-anchor': 'middle' });
   const show = (s) => {
-    label.textContent = s.label ?? s.zh;
+    label.textContent = s.label != null ? s.label : s.zh;
     big.textContent = s.big;
     if (s.unit) big.append(node('tspan', { class: 'unit', dx: 5 }, s.unit));
-    sub.textContent = s.sub ?? '';
+    sub.textContent = s.sub != null ? s.sub : '';
   };
 
   // gauges: three-quarter arcs, nested
@@ -64,14 +64,14 @@ export function drawDial(svg, { sections, gauges = [], idle }) {
     const [bx0, by0] = at(R1 - 3, mid);
     const [bx1, by1] = at(150, mid);
     const [tx, ty] = at((R1 + R2) / 2, mid);
-    const a = node('a', { href: s.href ?? '#', class: `seg${s.here ? ' is-here' : ''}${s.alert ? ' is-alert' : ''}`, style: `--i:${i}` });
-    a.setAttribute('aria-label', `${s.zh}：${s.big}${s.unit ?? ''}`);
+    const a = node('a', { href: s.href != null ? s.href : '#', class: `seg${s.here ? ' is-here' : ''}${s.alert ? ' is-alert' : ''}`, style: `--i:${i}` });
+    a.setAttribute('aria-label', `${s.zh}：${s.big}${s.unit != null ? s.unit : ''}`);
     a.append(
       node('path', { class: 'lock', d: `M${l0}A${R2 + 8} ${R2 + 8} 0 0 1 ${l1}`, pathLength: 100 }),
       node('line', { class: 'beam', x1: bx0, y1: by0, x2: bx1, y2: by1, pathLength: 100 }),
       node('path', { class: 'plate', d: `M${o0}A${R2} ${R2} 0 0 1 ${o1}L${i1}A${R1} ${R1} 0 0 0 ${i0}Z` }),
       node('text', { class: 'zh', x: tx, y: ty - 4, 'text-anchor': 'middle' }, s.zh),
-      node('text', { class: 'en', x: tx, y: ty + 13, 'text-anchor': 'middle' }, s.en ?? ''),
+      node('text', { class: 'en', x: tx, y: ty + 13, 'text-anchor': 'middle' }, s.en != null ? s.en : ''),
     );
     if (s.alert) {
       const [fx, fy] = at(R2 - 14, mid + step / 3);
@@ -79,11 +79,11 @@ export function drawDial(svg, { sections, gauges = [], idle }) {
     }
     a.addEventListener('pointerenter', () => show(s));
     a.addEventListener('focus', () => show(s));
-    a.addEventListener('pointerleave', () => show(idle ?? sections[0]));
-    a.addEventListener('blur', () => show(idle ?? sections[0]));
+    a.addEventListener('pointerleave', () => show(idle != null ? idle : sections[0]));
+    a.addEventListener('blur', () => show(idle != null ? idle : sections[0]));
     svg.append(a);
   });
 
   svg.append(tag, label, big, sub);
-  show(idle ?? sections[0]);
+  show(idle != null ? idle : sections[0]);
 }

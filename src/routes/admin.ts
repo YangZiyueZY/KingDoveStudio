@@ -23,6 +23,7 @@ import {
   verifyAdminPassword,
 } from '../auth';
 import { fail, HttpError, int, ok, readJson, sleep, str } from '../lib/http';
+import { clampClientErrorLimit } from '../lib/client-error';
 import { renderQrSvg } from '../lib/qr';
 import {
   createNeteaseQr,
@@ -360,6 +361,38 @@ async function handleDiagnostics(env: Env): Promise<Response> {
   }
 }
 
+async function handleClientErrors(env: Env, url: URL): Promise<Response> {
+  const limit = clampClientErrorLimit(url.searchParams.get('limit'));
+  try {
+    const stub = env.STATS.get(env.STATS.idFromName('global'));
+    const response = await stub.fetch(`https://stats/client-errors?limit=${limit}`, { method: 'GET' });
+    if (!response.ok) {
+      await response.text().catch(() => '');
+      return fail('读取前端错误日志失败', 502, 'stats_error');
+    }
+    const snapshot = await response.json();
+    return ok(snapshot);
+  } catch (error) {
+    return fail(`读取前端错误日志失败：${errorText(error)}`, 502, 'stats_error');
+  }
+}
+
+async function handleClearClientErrors(env: Env): Promise<Response> {
+  try {
+    const stub = env.STATS.get(env.STATS.idFromName('global'));
+    const response = await stub.fetch('https://stats/client-errors', { method: 'DELETE' });
+    if (!response.ok) {
+      await response.text().catch(() => '');
+      return fail('清空前端错误日志失败', 502, 'stats_error');
+    }
+    const result = await response.json() as { cleared?: unknown };
+    const raw = result && typeof result === 'object' ? Number(result.cleared) : 0;
+    return ok({ cleared: true, count: Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0 });
+  } catch (error) {
+    return fail(`清空前端错误日志失败：${errorText(error)}`, 502, 'stats_error');
+  }
+}
+
 async function handleSaveSettings(env: Env, request: Request): Promise<Response> {
   const body = await readJson<Record<string, unknown>>(request);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -516,6 +549,11 @@ export async function handleAdminRoutes(request: Request, env: Env, ctx: Executi
   if (segments.length === 1 && segments[0] === 'diagnostics') {
     if (method !== 'GET') return methodNotAllowed();
     return handleDiagnostics(env);
+  }
+  if (segments.length === 1 && segments[0] === 'client-errors') {
+    if (method === 'GET') return handleClientErrors(env, url);
+    if (method === 'DELETE') return handleClearClientErrors(env);
+    return methodNotAllowed();
   }
   if (segments.length === 1 && segments[0] === 'settings') {
     if (method === 'GET') return ok(await getSettings(env));

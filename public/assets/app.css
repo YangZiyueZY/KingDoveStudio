@@ -21,7 +21,7 @@
   border: 0;
 }
 
-body { min-height: 100dvh; }
+body { min-height: 100vh; min-height: 100dvh; }
 
 /* ---------- 命令栏 ---------- */
 
@@ -54,6 +54,7 @@ body { min-height: 100dvh; }
   width: 100%;
   max-width: var(--bs-max);
   margin-inline: auto;
+  padding: 1.25rem var(--ef-pad) 2.25rem; /* clamp() 回退 */
   padding: clamp(1.25rem, 3vw, 2rem) var(--ef-pad) 2.25rem;
 }
 .bs-main .ef-notice a {
@@ -248,7 +249,10 @@ body { min-height: 100dvh; }
 .bs-cover.is-empty::after {
   content: 'NO COVER';
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: grid;
   place-items: center;
   color: var(--ef-ink-2);
@@ -284,6 +288,7 @@ body { min-height: 100dvh; }
 
 .bs-song-name {
   margin: 0;
+  font-size: 1.25rem; /* clamp() 回退 */
   font-size: clamp(1.25rem, 2.2vw, 1.65rem);
   font-weight: 800;
   line-height: 1.35;
@@ -313,6 +318,7 @@ body { min-height: 100dvh; }
 .bs-coll-name,
 .bs-detail-title {
   margin: 0;
+  font-size: 1.2rem; /* clamp() 回退 */
   font-size: clamp(1.2rem, 2.2vw, 1.6rem);
   font-weight: 800;
   line-height: 1.35;
@@ -615,7 +621,10 @@ body { min-height: 100dvh; }
 
 .bs-player-fill {
   position: absolute;
-  inset: 0 auto 0 0;
+  top: 0;
+  right: auto;
+  bottom: 0;
+  left: 0;
   width: 0;
   background: var(--ef-ink);
 }
@@ -633,7 +642,10 @@ body { min-height: 100dvh; }
 
 .bs-player-range {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 2;
   width: 100%;
   height: 100%;
@@ -644,6 +656,8 @@ body { min-height: 100dvh; }
   appearance: none;
 }
 
+/* Chromium 74 会丢弃含 :has() 的规则；旧内核里禁用的进度条只是不置灰，
+   功能不受影响（disabled 属性仍阻止拖动）。无父级选择器可等价替代。 */
 .bs-player-slider:has(.bs-player-range:disabled) { opacity: 0.45; }
 .bs-player-slider:has(.bs-player-range:disabled) .bs-player-range { cursor: default; }
 
@@ -676,7 +690,8 @@ body { min-height: 100dvh; }
 }
 
 .bs-player-play svg { width: 20px; height: 20px; }
-.bs-player-play:is(:hover, :focus-visible):not(:disabled) { color: var(--ef-panel); }
+.bs-player-play:hover:not(:disabled) { color: var(--ef-panel); }
+.bs-player-play:focus-visible:not(:disabled) { color: var(--ef-panel); }
 .bs-player-play svg[hidden], .bs-player-mute svg[hidden] { display: none; }
 
 .bs-player-mode {
@@ -1108,11 +1123,15 @@ button.bs-qchip:disabled:hover {
 /* ---------- 直链对话框 ---------- */
 
 .bs-link-dialog {
+  width: calc(100% - 2 * var(--ef-pad)); /* min() 回退 */
+  max-width: 42rem;
   width: min(42rem, calc(100% - 2 * var(--ef-pad)));
+  max-height: 88vh; /* dvh 回退 */
   max-height: 88dvh;
 }
 
 .bs-announcement-dialog > .ef-panel {
+  max-height: 84vh; /* dvh 回退 */
   max-height: 84dvh;
   overflow-y: auto;
   padding: 1.25rem 1.25rem 1.1rem;
@@ -1130,6 +1149,7 @@ button.bs-qchip:disabled:hover {
 .bs-announcement-dialog > .ef-panel > .ef-actions { margin-top: 0.9rem; margin-bottom: 0; }
 
 .bs-link-dialog > .ef-panel {
+  max-height: 88vh; /* dvh 回退 */
   max-height: 88dvh;
   overflow-y: auto;
   padding: 1.25rem 1.25rem 1.1rem;
@@ -1213,7 +1233,8 @@ button.bs-qchip:disabled:hover {
   color: inherit;
   border-bottom: 1px solid var(--ef-rule);
 }
-.bs-foot-links a:is(:hover, :focus-visible) {
+.bs-foot-links a:hover,
+.bs-foot-links a:focus-visible {
   color: var(--ef-ink);
   border-color: var(--ef-ink);
 }
@@ -1245,7 +1266,8 @@ button.bs-qchip:disabled:hover {
   border-bottom: 1px solid var(--ef-rule);
   text-decoration: none;
 }
-.bs-guides-head a.ef-field:is(:hover, :focus-visible) {
+.bs-guides-head a.ef-field:hover,
+.bs-guides-head a.ef-field:focus-visible {
   color: var(--ef-ink);
   border-color: var(--ef-ink);
 }
@@ -1272,10 +1294,12 @@ button.bs-qchip:disabled:hover {
   font-size: 0.8rem;
   line-height: 1.6;
 }
-.bs-guide:is(:hover, :focus-visible) {
+.bs-guide:hover,
+.bs-guide:focus-visible {
   border-color: var(--ef-ink);
 }
-.bs-guide:is(:hover, :focus-visible) b {
+.bs-guide:hover b,
+.bs-guide:focus-visible b {
   text-decoration: underline;
   text-decoration-color: var(--ef-signal);
   text-decoration-thickness: 0.35em;
@@ -1423,9 +1447,172 @@ button.bs-qchip:disabled:hover {
   .bs-cover-song { width: 7.5rem; height: 7.5rem; }
   .bs-coll-info .ef-actions, .bs-detail-info .ef-actions { width: 100%; }
   .bs-pack-title, .bs-task-title { align-items: flex-start; }
+
+  /* 低分辨率首屏：收紧命令栏、头部、总览与面板，让搜索框和解析/搜索按钮尽量首屏可见 */
+  .bs-cmdbar .brand { padding-block: 0.35rem; font-size: 0.88rem; }
+  .bs-cmdbar .seal { width: 1.8rem; height: 1.8rem; font-size: 1rem; }
+  .ef-head { grid-template-columns: minmax(0, 1fr); gap: 0.25rem 0; }
+  .ef-head::after { display: none; }
+  .bs-head h1 { font-size: 1.55rem; line-height: 1.2; }
+  .bs-head h1 small { font-size: 0.58rem; letter-spacing: 0.1em; }
+  .bs-head p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: 0.78rem;
+    line-height: 1.55;
+  }
+  .bs-main { gap: 0.65rem; padding-top: 0.65rem; padding-bottom: 0.75rem; }
+  .bs-view, .bs-ne-output, .bs-bi-output { gap: 0.65rem; }
+  .bs-console, .bs-parse, .bs-preview-panel { gap: 0.5rem; }
+  .ef-panel { padding: 0.7rem 0.8rem 0.8rem; }
+  .ef-panel > h2 { gap: 0.5rem; margin-bottom: 0.4rem; font-size: 0.94rem; }
+  .ef-panel > h2 > .ef-field { font-size: 0.68rem; }
+  .ef-pair { gap: 0.1rem; }
+  .bs-hint { font-size: 0.74rem; line-height: 1.5; }
+  .bs-parse-row .ef-search { min-height: 2.75rem; }
+  .bs-parse-row .ef-btn { min-width: 4.5rem; }
+  .bs-opt .ef-seg label { padding-inline: 0.5rem; font-size: 0.82rem; }
+
+  /* 总览改为一行四格，隐藏英文 eyebrow，压缩内边距 */
+  .bs-overview { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bs-ov { gap: 0.05rem; padding: 0.35rem 0.45rem 0.4rem; }
+  .bs-ov:first-child { padding-left: 0; }
+  .bs-ov:nth-child(3) { border-left: 1px solid var(--ef-rule); padding-left: 0.45rem; }
+  .bs-ov:nth-child(n + 3) { border-top: 0; }
+  .bs-ov .ef-eyebrow { display: none; }
+  .bs-ov-name { font-size: 0.84rem; line-height: 1.3; }
+  .bs-ov-meta { font-size: 0.64rem; line-height: 1.35; }
+
+  /* 底部 Tab 更紧凑：栏高 59px，body 预留 66px，内容滚到底不被遮挡 */
+  .ef-has-tabbar { padding-bottom: calc(66px + env(safe-area-inset-bottom, 0px)); }
+  .bs-tabbar { padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)); gap: 4px; }
+  .bs-tabbar a { min-height: 46px; }
+  .bs-tabbar .bs-tab-label { font-size: 0.82rem; }
+  .bs-tabbar small { font-size: 0.52rem; letter-spacing: 0.08em; }
 }
 
 @media (max-width: 380px) {
   .bs-cmdbar .brand-sub { display: none; }
   .bs-cmdbar .util { gap: 0.5rem; }
+
+  .bs-cmdbar { padding-left: 0.75rem; padding-right: 0.75rem; }
+  .bs-main { padding-left: 0.75rem; padding-right: 0.75rem; padding-top: 0.55rem; }
+  .bs-head h1 { font-size: 1.4rem; }
+  .bs-head p { font-size: 0.74rem; }
+  .ef-panel { padding: 0.6rem 0.7rem 0.7rem; }
+  .ef-panel > h2 { margin-bottom: 0.35rem; font-size: 0.9rem; }
+  .ef-panel > h2 > .ef-field { font-size: 0.64rem; }
+
+  /* 320 宽：总览回到 2×2，段控标签收窄，5 个 Tab 不溢出 */
+  .bs-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bs-ov { padding: 0.35rem 0.55rem 0.4rem; }
+  .bs-ov:nth-child(3) { border-left: 0; padding-left: 0; }
+  .bs-ov:nth-child(n + 3) { border-top: 1px solid var(--ef-rule); }
+  .bs-opt .ef-seg label { padding-inline: 0.4rem; font-size: 0.78rem; }
+  .bs-parse-row .ef-btn { min-width: 0; font-size: 0.86rem; }
+
+  /* 栏高 55px，body 预留 62px */
+  .ef-has-tabbar { padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px)); }
+  .bs-tabbar { padding: 5px 4px calc(5px + env(safe-area-inset-bottom, 0px)); gap: 3px; }
+  .bs-tabbar a { min-height: 44px; }
+  .bs-tabbar .bs-tab-label { font-size: 0.78rem; }
+  .bs-tabbar small { font-size: 0.48rem; letter-spacing: 0.04em; }
+}
+
+/* ---------- 旧内核回退（Chromium < 87）：flex gap 不支持 ----------
+   仅命中不支持 inset 的旧内核；现代内核继续使用 gap，视觉不变。
+   做法：把 flex 容器的 gap 换成子项 margin（必要时配负外边距抵消末项）。 */
+@supports not (inset: 0) {
+  /* 搜索 / 解析表单 */
+  .bs-parse-row { margin-right: -0.6rem; margin-bottom: -0.6rem; }
+  .bs-parse-row > * { margin: 0 0.6rem 0.6rem 0; }
+  .bs-parse-opts { margin-bottom: -0.5rem; }
+  .bs-parse-opts > * { margin: 0 1.5rem 0 0; }
+  .bs-opt > * { margin: 0 0.65rem 0.5rem 0; }
+
+  /* 操作按钮行：抵消 `.ef-actions` 的回退外边距，并覆盖高优先级重置 */
+  .bs-player-bar { margin-bottom: -0.5rem; }
+  .bs-player-bar > * { margin: 0 0 0.5rem 0; }
+  .bs-link-row .ef-actions,
+  .bs-link-dialog > .ef-panel > .ef-actions,
+  .bs-announcement-dialog > .ef-panel > .ef-actions { margin-bottom: -0.6rem; }
+
+  /* 播放器 */
+  .bs-now > * + * { margin-left: 0.75rem; }
+  .bs-player-time-row > * + * { margin-left: 1rem; }
+  .bs-player-controls > * { margin: 0 0.275rem; }
+  .bs-lyrics summary::before,
+  .bs-task-details summary::before { margin-right: 0.5rem; }
+
+  /* 列表与操作 */
+  .bs-subhead > * + * { margin-left: 0.75rem; }
+  .bs-quality-grid { margin-left: -0.225rem; margin-right: -0.225rem; margin-bottom: -0.45rem; }
+  .bs-quality-grid > * { margin: 0 0.225rem 0.45rem; }
+  .bs-track-acts { margin: 0 -0.175rem -0.35rem; }
+  .bs-track-acts > * { margin: 0 0.175rem 0.35rem; }
+  .bs-vrow-acts { margin: 0 -0.175rem -0.35rem; }
+  .bs-vrow-acts > * { margin: 0 0.175rem 0.35rem; }
+  .bs-extra-acts > * + * { margin-left: 0.35rem; }
+  .bs-extra-head { margin-bottom: -0.4rem; }
+  .bs-extra-head > * { margin: 0 0 0.4rem 0; }
+  .bs-extra-item { margin-bottom: -0.4rem; }
+  .bs-extra-item > * { margin: 0 0.375rem 0.4rem; }
+  .bs-pack-title, .bs-task-title { margin-bottom: -0.45rem; }
+  .bs-pack-title > *, .bs-task-title > * { margin: 0 0.45rem 0.45rem 0; }
+  .bs-link-head { margin: 0 -0.375rem -0.2rem; }
+  .bs-link-head > * { margin: 0 0.375rem 0.2rem; }
+
+  /* 页脚 / 指南 / 设置 */
+  .bs-foot > * { margin-bottom: 0.4rem; }
+  .bs-foot > * + * { margin-left: 1.5rem; }
+  .bs-foot > *:last-child { margin-bottom: 0; }
+  .bs-foot-links > * { margin: 0 1rem 0.35rem 0; }
+  .bs-guides-head > * + * { margin-left: 1rem; }
+  .bs-setting-row { margin-bottom: -0.75rem; }
+  .bs-setting-row > * { margin: 0 0.75rem 0.75rem 0; }
+
+  /* 杂项 */
+  .ef-cmdbar .brand-sub { margin-left: 1.15rem; }
+  .bs-extras .bs-check { margin-right: 0.4rem; }
+  .bs-tab-label > * + * { margin-left: 0.25em; }
+
+  @media (max-width: 720px) {
+    .bs-parse-opts > * { margin-right: 0; }
+    .bs-opt + .bs-opt { margin-top: 0.25rem; }
+    .bs-foot > * + * { margin-left: 0; }
+    .bs-quality-grid { margin-left: -0.2rem; margin-right: -0.2rem; margin-bottom: -0.4rem; }
+    .bs-quality-grid > * { margin: 0 0.2rem 0.4rem; }
+  }
+
+  /* 旧内核焦点态（:focus-visible 规则会被 Chromium 74 整条丢弃） */
+  /* .bs-player-slider:has(.bs-player-range:disabled) 的等价旧写法：
+     输入层本身铺一层面板色薄雾盖住轨道与滑块，并屏蔽原生 range 控件。 */
+  .bs-player-slider .bs-player-range:disabled {
+    opacity: 0.55;
+    background: linear-gradient(var(--ef-panel), var(--ef-panel)) center / 100% 18px no-repeat;
+    cursor: default;
+  }
+  .bs-player-slider .bs-player-range:disabled::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 0;
+    height: 0;
+    opacity: 0;
+  }
+  .bs-player-slider .bs-player-range:disabled::-webkit-slider-runnable-track {
+    background: transparent;
+  }
+  .bs-check:focus { outline: 2px solid var(--ef-trace); outline-offset: 2px; }
+  .bs-link-url:focus { outline: 2px solid var(--ef-trace); outline-offset: 1px; }
+  .bs-player-play:focus:not(:disabled) { color: var(--ef-panel); }
+  .bs-foot-links a:focus,
+  .bs-guides-head a.ef-field:focus { color: var(--ef-ink); border-color: var(--ef-ink); }
+  .bs-guide:focus { border-color: var(--ef-ink); }
+  .bs-guide:focus b {
+    text-decoration: underline;
+    text-decoration-color: var(--ef-signal);
+    text-decoration-thickness: 0.35em;
+    text-underline-offset: -0.15em;
+  }
 }
