@@ -117,7 +117,8 @@ export function parseAllowedTarget(raw: string): URL | null {
   }
   if (parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password) return null;
-  if (parsed.port && parsed.port !== '443') return null;
+  // B 站 PCDN 节点会使用非标准端口（如 https://xxx.edge.mountaintoys.cn:4483/...），
+  // 与主项目 /api/proxy 保持一致，端口不限；跨域范围仍由下方域名白名单约束。
   if (!isAllowedHost(parsed.hostname)) return null;
   return parsed;
 }
