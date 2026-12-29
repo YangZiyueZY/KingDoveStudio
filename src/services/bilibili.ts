@@ -4,7 +4,7 @@ import { HttpError, sleep, str } from '../lib/http';
 import { md5Hex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
 import { applySetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
-import { biliFetch, relayFinalUrl } from '../lib/bili-relay';
+import { biliFetch, isRelayInfraFailure, relayFinalUrl } from '../lib/bili-relay';
 import { renderQrSvg } from '../lib/qr';
 
 // ===== 接口地址（与 ../BiliBiliDown/bili_api.py 保持一致）===== //
@@ -64,6 +64,9 @@ interface FetchOptions {
   timeoutMs?: number;
   retry?: boolean;
 }
+
+export type BiliErrorKind = 'region' | 'risk' | 'auth' | 'infra' | 'bad_param' | 'biz';
+export type BiliResolveNode = 'edgeone' | 'worker-direct' | 'home';
 
 export interface BiliPlayinfoParams {
   bvid?: string;
@@ -231,7 +234,7 @@ async function getBuvid(env: Env): Promise<{ b3: string; b4: string }> {
           'accept': 'application/json, text/plain, */*',
         },
       },
-      15000,
+      6000,
     );
     if (!res.ok) return { b3: '', b4: '' };
     const payload = await readJsonResponse<Record<string, any>>(res);
@@ -284,44 +287,163 @@ async function readJsonPayload(res: Response): Promise<Record<string, any>> {
   try {
     return JSON.parse(text) as Record<string, any>;
   } catch {
-    throw new HttpError('B 站接口返回的不是 JSON', 502, 'bilibili_error');
+    throw new BiliUpstreamError(-1, 'B 站接口返回的不是 JSON', {
+      kind: 'infra',
+      httpStatus: res.status,
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
   }
 }
 
-/** 带 2 次重试（500ms/1000ms）的 GET；412 直接给出可读的风控提示。 */
+const REGION_BILI_CODES = new Set([-10403, -688, -689]);
+const REGION_MESSAGE_RE = /所在地区不可观看|仅限中国大陆|地区限制|地域限制|版权.*地区|area limit/i;
+
+/** 根据上游业务码 / HTTP 状态归类 B 站错误，供路由与家中回退决策使用。 */
+export function classifyBiliError(biliCode: number, httpStatus: number, message: string): {
+  code: string;
+  kind: BiliErrorKind;
+  retryable: boolean;
+  status: number;
+} {
+  if (httpStatus === 412) {
+    return { code: 'bilibili_risk', kind: 'risk', retryable: false, status: 502 };
+  }
+  if (biliCode === -352) {
+    return { code: 'bilibili_risk', kind: 'risk', retryable: false, status: 502 };
+  }
+  if (biliCode === -101) {
+    return { code: 'bilibili_auth', kind: 'auth', retryable: false, status: 502 };
+  }
+  if (REGION_BILI_CODES.has(biliCode) || REGION_MESSAGE_RE.test(message || '')) {
+    return { code: 'bilibili_region', kind: 'region', retryable: false, status: 502 };
+  }
+  if (biliCode === -404) {
+    return { code: 'bilibili_not_found', kind: 'bad_param', retryable: false, status: 404 };
+  }
+  if (httpStatus === 400 || biliCode === -400) {
+    return { code: 'bad_request', kind: 'bad_param', retryable: false, status: 400 };
+  }
+  if (httpStatus === 403 || biliCode === -403) {
+    return { code: 'bilibili_forbidden', kind: 'auth', retryable: false, status: 502 };
+  }
+  if (httpStatus >= 500 || httpStatus === 429 || biliCode === -1) {
+    return { code: 'upstream_unavailable', kind: 'infra', retryable: true, status: 502 };
+  }
+  return { code: 'bilibili_error', kind: 'biz', retryable: false, status: 502 };
+}
+
+export interface BiliUpstreamErrorOptions {
+  kind?: BiliErrorKind;
+  httpStatus?: number;
+  retryable?: boolean;
+  node?: BiliResolveNode;
+  code?: string;
+  status?: number;
+}
+
+/** B 站上游结构化错误：保留业务码、HTTP 状态、分类与是否可重试。 */
+export class BiliUpstreamError extends HttpError {
+  biliCode: number;
+  kind: BiliErrorKind;
+  httpStatus: number;
+  retryable: boolean;
+  node: BiliResolveNode;
+  constructor(biliCode: number, message: string, options: BiliUpstreamErrorOptions = {}) {
+    const cls = classifyBiliError(biliCode, options.httpStatus || 200, message);
+    super(
+      message || `B 站接口返回错误（${biliCode}）`,
+      options.status || cls.status,
+      options.code || cls.code,
+    );
+    this.name = 'BiliUpstreamError';
+    this.biliCode = biliCode;
+    this.kind = options.kind || cls.kind;
+    this.httpStatus = options.httpStatus || 200;
+    this.retryable = options.retryable !== undefined ? options.retryable : cls.retryable;
+    this.node = options.node || 'edgeone';
+  }
+}
+
+export function isBiliStructuredError(error: unknown): error is BiliUpstreamError {
+  return error instanceof BiliUpstreamError
+    || Boolean(error && typeof error === 'object' && typeof (error as { kind?: unknown }).kind === 'string');
+}
+
+/** 网络异常/超时或 relay infra 失败统一包装为 infra 错误。 */
+export function makeBiliInfraError(error: unknown, node: BiliResolveNode = 'edgeone'): BiliUpstreamError {
+  const rawMsg = errorMessage(error);
+  const isTimeout = /abort|timeout|timed out/i.test(rawMsg) || (error instanceof Error && error.name === 'AbortError');
+  return new BiliUpstreamError(-1, isTimeout ? 'B 站上游请求超时，请稍后重试' : ('网络请求失败：' + rawMsg.slice(0, 100)), {
+    kind: 'infra',
+    code: isTimeout ? 'upstream_timeout' : 'upstream_unavailable',
+    httpStatus: 0,
+    retryable: true,
+    status: 502,
+    node,
+  });
+}
+
+function responseNode(res: Response): BiliResolveNode {
+  return res.headers.get('x-bili-relay') === 'edgeone' ? 'edgeone' : 'worker-direct';
+}
+
+/** 最多 2 次尝试（单次默认 5000ms，间隔 300ms）；只对网络异常/超时与 5xx 重试，412 直接抛风控错误。 */
 async function biliRawResponse(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? 20000;
-  const maxAttempts = options.retry === false ? 1 : 3;
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const maxAttempts = options.retry === false ? 1 : 2;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       const res = await biliFetch(env, url, { method: 'GET', headers, redirect: 'follow' }, timeoutMs);
       if (res.status === 412) {
         if (res.body) await res.body.cancel().catch(() => undefined);
-        throw new HttpError('请求被 B 站风控拦截，请稍后重试', 502, 'bilibili_error');
+        throw new BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', {
+          kind: 'risk',
+          code: 'bilibili_risk',
+          httpStatus: 412,
+          retryable: false,
+          node: responseNode(res),
+        });
       }
       if (!res.ok) {
         const status = res.status;
+        if (isRelayInfraFailure(res)) {
+          if (res.body) await res.body.cancel().catch(() => undefined);
+          if (attempt < maxAttempts - 1) {
+            lastError = new Error(`relay HTTP ${status}`);
+            await sleep(300);
+            continue;
+          }
+          throw makeBiliInfraError(new Error(`relay HTTP ${status}`), 'edgeone');
+        }
         const text = await res.text().catch(() => '');
         if (status >= 500 && attempt < maxAttempts - 1) {
           lastError = new Error(`HTTP ${status}`);
-          await sleep(500 * (attempt + 1));
+          await sleep(300);
           continue;
         }
         const suffix = text ? '：' + cleanText(text).slice(0, 80) : '';
-        throw new HttpError(`B 站接口返回 HTTP ${status}${suffix}`, 502, 'bilibili_error');
+        const cls = classifyBiliError(0, status, text);
+        throw new BiliUpstreamError(0, `B 站接口返回 HTTP ${status}${suffix}`, {
+          kind: cls.kind,
+          code: cls.code,
+          httpStatus: status,
+          retryable: cls.retryable,
+          node: responseNode(res),
+        });
       }
       return res;
     } catch (error) {
       if (error instanceof HttpError) throw error;
       lastError = error;
       if (attempt < maxAttempts - 1) {
-        await sleep(500 * (attempt + 1));
+        await sleep(300);
         continue;
       }
     }
   }
-  throw new HttpError(`网络请求失败：${errorMessage(lastError).slice(0, 120)}`, 502, 'bilibili_error');
+  throw makeBiliInfraError(lastError);
 }
 
 async function fetchJsonWithHeaders(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Record<string, any>> {
@@ -331,16 +453,6 @@ async function fetchJsonWithHeaders(env: Env, url: string, headers: Headers, opt
 
 const fetchBiliRaw = (ctx: BiliCtx, url: string, options: FetchOptions = {}): Promise<Record<string, any>> =>
   fetchJsonWithHeaders(ctx.env, url, buildHeaders(ctx, options.headers), options);
-
-/** 上游 code !== 0 时保留业务 code，便于 playurl 的 -403 分支处理。 */
-class BiliUpstreamError extends HttpError {
-  biliCode: number;
-  constructor(biliCode: number, message: string) {
-    super(message || `B 站接口返回错误（${biliCode}）`, 502, 'bilibili_error');
-    this.name = 'BiliUpstreamError';
-    this.biliCode = biliCode;
-  }
-}
 
 function ensureOk(payload: Record<string, any>): Record<string, any> {
   const code = toNumber(payload.code, 0);
@@ -388,7 +500,14 @@ async function getWbiKeys(ctx: BiliCtx): Promise<{ img: string; sub: string }> {
   const subUrl = str(wbi.sub_url);
   const img = imgUrl ? imgUrl.split('/').pop()!.split('.')[0] : '';
   const sub = subUrl ? subUrl.split('/').pop()!.split('.')[0] : '';
-  if (!img || !sub) throw new HttpError('无法获取 WBI 签名密钥', 502, 'bilibili_error');
+  if (!img || !sub) {
+    throw new BiliUpstreamError(-1, '无法获取 WBI 签名密钥', {
+      kind: 'infra',
+      code: 'upstream_unavailable',
+      retryable: true,
+      httpStatus: 0,
+    });
+  }
   wbiCache = { img, sub, at: Date.now() };
   return { img, sub };
 }
@@ -1018,14 +1137,20 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
           headers: buildHeaders(ctx, { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }),
           redirect: 'follow',
         },
-        25000,
+        6000,
       );
       const finalUrl = relayFinalUrl(res, target);
       if (res.status === 412) {
         const targetBiliUrl = /^https:\/\/(?:[a-z0-9-]+\.)*bilibili\.com\//i.test(finalUrl || '');
         if (!targetBiliUrl || finalUrl === target) {
           if (res.body) await res.body.cancel().catch(() => undefined);
-          throw new HttpError('请求被 B 站风控拦截，请稍后重试', 502, 'bilibili_error');
+          throw new BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', {
+            kind: 'risk',
+            code: 'bilibili_risk',
+            httpStatus: 412,
+            retryable: false,
+            node: responseNode(res),
+          });
         }
         // b23.tv 已成功跳到 www.bilibili.com，但目标页本身 412：短链展开已经拿到最终地址。
       }
@@ -1033,7 +1158,7 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
       text = finalUrl || target;
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      throw new HttpError('短链展开失败：' + errorMessage(error).slice(0, 100), 502, 'bilibili_error');
+      throw makeBiliInfraError(error);
     }
   } else if (!/^https?:\/\//i.test(text) && /(?:^|\.)bilibili\.com\//i.test(text)) {
     text = 'https://' + text.replace(/^\/+/, '');

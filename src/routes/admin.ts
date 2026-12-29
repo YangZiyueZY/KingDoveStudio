@@ -374,11 +374,90 @@ async function handleDiagnostics(env: Env): Promise<Response> {
   }
 }
 
-async function handleClientErrors(env: Env, url: URL): Promise<Response> {
-  const limit = clampClientErrorLimit(url.searchParams.get('limit'));
+const CLIENT_ERROR_FORWARD_PARAMS = ['limit', 'cursor', 'severity', 'category', 'stage', 'q', 'since', 'until', 'hideNoise', 'group'] as const;
+
+function forwardSearchParams(url: URL): string {
+  const params = new URLSearchParams();
+  for (const key of CLIENT_ERROR_FORWARD_PARAMS) {
+    const value = url.searchParams.get(key);
+    if (value !== null && value !== '') params.set(key, value);
+  }
+  return params.toString();
+}
+
+function doGet(env: Env, pathAndQuery: string): Promise<Response> {
+  const stub = env.STATS.get(env.STATS.idFromName('global'));
+  return stub.fetch('https://stats' + pathAndQuery, { method: 'GET' });
+}
+
+function doPost(env: Env, pathAndQuery: string, body: unknown): Promise<Response> {
+  const stub = env.STATS.get(env.STATS.idFromName('global'));
+  return stub.fetch('https://stats' + pathAndQuery, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+}
+
+async function wrapDoJson(response: Response, fallbackMessage: string): Promise<Response> {
+  const text = await response.text();
+  let data: unknown = null;
+  try { data = JSON.parse(text); } catch { data = null; }
+  if (!response.ok) {
+    const code = response.status === 400 ? 'bad_request' : response.status === 404 ? 'not_found' : 'stats_error';
+    return fail(fallbackMessage, response.status === 400 || response.status === 404 ? response.status : 502, code);
+  }
+  return ok(data);
+}
+
+async function handleFeedbackAdmin(request: Request, env: Env, method: string, sub: string, url: URL): Promise<Response> {
   try {
-    const stub = env.STATS.get(env.STATS.idFromName('global'));
-    const response = await stub.fetch(`https://stats/client-errors?limit=${limit}`, { method: 'GET' });
+    if (sub === 'export') {
+      if (method !== 'GET') return methodNotAllowed();
+      return wrapDoJson(await doGet(env, '/feedback/export'), '导出反馈失败');
+    }
+    if (sub === 'update') {
+      if (method !== 'POST') return methodNotAllowed();
+      const body = await readJson<Record<string, unknown>>(request);
+      return wrapDoJson(await doPost(env, '/feedback/update', body), '更新反馈失败');
+    }
+    if (sub === '') {
+      if (method === 'GET') {
+        const params = new URLSearchParams();
+        for (const key of ['status', 'cursor', 'limit']) {
+          const val = url.searchParams.get(key);
+          if (val) params.set(key, val);
+        }
+        return wrapDoJson(await doGet(env, '/feedback/list' + (params.toString() ? '?' + params.toString() : '')), '读取反馈列表失败');
+      }
+      if (method === 'POST') {
+        const body = await readJson<Record<string, unknown>>(request);
+        return wrapDoJson(await doPost(env, '/feedback/update', body), '更新反馈失败');
+      }
+    }
+    return methodNotAllowed();
+  } catch (error) {
+    return fail(`操作反馈失败：${errorText(error)}`, 502, 'stats_error');
+  }
+}
+
+async function handleAlertsAdmin(env: Env, method: string, evaluate: boolean): Promise<Response> {
+  try {
+    const res = evaluate
+      ? await doPost(env, '/alerts/evaluate', {})
+      : await doGet(env, '/alerts');
+    if (!res.ok) { await res.text().catch(() => ''); return fail('读取告警失败', 502, 'stats_error'); }
+    const data = await res.json();
+    return ok(data);
+  } catch (error) {
+    return fail(`读取告警失败：${errorText(error)}`, 502, 'stats_error');
+  }
+}
+
+async function handleClientErrors(env: Env, url: URL): Promise<Response> {
+  const qs = forwardSearchParams(url);
+  try {
+    const response = await doGet(env, '/client-errors' + (qs ? '?' + qs : ''));
     if (!response.ok) {
       const detail = await doErrorDetail(response);
       return fail(detail ? `读取前端错误日志失败：${detail}` : '读取前端错误日志失败', 502, 'stats_error');
@@ -390,10 +469,11 @@ async function handleClientErrors(env: Env, url: URL): Promise<Response> {
   }
 }
 
-async function handleExportClientErrors(env: Env): Promise<Response> {
+async function handleExportClientErrors(env: Env, url?: URL): Promise<Response> {
+  const qs = url ? forwardSearchParams(url) : '';
   try {
     const stub = env.STATS.get(env.STATS.idFromName('global'));
-    const response = await stub.fetch('https://stats/client-errors/export', { method: 'GET' });
+    const response = await stub.fetch('https://stats/client-errors/export' + (qs ? '?' + qs : ''), { method: 'GET' });
     if (!response.ok) {
       const detail = await doErrorDetail(response);
       return fail(detail ? `导出前端错误日志失败：${detail}` : '导出前端错误日志失败', 502, 'stats_error');
@@ -456,7 +536,7 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       return fail('bilibili 设置格式不正确', 400, 'bad_settings');
     }
     const input = raw as Record<string, unknown>;
-    const next: { enabled?: boolean; defaultQn?: number; proxyUrl?: string } = {};
+    const next: { enabled?: boolean; defaultQn?: number; proxyUrl?: string; biliDirect?: boolean; homeNode?: { enabled?: boolean } } = {};
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') return fail('bilibili.enabled 必须为布尔值', 400, 'bad_settings');
       next.enabled = input.enabled;
@@ -501,6 +581,23 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       } else {
         next.proxyUrl = '';
       }
+    }
+    if (input.biliDirect !== undefined) {
+      if (typeof input.biliDirect !== 'boolean') return fail('bilibili.biliDirect 必须为布尔值', 400, 'bad_settings');
+      next.biliDirect = input.biliDirect;
+    }
+    if (input.homeNode !== undefined) {
+      const rawHome = input.homeNode;
+      if (!rawHome || typeof rawHome !== 'object' || Array.isArray(rawHome)) {
+        return fail('bilibili.homeNode 格式不正确', 400, 'bad_settings');
+      }
+      const homeIn = rawHome as Record<string, unknown>;
+      const homeOut: { enabled?: boolean } = {};
+      if (homeIn.enabled !== undefined) {
+        if (typeof homeIn.enabled !== 'boolean') return fail('bilibili.homeNode.enabled 必须为布尔值', 400, 'bad_settings');
+        homeOut.enabled = homeIn.enabled;
+      }
+      next.homeNode = homeOut;
     }
     patch.bilibili = next;
   }
@@ -580,7 +677,30 @@ export async function handleAdminRoutes(request: Request, env: Env, ctx: Executi
   }
   if (segments.length === 2 && segments[0] === 'client-errors' && segments[1] === 'export') {
     if (method !== 'GET') return methodNotAllowed();
-    return handleExportClientErrors(env);
+    return handleExportClientErrors(env, url);
+  }
+  if (segments[0] === 'feedback') {
+    return handleFeedbackAdmin(request, env, method, segments[1] || '', url);
+  }
+  if (segments[0] === 'operations' && segments.length === 2) {
+    if (method !== 'GET') return methodNotAllowed();
+    const opId = segments[1] || url.searchParams.get('opId') || '';
+    if (!opId) return fail('缺少 operationId', 400, 'bad_op_id');
+    return wrapDoJson(await doGet(env, '/operation?opId=' + encodeURIComponent(opId)), '读取操作时间线失败');
+  }
+  if (segments[0] === 'operations' && segments.length === 1) {
+    if (method !== 'GET') return methodNotAllowed();
+    const opId = url.searchParams.get('opId') || '';
+    if (!opId) return fail('缺少 operationId', 400, 'bad_op_id');
+    return wrapDoJson(await doGet(env, '/operation?opId=' + encodeURIComponent(opId)), '读取操作时间线失败');
+  }
+  if (segments.length === 1 && segments[0] === 'alerts') {
+    if (method !== 'GET') return methodNotAllowed();
+    return handleAlertsAdmin(env, method, false);
+  }
+  if (segments.length === 2 && segments[0] === 'alerts' && segments[1] === 'evaluate') {
+    if (method !== 'POST') return methodNotAllowed();
+    return handleAlertsAdmin(env, method, true);
   }
   if (segments.length === 1 && segments[0] === 'client-errors') {
     if (method === 'GET') return handleClientErrors(env, url);

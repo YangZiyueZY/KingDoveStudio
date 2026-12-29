@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "KingDove Studio 下载助手（实验）",
+  "version": "0.1.0",
+  "description": "KingDove Studio 个人下载辅助：接管原生批量下载（临时补 Referer）与本机 aria2 推送。不绕过会员、版权或地域限制。",
+  "permissions": [
+    "downloads",
+    "declarativeNetRequestWithHostAccess",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*.bilivideo.com/*",
+    "https://*.bilivideo.cn/*",
+    "https://*.akamaized.net/*",
+    "https://*.music.126.net/*",
+    "http://127.0.0.1:6800/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "KingDove 下载助手",
+    "default_popup": "popup.html"
+  },
+  "externally_connectable": {
+    "matches": [
+      "https://studio.sumuxi.cfd/*",
+      "http://127.0.0.1/*",
+      "http://localhost/*"
+    ]
+  }
+}

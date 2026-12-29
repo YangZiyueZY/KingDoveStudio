@@ -1,0 +1,7 @@
+dist/
+node_modules/
+home-cookie.txt
+*.cookie.txt
+login-qr.svg
+data/
+.env

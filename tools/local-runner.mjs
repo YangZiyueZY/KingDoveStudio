@@ -61,6 +61,67 @@ function makeStats() {
   const clientErrors = [];
   let clientErrorSeq = 0;
   let clientErrorTotal = 0;
+  const feedbacks = [];
+  let feedbackSeq = 0;
+  const alertRules = [
+    { ruleKey: 'dl_fail_spike', status: 'ok', value: 0, lastFiredAt: 0, message: '下载失败率突增' },
+    { ruleKey: 'js_exception_spike', status: 'ok', value: 0, lastFiredAt: 0, message: '脚本异常上报激增' },
+    { ruleKey: 'capability_missing', status: 'ok', value: 0, lastFiredAt: 0, message: '浏览器关键能力缺失告警' },
+  ];
+  const noiseStats = { viewTransition: 0, rateLimitedDropped: 0 };
+  function makeFeedbackRow(b) {
+    const codeChars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    let suffix = '';
+    for (let i = 0; i < 6; i++) suffix += codeChars[Math.floor(Math.random() * codeChars.length)];
+    const now = Date.now();
+    return {
+      id: String(++feedbackSeq) + '-' + Math.random().toString(36).slice(2, 8),
+      ts: now,
+      feedback_code: 'FB-' + suffix,
+      status: 'new',
+      category: b.category || 'other',
+      note: String(b.note || '').slice(0, 1000),
+      app: String(b.app || ''),
+      ua: String(b.ua || ''),
+      page: String(b.page || ''),
+      visitor: String(b.visitor || ''),
+      operation_id: String(b.operationId || b.operation_id || ''),
+      trace: Array.isArray(b.trace) ? b.trace : [],
+      trace_json: JSON.stringify(Array.isArray(b.trace) ? b.trace : []),
+      env: b.env && typeof b.env === 'object' ? b.env : {},
+      env_json: JSON.stringify(b.env || {}),
+      admin_note: '',
+      public_reply: '',
+      work_id: String(b.workId || b.work_id || ''),
+    };
+  }
+  function pushClientErrorRow(e, headersObj) {
+    const device = e.device && typeof e.device === 'object' && !Array.isArray(e.device) ? e.device : {};
+    const row = {
+      id: ++clientErrorSeq,
+      ts: Date.now(),
+      kind: String(e.kind || ''),
+      message: String(e.message || ''),
+      source: String(e.source || ''),
+      line: Number(e.line) || 0,
+      col: Number(e.col) || 0,
+      stack: String(e.stack || ''),
+      page: String(e.page || ''),
+      ua: String(e.ua || (headersObj && typeof headersObj.get === 'function' ? headersObj.get('user-agent') : '') || ''),
+      device,
+      visitor: String(e.visitor || ''),
+      app: String(e.app || ''),
+      mode: String(e.mode || ''),
+    };
+    const extraKeys = ['schema_v', 'category', 'severity', 'outcome', 'stage', 'service', 'action', 'save_mode', 'channel', 'http_status', 'biz_code', 'upstream_http', 'target_host', 'final_host', 'edge_colo', 'country', 'operation_id', 'trace_id', 'session_id', 'dedup_key', 'repeat_count', 'first_ts', 'app_build', 'context'];
+    for (const k of extraKeys) if (e[k] !== undefined) row[k] = e[k];
+    if (e.context !== undefined && row.context_json === undefined) { try { row.context_json = JSON.stringify(e.context); } catch (err) {} }
+    if (!row.dedup_key) row.dedup_key = String(row.kind) + '|' + String(row.message).slice(0, 80);
+    clientErrors.push(row);
+    clientErrorTotal += Math.max(1, Number(row.repeat_count) || 1);
+    if (clientErrors.length > 1000) clientErrors.splice(0, clientErrors.length - 1000);
+    return row;
+  }
   const dayOf = (ts) => new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const shiftDay = (day, delta) => new Date(Date.parse(day + 'T00:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
   const stub = {
@@ -106,30 +167,20 @@ function makeStats() {
       if (u.pathname === '/client-error') {
         let e;
         try { e = JSON.parse(init.body || '{}'); } catch { e = null; }
-        if (!e || typeof e !== 'object' || Array.isArray(e)) {
+        if (!e || typeof e !== 'object') {
           return Response.json({ ok: false, error: { code: 'bad_json', message: '请求体不是合法的 JSON 对象' } }, { status: 400 });
         }
-        const device = e.device && typeof e.device === 'object' && !Array.isArray(e.device) ? e.device : {};
-        const row = {
-          id: ++clientErrorSeq,
-          ts: Date.now(),
-          kind: String(e.kind || ''),
-          message: String(e.message || ''),
-          source: String(e.source || ''),
-          line: Number(e.line) || 0,
-          col: Number(e.col) || 0,
-          stack: String(e.stack || ''),
-          page: String(e.page || ''),
-          ua: String(e.ua || ''),
-          device,
-          visitor: String(e.visitor || ''),
-          app: String(e.app || ''),
-          mode: String(e.mode || ''),
-        };
-        clientErrors.push(row);
-        clientErrorTotal += 1;
-        if (clientErrors.length > 1000) clientErrors.splice(0, clientErrors.length - 1000);
-        return Response.json({ ok: true, id: row.id });
+        const list = Array.isArray(e.events) ? e.events : [e];
+        let accepted = 0;
+        let dropped = 0;
+        for (const item of list.slice(0, 50)) {
+          if (!item || typeof item !== 'object' || (!item.message && !item.kind)) { dropped++; continue; }
+          const msg = String(item.message || '');
+          if (/Transition was aborted because of invalid state|ViewTransition opt-in disabled|Skipping view transition/i.test(msg)) { noiseStats.viewTransition++; dropped++; continue; }
+          pushClientErrorRow(item, init.headers);
+          accepted++;
+        }
+        return new Response(null, { status: 204, headers: { 'x-telemetry-accepted': String(accepted), 'x-telemetry-dropped': String(dropped) } });
       }
       if (u.pathname === '/client-errors') {
         const method = String(init.method || 'GET').toUpperCase();
@@ -140,24 +191,92 @@ function makeStats() {
           return Response.json({ ok: true, cleared });
         }
         const limit = Math.max(1, Math.min(300, Number(u.searchParams.get('limit') || 100) || 100));
-        return Response.json({
-          generatedAt: Date.now(),
-          limit,
-          total: clientErrorTotal,
-          retained: clientErrors.length,
-          errors: clientErrors.slice().reverse().slice(0, limit),
+        const offset = Math.max(0, Number(u.searchParams.get('cursor') || 0) || 0);
+        const sev = u.searchParams.get('severity') || '';
+        const cat = u.searchParams.get('category') || '';
+        const stage = u.searchParams.get('stage') || '';
+        const q = (u.searchParams.get('q') || '').toLowerCase();
+        const hideNoise = u.searchParams.get('hideNoise') === '1';
+        const list = clientErrors.slice().reverse().filter((r) => {
+          if (sev && (r.severity || 'error') !== sev) return false;
+          if (cat && (r.category || '') !== cat) return false;
+          if (stage && (r.stage || '') !== stage) return false;
+          if (hideNoise && /Transition was aborted because of invalid state|Skipping view transition/i.test(r.message)) return false;
+          if (q && !(String(r.message) + String(r.source) + String(r.page) + String(r.biz_code || '')).toLowerCase().includes(q)) return false;
+          return true;
         });
+        const pageRows = list.slice(offset, offset + limit);
+        const nextOffset = offset + limit;
+        const out = {
+          generatedAt: Date.now(), limit, total: clientErrorTotal, retained: clientErrors.length, errors: pageRows,
+          nextCursor: nextOffset < list.length ? String(nextOffset) : null, hasMore: nextOffset < list.length,
+        };
+        if (u.searchParams.get('group') === '1') {
+          const map = new Map();
+          for (const r of list) {
+            const key = r.dedup_key || r.message;
+            let g = map.get(key);
+            if (!g) { g = { dedupKey: key, key, category: r.category || '', severity: r.severity || '', stage: r.stage || '', bizCode: r.biz_code, httpStatus: r.http_status, targetHost: r.target_host || '', message: r.message, sampleMessage: r.message, totalCount: 0, count: 0, visitors: 0, firstTs: r.ts, lastTs: r.ts, _vis: new Set() }; map.set(key, g); }
+            g.totalCount += Math.max(1, Number(r.repeat_count) || 1); g.count = g.totalCount;
+            if (r.visitor) g._vis.add(r.visitor);
+            g.visitors = g._vis.size || 1;
+            g.firstTs = Math.min(g.firstTs, r.ts); g.lastTs = Math.max(g.lastTs, r.ts);
+          }
+          out.groups = Array.from(map.values()).map((g) => ({ dedupKey: g.dedupKey, key: g.key, category: g.category, severity: g.severity, stage: g.stage, bizCode: g.bizCode, httpStatus: g.httpStatus, targetHost: g.targetHost, message: g.message, sampleMessage: g.message, totalCount: g.totalCount, count: g.count, visitors: g.visitors, firstTs: g.firstTs, lastTs: g.lastTs }));
+        }
+        return Response.json(out);
       }
       if (u.pathname === '/client-errors/export') {
-        if (String(init.method || 'GET').toUpperCase() !== 'GET') {
-          return Response.json({ ok: false, error: { code: 'method_not_allowed', message: '请求方法不允许' } }, { status: 405 });
+        return Response.json({ generatedAt: Date.now(), limit: 1000, total: clientErrorTotal, retained: clientErrors.length, errors: clientErrors.slice().reverse() });
+      }
+      if (u.pathname === '/feedback' || u.pathname === '/feedback/list' || u.pathname === '/feedback/update') {
+        const method = String(init.method || 'GET').toUpperCase();
+        if (u.pathname === '/feedback' && method === 'POST') {
+          let b = {}; try { b = JSON.parse(init.body || '{}'); } catch { b = {}; }
+          const row = makeFeedbackRow(b);
+          feedbacks.push(row);
+          return Response.json({ ok: true, feedbackCode: row.feedback_code, id: row.id });
         }
+        if (u.pathname === '/feedback/update' || (u.pathname === '/feedback' && method === 'POST')) {
+          let b = {}; try { b = JSON.parse(init.body || '{}'); } catch { b = {}; }
+          const row = feedbacks.find((f) => f.id === b.id || f.feedback_code === b.id);
+          if (row) {
+            if (b.status) row.status = b.status;
+            if (b.adminNote !== undefined) row.admin_note = b.adminNote;
+            if (b.publicReply !== undefined) row.public_reply = b.publicReply;
+          }
+          return Response.json({ updated: !!row });
+        }
+        const status = u.searchParams.get('status') || '';
+        const list = feedbacks.slice().reverse().filter((f) => !status || f.status === status);
+        return Response.json({ items: list, total: list.length, nextCursor: null });
+      }
+      if (u.pathname === '/feedback/public') {
+        const code = u.searchParams.get('code') || '';
+        const row = feedbacks.find((f) => f.feedback_code === code);
+        if (!row) return Response.json({ error: { code: 'not_found', message: '未找到该反馈编号' } }, { status: 404 });
+        return Response.json({ ok: true, item: { feedbackCode: row.feedback_code, status: row.status, publicReply: row.public_reply, ts: row.ts } });
+      }
+      if (u.pathname === '/feedback/export') {
+        return Response.json({ exportedAt: new Date().toISOString(), items: feedbacks.slice().reverse() });
+      }
+      if (u.pathname === '/operation') {
+        const opId = u.searchParams.get('opId') || '';
         return Response.json({
-          generatedAt: Date.now(),
-          limit: 1000,
-          total: clientErrorTotal,
-          retained: clientErrors.length,
-          errors: clientErrors.slice().reverse(),
+          clientErrors: clientErrors.filter((r) => r.operation_id === opId).slice().reverse(),
+          recent: rows.slice(-30).reverse(),
+          feedback: feedbacks.filter((f) => f.operation_id === opId),
+        });
+      }
+      if (u.pathname === '/alerts' || u.pathname === '/alerts/evaluate') {
+        return Response.json({ alerts: alertRules, noise: { viewTransitionFiltered: noiseStats.viewTransition, rateLimitedDropped: 0 } });
+      }
+      if (u.pathname.startsWith('/operations/')) {
+        const opId = decodeURIComponent(u.pathname.slice('/operations/'.length)) || u.searchParams.get('opId') || '';
+        return Response.json({
+          clientErrors: clientErrors.filter((r) => r.operation_id === opId).slice().reverse(),
+          recent: rows.slice(-30).reverse(),
+          feedback: feedbacks.filter((f) => f.operation_id === opId),
         });
       }
       if (u.pathname === '/snapshot') {
@@ -322,7 +441,25 @@ const server = http.createServer(async (req, res) => {
     const request = new Request(`http://${req.headers.host || ('127.0.0.1:' + PORT)}${req.url}`, { method: req.method, headers, body });
     const pending = [];
     const ctx = { waitUntil(p) { pending.push(Promise.resolve(p).catch(() => {})); }, passThroughOnException() {} };
-    const response = await worker.fetch(request, env, ctx);
+    let response = await worker.fetch(request, env, ctx);
+    // 本地预览兼容：后端新路由尚未合入返回 404 时，由 STATS 内存桩直接响应
+    if (response.status === 404) {
+      const pu = new URL(request.url);
+      const ap = pu.pathname;
+      if (ap.startsWith('/api/admin/feedback') || ap.startsWith('/api/admin/alerts') || ap.startsWith('/api/admin/operations/')) {
+        let stubPath = ap.replace(/^\/api\/admin/, '');
+        if (stubPath === '/feedback/export') stubPath = '/feedback/list';
+        else if (stubPath.startsWith('/feedback') && (request.method === 'POST' || request.method === 'PUT')) stubPath = '/feedback/update';
+        const init2 = { method: stubPath.endsWith('/update') ? 'POST' : request.method, headers: headers };
+        if (init2.method === 'POST') init2.body = body ? Buffer.from(body).toString('utf8') : '{}';
+        const statsStub = env.STATS.get(env.STATS.idFromName('global'));
+        const stubRes = await statsStub.fetch('https://stats' + stubPath + pu.search, init2);
+        const stubJson = await stubRes.json().catch(() => ({}));
+        let wrapped = stubJson;
+        if (ap === '/api/admin/feedback/export') wrapped = { exportedAt: new Date().toISOString(), items: stubJson.items || [] };
+        response = Response.json({ ok: true, data: wrapped }, { status: 200 });
+      }
+    }
     res.statusCode = response.status;
     for (const [k, v] of response.headers) { if (k.toLowerCase() !== 'set-cookie') res.setHeader(k, v); }
     const cookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];

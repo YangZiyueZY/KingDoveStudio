@@ -14,6 +14,7 @@
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const running = new WeakMap();
+let activeTransition = null;
 const MECH = 'cubic-bezier(0.7, 0, 0.2, 1)';
 const SNAP = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
@@ -113,14 +114,22 @@ export function wireTheme(root = document, { reveal = true } = {}) {
   buttons.forEach((b) =>
     b.addEventListener('click', (e) => {
       if (!reveal || still.matches || !document.startViewTransition) return flip();
+      if (activeTransition) {
+        try { activeTransition.skipTransition(); } catch (error) {}
+      }
       const box = b.getBoundingClientRect();
       const x = e.clientX || box.left + box.width / 2;
       const y = e.clientY || box.top + box.height / 2;
       const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
       html.classList.add('ef-theming');
       const t = document.startViewTransition(flip);
+      activeTransition = t;
       // 页面在过渡中途被导航/关闭对话框时，浏览器会拒绝 transition 的 promise；
       // 这里兜底，避免控制台出现未处理的 InvalidStateError。
+      const noop = () => {};
+      if (t.updateCallbackDone && typeof t.updateCallbackDone.catch === 'function') {
+        t.updateCallbackDone.catch(noop);
+      }
       t.ready
         .then(() =>
           html.animate(
@@ -128,8 +137,12 @@ export function wireTheme(root = document, { reveal = true } = {}) {
             { duration: Math.max(240, Math.min(600, r / 3)), easing: MECH, pseudoElement: '::view-transition-new(root)' },
           ),
         )
-        .catch(() => {});
-      t.finished.finally(() => html.classList.remove('ef-theming')).catch(() => {});
+        .catch(noop);
+      const clear = () => {
+        html.classList.remove('ef-theming');
+        if (activeTransition === t) activeTransition = null;
+      };
+      t.finished.then(clear, clear);
     }),
   );
   system.addEventListener('change', sync);
@@ -169,11 +182,20 @@ const settled = (el) =>
 // closing runs the exit first, then really closes. Esc and a tap on the
 // backdrop close too.
 export async function closeDialog(dialog, value) {
-  if (!dialog.open || dialog.classList.contains('is-closing')) return;
+  if ((!dialog.open && !dialog.hasAttribute('open')) || dialog.classList.contains('is-closing')) return;
   dialog.classList.add('is-closing');
   await settled(dialog);
   dialog.classList.remove('is-closing');
-  dialog.close(value);
+  if (typeof dialog.close === 'function') {
+    dialog.close(value);
+  } else {
+    const hadAttr = dialog.hasAttribute('open');
+    dialog.removeAttribute('open');
+    try { dialog.open = false; } catch (error) {}
+    if (hadAttr) {
+      try { dialog.dispatchEvent(new Event('close')); } catch (error) {}
+    }
+  }
 }
 
 export function wireDialogs(root = document) {

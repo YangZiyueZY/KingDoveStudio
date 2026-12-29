@@ -1,6 +1,7 @@
 // 打包清单：网易云单曲、B 站视频（DASH 视频轨 + 音频轨）等先收进来，再一次性打成 ZIP。
-import { toast, esc, fmtSize, fmtDateTime, stampCompact } from './common.js';
-import { startZipTask, subscribeTasks } from './downloads.js';
+import { toast, esc, fmtSize, fmtDateTime, stampCompact, apiJSON } from './common.js';
+import { startZipTask, subscribeTasks, createTaskOperation } from './downloads.js';
+import { isNativeMode } from './settings.js';
 
 const items = [];
 const listeners = new Set();
@@ -37,7 +38,7 @@ export function addPackItem(item) {
     toast('已在打包清单中：' + item.title, 2000);
     return false;
   }
-  items.push({ ...item, addedAt: Date.now() });
+  items.push(Object.assign({}, item, { addedAt: Date.now() }));
   emit();
   toast('已加入打包：' + item.title + '（共 ' + items.length + ' 项）', 2200);
   return true;
@@ -105,15 +106,163 @@ function buildNote(snapshot) {
   return lines.join('\n');
 }
 
+// 解析代理链接 exp（秒），判断是否剩余不足指定秒数。
+export function proxyUrlNeedsRefresh(url, minSec = 300) {
+  const raw = String(url || '');
+  if (raw.indexOf('exp=') === -1 && raw.indexOf('/api/proxy') === -1) return false;
+  try {
+    const u = new URL(raw, typeof location !== 'undefined' ? location.origin : 'https://studio.sumuxi.cfd');
+    const exp = u.searchParams.get('exp');
+    if (!exp) return false;
+    return Number(exp) - Date.now() / 1000 < minSec;
+  } catch (error) {
+    return false;
+  }
+}
+
+// 打包开始前检查并刷新临近过期（<5 分钟）的签名链接：
+// 网易云按 song id 批量调 /api/netease/urls；B 站有 source 上下文时调 playinfo 重签。
+// 上下文不足或刷新失败的，若链接已过期则抛出明确中文错误，不静默打包失败文件。
+async function refreshExpiringEntries(snapshot) {
+  const neIds = new Map();
+  const biliTargets = [];
+  const unrefreshable = [];
+  snapshot.forEach((item) => {
+    const mediaEntries = item.entries.filter((e) => e.text === undefined && proxyUrlNeedsRefresh(e.url, 300));
+    if (!mediaEntries.length) return;
+    if (item.service === 'netease') {
+      const m = /^ne:(\d+)$/.exec(String(item.key || ''));
+      const src = item.source || {};
+      const songId = Number(src.id || src.songId || (m && m[1]) || item.songId || 0);
+      if (songId > 0) {
+        if (!neIds.has(songId)) neIds.set(songId, { id: songId, level: src.level || 'lossless', items: [] });
+        neIds.get(songId).items.push({ item, entries: mediaEntries });
+      } else if (proxyUrlNeedsRefresh(mediaEntries[0].url, 0)) {
+        unrefreshable.push(item.title);
+      }
+    } else if (item.service === 'bilibili') {
+      const src = item.source || {};
+      if (src.bvid && src.cid) biliTargets.push({ item, entries: mediaEntries, src });
+      else if (proxyUrlNeedsRefresh(mediaEntries[0].url, 0)) unrefreshable.push(item.title);
+    } else if (proxyUrlNeedsRefresh(mediaEntries[0].url, 0)) {
+      unrefreshable.push(item.title);
+    }
+  });
+
+  let hadRefreshFail = false;
+  // 1) 网易云批量重签
+  const neList = Array.from(neIds.values());
+  for (let i = 0; i < neList.length; i += 100) {
+    const batch = neList.slice(i, i + 100);
+    try {
+      const data = await apiJSON('/api/netease/urls', {
+        method: 'POST',
+        body: { ids: batch.map((b) => b.id), level: batch[0].level },
+      });
+      const byId = new Map(((data && data.items) || []).map((x) => [Number(x.id), x]));
+      for (const info of batch) {
+        const found = byId.get(info.id);
+        for (const target of info.items) {
+          if (found && found.proxyUrl && !found.error) {
+            target.entries.forEach((entry) => { entry.url = found.proxyUrl; entry.directUrl = found.directUrl || ''; });
+          } else if (proxyUrlNeedsRefresh(target.entries[0].url, 0)) {
+            unrefreshable.push(target.item.title);
+          } else {
+            hadRefreshFail = true;
+          }
+        }
+      }
+    } catch (error) {
+      hadRefreshFail = true;
+      for (const info of batch) {
+        for (const target of info.items) {
+          if (proxyUrlNeedsRefresh(target.entries[0].url, 0)) unrefreshable.push(target.item.title);
+        }
+      }
+    }
+  }
+
+  // 2) B 站重签（仅在有完整上下文时）
+  for (const target of biliTargets) {
+    const { item, entries, src } = target;
+    try {
+      const format = src.format === 'mp4' ? 'mp4' : 'dash';
+      const params = new URLSearchParams();
+      params.set('kind', src.kind === 'bangumi' ? 'bangumi' : 'video');
+      params.set('bvid', src.bvid);
+      params.set('cid', String(src.cid));
+      if (src.epId) params.set('ep_id', String(src.epId));
+      params.set('qn', String(src.qn || 80));
+      params.set('format', format);
+      if (src.title) params.set('title', src.title);
+      const raw = await apiJSON('/api/bilibili/playinfo?' + params.toString());
+      const pool = [];
+      if (format === 'mp4' && Array.isArray(raw.durl)) {
+        raw.durl.forEach((d) => { if (d && d.proxyUrl) pool.push(d.proxyUrl); });
+      } else if (raw.dash) {
+        const dash = raw.dash;
+        const vList = Array.isArray(dash.video) ? dash.video : [];
+        const targetQn = Number(src.qn) || Number(raw.qn) || 0;
+        const exact = vList.filter((s) => Number(s.id) === targetQn && s.proxyUrl);
+        const pickV = (exact.length ? exact : vList.filter((s) => s.proxyUrl))[0];
+        if (pickV) pool.push(pickV.proxyUrl);
+        const aList = [].concat(dash.audio || [], dash.flac || [], dash.dolby || []).filter((s) => s && s.proxyUrl);
+        if (aList.length) pool.push(aList[0].proxyUrl);
+      }
+      if (pool.length >= entries.length || (pool.length === 1 && entries.length === 1)) {
+        entries.forEach((entry, i) => { entry.url = pool[Math.min(i, pool.length - 1)]; });
+      } else if (proxyUrlNeedsRefresh(entries[0].url, 0)) {
+        unrefreshable.push(item.title);
+      } else {
+        hadRefreshFail = true;
+      }
+    } catch (error) {
+      hadRefreshFail = true;
+      if (proxyUrlNeedsRefresh(entries[0].url, 0)) unrefreshable.push(item.title);
+    }
+  }
+
+  const realFailed = Array.from(new Set(unrefreshable.filter(Boolean)));
+  if (realFailed.length) {
+    const msg = '打包链接已超 2 小时有效期，请移除过期条目重新加入打包：' + realFailed.slice(0, 3).join('、') + (realFailed.length > 3 ? ' 等' : '');
+    reportBadSignature(realFailed);
+    const err = new Error(msg);
+    err.code = 'bad_signature';
+    err.phase = 'prepare-pack';
+    throw err;
+  }
+  if (hadRefreshFail) {
+    toast('部分打包条目自动刷新签名未成功（当前链接尚未过期，继续尝试打包）', 4200);
+  }
+}
+
+function reportBadSignature(titles) {
+  try {
+    const tracker = createTaskOperation('pack', 'refresh_url', titles.slice(0, 3).join(','));
+    const err = new Error('打包链接签名已过期（2 小时），自动刷新失败：' + titles.slice(0, 3).join('、'));
+    err.code = 'bad_signature';
+    err.phase = 'prepare-pack';
+    if (tracker) tracker.fail(err, { stage: 'prepare-pack', bizCode: 'bad_signature' });
+    else if (window.BSReport && typeof window.BSReport.sendEvent === 'function') {
+      window.BSReport.sendEvent({ category: 'download_error', severity: 'error', outcome: 'failed', kind: 'manual', message: err.message, bizCode: 'bad_signature', stage: 'prepare-pack', action: 'pack_zip' });
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
 export async function packZip() {
+  if (isNativeMode()) {
+    toast('兼容模式下无法专辑下载，请先切回默认模式', 4000);
+    return null;
+  }
   if (!items.length) {
     toast('打包清单是空的', 1800);
     return null;
   }
   const snapshot = items.slice();
+  await refreshExpiringEntries(snapshot);
   const entries = [];
   for (const item of snapshot) {
-    for (const entry of item.entries) entries.push({ ...entry });
+    for (const entry of item.entries) entries.push(Object.assign({}, entry));
   }
   entries.push({ name: '说明.txt', text: buildNote(snapshot) });
   const filename = 'KingDove Studio_打包_' + stampCompact(new Date()) + '.zip';
@@ -172,7 +321,8 @@ export function initPackView({ list, empty, foot, ledger, summary, notice, zipBt
         ['打包格式', 'ZIP / store 不压缩'],
       ].map((row) => '<li><span>' + esc(row[0]) + '</span><span class="ef-field">' + esc(row[1]) + '</span></li>').join('');
     }
-    if (notice) notice.hidden = true;
+    if (notice && notice.dataset.flag !== '打包失败') notice.hidden = true;
+    if (zipBtn && isNativeMode()) zipBtn.disabled = true;
     if (onChange) onChange();
   };
   subscribePack(render);

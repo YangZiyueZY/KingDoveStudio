@@ -1,3 +1,17 @@
+
+## 家庭解析节点与下载兼容（2026-12 新增）
+
+- **三种下载方式（工作台「设置」可选）**：
+  - `内置模式（默认）`：原有浏览器内流式写盘/内存 Blob、格式转换与 DASH 合并；开启「默认下载失败时询问开启兼容模式」后，只有明确的浏览器能力/写入权限/配额错误才会弹窗询问，用户取消、网络错误、上游防盗链或签名过期不会误弹。
+  - `浏览器兼容模式（原生下载）`：直接调用浏览器自带下载功能（默认指向同源签名的 `/api/proxy`，由服务端补 Referer 并返回 attachment，保住中文文件名）。**开启后将无法专辑下载**（专辑批量与 ZIP 入口禁用并提示切回），不支持格式转换与歌词封面写入；B 站高清 DASH 提示切回默认模式或转下载工具模式。
+  - `下载工具模式`：面向 IDM / aria2 用户。IDM 通过官方 Integration Module 扩展接管原生 attachment 下载；aria2 支持导出标准 `aria2c -i list.txt` 批量清单（自动带 `out` 中文命名、`dir` 目录、`Referer` 与桌面 UA）、复制命令/AriaNg JSON，以及默认关闭的「本机 aria2 JSON-RPC 实验推送」（强制要求 `rpc-secret`）。
+- **报错监测升级**：过滤并修复 ViewTransition 过渡中止噪声；业务 `catch` 内的真实解析/下载失败通过 `observe.js` 与 `BSReport` 主动上报，包含阶段、操作 ID（前后端关联）、上游真实 HTTP 码与域名；管理后台支持告警红点、指纹聚合、按 `operationId` 查看链路、用户一键反馈（返回 `FB-` 编号）与状态/公开回复处理。
+- **家庭解析节点（解大陆地域版权）**：海外节点遇到明确地域版权限制（如番剧 `playurl` 返回 `-10403`「抱歉您所在地区不可观看」）或 EdgeOne 中转基础设施故障时，可经 **Cloudflare Tunnel + Access Service Token + HMAC** 回退安徽家中独立 Node 解析服务（使用家中本地扫码登录的独立小号 Cookie，绝不转发主站账号 Cookie）。详见 [`home-node/README.md`](home-node/README.md) 与 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)。
+- **B 站显式 302 直连**：默认仍走 Worker 代理。管理员在后台开启「允许 B 站 302 直连」后接口才下发 `/api/dl` 直连入口，直连失败自动回退代理。
+- **MV3 侧载插件 PoC（可选）**：`extension/` 目录提供侧载自用下载助手（临时 DNR 补 Referer + 原生批量落盘 + 后台推送 aria2 RPC），不上架商店、不绕过会员或地域权限，详见 [`extension/README.md`](extension/README.md)。
+- **本地测试**：`npm test` 运行单元与真实 SQLite 集成测试（需 Node 22.5+ / 24）。
+
+---
 # KingDove Studio
 
 KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，整合**网易云音乐**与**哔哩哔哩（B 站）**的解析、搜索、试听 / 预览、下载与浏览器内打包能力。它不依赖传统服务器：静态页面由 Workers Assets 提供，接口、代理与用量统计运行在 Cloudflare 边缘，音视频文件不落服务端，ZIP 打包与部分格式转换在浏览器内完成。

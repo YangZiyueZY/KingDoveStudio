@@ -88,6 +88,14 @@ export async function proxyFetch(
   let upstream: Response | null = null;
   let lastErrorText = '';
   let lastHost = '';
+  let lastUpstreamStatus = 0;
+  let opId = '';
+  try {
+    const rawOp = new URL(request.url).searchParams.get('op') || request.headers.get('x-op-id') || '';
+    opId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawOp) ? rawOp : '';
+  } catch {
+    opId = '';
+  }
   for (const candidate of candidates) {
     let candidateUrl: URL;
     try {
@@ -104,6 +112,7 @@ export async function proxyFetch(
       const response = await fetchUpstream(candidateUrl.toString(), { method, headers, redirect: 'follow' }, 30000);
       if (!response.ok && response.status !== 206) {
         const text = await response.text().catch(() => '');
+        lastUpstreamStatus = response.status;
         lastErrorText = `upstream_http_${response.status}:${candidateUrl.hostname}${text ? ':' + text.slice(0, 80) : ''}`;
         lastHost = candidateUrl.hostname;
         continue;
@@ -113,6 +122,7 @@ export async function proxyFetch(
       break;
     } catch {
       lastErrorText = `network:${candidateUrl.hostname}`;
+      lastUpstreamStatus = 0;
       lastHost = candidateUrl.hostname;
       continue;
     }
@@ -124,6 +134,7 @@ export async function proxyFetch(
       ok: false,
       ms: Date.now() - started,
       detail: lastErrorText || 'no_upstream',
+      opId,
     });
     console.warn('proxy upstream failed', lastErrorText || 'no_upstream');
     let message = '上游直链不可用，请稍后重试或改用其他清晰度';
@@ -133,7 +144,12 @@ export async function proxyFetch(
     if (hostNotAllowed) message = `上游 CDN 域名不在允许列表（${hostNotAllowed[1]}）`;
     else if (httpFailed) message = `上游 CDN 拒绝访问（HTTP ${httpFailed[1]}，${httpFailed[2]}）`;
     else if (networkFailed) message = `上游 CDN 连接失败（${networkFailed[1]}）`;
-    return fail(message, 502, 'upstream_error');
+    const errHeaders = new Headers({
+      'x-upstream-status': String(Math.max(0, Math.trunc(lastUpstreamStatus || 0))),
+      'x-upstream-host': lastHost || '',
+    });
+    if (opId) errHeaders.set('x-op-id', opId);
+    return fail(message, 502, 'upstream_error', { headers: errHeaders });
   }
   const out = new Headers();
   for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
@@ -148,41 +164,65 @@ export async function proxyFetch(
   if (target.download) out.set('content-disposition', contentDisposition(target.filename || 'download'));
   out.set('cache-control', target.download ? 'private, max-age=0, no-store' : 'private, max-age=300');
   out.set('x-content-type-options', 'nosniff');
+  out.set('x-upstream-status', String(upstream.status));
+  out.set('x-upstream-host', lastHost);
+  if (opId) out.set('x-op-id', opId);
 
-  if (method === 'HEAD') {
+  if (method === 'HEAD' || !upstream.body) {
+    recordStat(env, ctx, {
+      service: target.service,
+      action,
+      ok: true,
+      ms: Date.now() - started,
+      bytes: 0,
+      detail: `head:${target.kind || 'file'}:${lastHost}`,
+      opId,
+    });
     return new Response(null, { status: upstream.status, headers: out });
   }
 
-  const contentLength = Number(upstream.headers.get('content-length') || 0);
-  if (upstream.body && contentLength <= 0) {
-    let total = 0;
-    const counter = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        total += chunk.byteLength;
-        controller.enqueue(chunk);
-      },
-      flush() {
-        recordStat(env, ctx, {
-          service: target.service,
-          action,
-          ok: true,
-          ms: Date.now() - started,
-          bytes: total,
-          detail: `${target.kind || 'file'}:${lastHost}`,
-        });
-      },
+  // 流式读取直到上游真正结束才记成功；中断或客户端取消分别记失败，避免 content-length 提前记 ok。
+  const reader = upstream.body.getReader();
+  const kindLabel = target.kind || 'file';
+  let bytesSent = 0;
+  let finished = false;
+  const markDone = (okFlag: boolean, detailPrefix: string) => {
+    if (finished) return;
+    finished = true;
+    recordStat(env, ctx, {
+      service: target.service,
+      action,
+      ok: okFlag,
+      ms: Date.now() - started,
+      bytes: bytesSent,
+      detail: okFlag ? `${kindLabel}:${lastHost}` : `${detailPrefix}:${lastHost}:${bytesSent}`,
+      opId,
     });
-    return new Response(upstream.body.pipeThrough(counter), { status: upstream.status, headers: out });
-  }
-  recordStat(env, ctx, {
-    service: target.service,
-    action,
-    ok: true,
-    ms: Date.now() - started,
-    bytes: contentLength,
-    detail: `${target.kind || 'file'}:${lastHost}`,
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          markDone(true, '');
+          controller.close();
+          return;
+        }
+        if (value) {
+          bytesSent += value.byteLength;
+          controller.enqueue(value);
+        }
+      } catch (err) {
+        markDone(false, 'stream_abort');
+        controller.error(err);
+      }
+    },
+    cancel(reason) {
+      markDone(false, 'stream_cancel');
+      return reader.cancel(reason).catch(() => undefined);
+    },
   });
-  return new Response(upstream.body, { status: upstream.status, headers: out });
+  return new Response(stream, { status: upstream.status, headers: out });
 }
 
 export async function imageFetch(request: Request, env: Env, ctx: ExecutionContext | undefined, rawUrl: string): Promise<Response> {

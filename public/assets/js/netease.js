@@ -4,9 +4,16 @@ import {
   coverHtml, bindCovers, filenameFromProxy, proxyImg, setNotice, setBusy,
   neteaseLevelMeta, NETEASE_LEVELS, scrollToEl, openLinkDialog, loadModule,
 } from './common.js';
-import { startFileTask, startFilesTask, startZipTask } from './downloads.js';
+import {
+  startFileTask, startFilesTask, startZipTask, triggerNativeDownload, pickFileToSave,
+  openToolModeDialog, createTaskOperation, isProxyUrlFresh, saveTextAsFile, buildAria2ListText,
+} from './downloads.js';
 import { addPackItem } from './pack.js';
-import { getNeteaseSaveFormat, neteaseFormatShort } from './settings.js';
+import {
+  getNeteaseSaveFormat, neteaseFormatShort, getDownloadMode, getToolKind,
+  getNativeDirect302, applyDownloadModeUI,
+} from './settings.js';
+import { createOperation } from './observe.js';
 
 function abortError() {
   try {
@@ -92,6 +99,45 @@ function audioExtOf(type, proxyUrl) {
 
 function cleanTrackBase(song) {
   return safeName(song && song.name, 'song') + ' - ' + safeName((song && song.artists) || '未知歌手', '未知歌手');
+}
+
+
+// 网易云取流重试上下文：无上游直链时回退同源签名 proxyUrl（重签用）。
+function proxyAbsolute(proxyUrl) {
+  try { return new URL(proxyUrl, location.origin).href; } catch (e) { return proxyUrl || ''; }
+}
+
+// 把 fetchSongUrl / fetchNeteaseUrls 的结果组装成 aria2 任务项（优先上游 data.url + Referer，避免签名链接 2h 过期）。
+function buildNeteaseAriaTask(song, data, index, folder, extHint) {
+  const ext = audioExtOf((data && data.type) || '', (data && data.proxyUrl) || '');
+  const sourceExt = extHint || ext;
+  const no = String(index || 1).padStart(2, '0');
+  const out = (index ? no + '-' : '') + cleanTrackBase(song) + '.' + sourceExt;
+  const upstream = (data && (data.url || data.baseUrl)) || '';
+  const useUpstream = /^https?:\/\//i.test(upstream);
+  return {
+    url: useUpstream ? upstream : ((data && data.proxyUrl) || ''),
+    name: out,
+    out,
+    dir: safeName(folder || '网易云音乐', '网易云音乐', 70),
+    referer: 'https://music.163.com/',
+    isProxy: !useUpstream,
+  };
+}
+
+function reportApiFailure(service, action, error, tracker) {
+  try {
+    const info = { httpStatus: error && error.status ? error.status : 0, bizCode: (error && error.code) || '', targetHost: 'music.163.com' };
+    if (tracker && typeof tracker.fail === 'function') {
+      tracker.fail(error, Object.assign({ stage: action }, info));
+    } else if (typeof window !== 'undefined' && window.BSReport && typeof window.BSReport.sendEvent === 'function') {
+      window.BSReport.sendEvent({
+        category: 'api_error', severity: 'error', outcome: 'failed', kind: 'manual',
+        message: String(error && error.message ? error.message : error).slice(0, 240),
+        stage: action, service, action, httpStatus: info.httpStatus, bizCode: info.bizCode, targetHost: info.targetHost,
+      });
+    }
+  } catch (e) { /* 忽略 */ }
 }
 
 function audioTagOf(song, lyric, fallbackCover) {
@@ -310,7 +356,8 @@ export function initNetease() {
     const total = state.tracks.length;
     countEl.textContent = '已选 ' + state.selected.size + ' / ' + total + ' 首';
     const disabled = state.selected.size === 0;
-    $$('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled; });
+    $('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled || getDownloadMode() === 'native'; });
+    if (getDownloadMode() !== 'native') applyDownloadModeUI();
     const allBtn = $('[data-ne-bulk="select-all"]', result);
     if (allBtn) allBtn.textContent = total > 0 && state.selected.size === total ? '取消全选' : '全选';
   }
@@ -398,6 +445,7 @@ export function initNetease() {
     '</section>';
     showResult(html);
     updateSelectionUi();
+    applyDownloadModeUI();
   }
 
   function searchBlockHtml(eyebrow, label, count, bodyHtml) {
@@ -488,6 +536,7 @@ export function initNetease() {
       const message = error && error.message ? error.message : String(error);
       setNotice(notice, message, '解析失败');
       showFailure('解析失败：' + message);
+      reportApiFailure('netease', 'parse', error, null);
     } finally {
       if (seq === state.seq) {
         setBusy(parseBtn, false);
@@ -515,6 +564,7 @@ export function initNetease() {
       const message = error && error.message ? error.message : String(error);
       setNotice(notice, message, '搜索失败');
       showFailure('搜索失败：' + message);
+      reportApiFailure('netease', 'search', error, null);
     } finally {
       if (seq === state.seq) {
         setBusy(searchBtn, false);
@@ -604,6 +654,7 @@ export function initNetease() {
         key: 'ne:' + song.id,
         service: 'netease',
         title: song.name + ' - ' + (song.artists || '未知歌手'),
+        source: { id: song.id, level: state.level },
         entries,
         note: [
           '来源：https://music.163.com/song?id=' + song.id,
@@ -624,19 +675,98 @@ export function initNetease() {
 
   async function downloadSong(song, button) {
     if (!song) return;
+    const mode = getDownloadMode();
+    const tracker = createOperation({ service: 'netease', action: 'download_song', workId: String(song.id) });
+
+    // 下载工具模式：IDM 直接触发原生 attachment（由 IDM 扩展接管）；aria2 打开工具任务面板。
+    if (mode === 'tool') {
+      const toolKind = getToolKind();
+      if (toolKind === 'idm') {
+        setBusy(button, true, '发起原生下载…');
+        try {
+          // 先用缓存 URL 同步触发；没有缓存则先异步取一次，再弹工具面板让用户真实点击同步触发（防丢手势）。
+          const cached = peekCachedSongUrl(song);
+          if (cached && cached.proxyUrl && isProxyUrlFresh(cached.proxyUrl, 90)) {
+            const url = getNativeDirect302() && cached.directUrl ? cached.directUrl : cached.proxyUrl;
+            triggerNativeDownload(url, cleanTrackBase(song) + '.' + audioExtOf(cached.type, cached.proxyUrl));
+            toast('已发起浏览器下载，若已安装 IDM 集成扩展将由 IDM 接管；若未接管请检查扩展', 4200);
+            tracker.succeed({ stage: 'idm-trigger' });
+          } else {
+            const data = await fetchSongUrl(song);
+            if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+            openToolModeDialog({
+              kind: 'idm',
+              title: 'IDM 接管下载 · ' + song.name,
+              idmUrl: data.proxyUrl,
+              idmFilename: filenameFromProxy(data.proxyUrl) || (cleanTrackBase(song) + '.' + audioExtOf(data.type, data.proxyUrl)),
+              idmNote: '点击「新窗口原生触发下载」即可同步发起浏览器原生 attachment 下载，交由 IDM Integration Module 接管。若浏览器自己下载而未弹出 IDM，请点击官方教程检查扩展。',
+            });
+            tracker.succeed({ stage: 'idm-dialog' });
+          }
+        } catch (error) {
+          reportApiFailure('netease', 'download_song_idm', error, tracker);
+          setNotice(notice, error && error.message ? error.message : String(error), '下载失败');
+        } finally { setBusy(button, false); }
+        return;
+      }
+      // aria2 偏好：拉取直链后打开工具面板
+      setBusy(button, true, '解析直链…');
+      try {
+        const data = await fetchSongUrl(song);
+        if (!data || (!data.url && !data.proxyUrl)) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
+        const item = buildNeteaseAriaTask(song, data, 0, '网易云单曲', '');
+        openToolModeDialog({
+          kind: 'aria2',
+          title: 'aria2 下载 · ' + song.name + ' - ' + (song.artists || '未知歌手'),
+          tasks: [item],
+          dir: item.dir,
+          referer: 'https://music.163.com/',
+          filename: safeName(cleanTrackBase(song), 'netease') + '-aria2.txt',
+          intro: '上游直链配合 Referer: https://music.163.com/ 下载（若只有代理链接则回退本站签名链接）。单曲「复制直链（供 IDM/aria2 新建任务）」可直接粘贴到下载工具。',
+        });
+        tracker.succeed({ stage: 'aria2-dialog' });
+      } catch (error) {
+        reportApiFailure('netease', 'download_song_aria2', error, tracker);
+        setNotice(notice, error && error.message ? error.message : String(error), '获取失败');
+      } finally { setBusy(button, false); }
+      return;
+    }
+
+    // 默认模式 & 兼容模式：若 auto 模式且有 showSaveFilePicker，在用户手势同步栈内先弹出保存位置选择！
+    const saveFormat = getNeteaseSaveFormat();
+    const guessedTargetExt = mode === 'native' ? '' : getNeteaseSaveFormat();
+    const levelDefaultExt = state.level === 'lossless' || state.level === 'hires' ? 'flac' : 'mp3';
+    const guessedExt = guessedTargetExt && guessedTargetExt !== 'original' ? guessedTargetExt : levelDefaultExt;
+    const guessedFilename = cleanTrackBase(song) + '.' + guessedExt;
+    let prePicked = null;
+    if (mode === 'auto' && typeof window.showSaveFilePicker === 'function') {
+      prePicked = pickFileToSave(guessedFilename);
+    }
+
     setBusy(button, true, '获取中…');
     try {
+      let earlyPicked = null;
+      if (prePicked) {
+        earlyPicked = await prePicked;
+        if (!earlyPicked) { setBusy(button, false); return; }
+      }
       const data = await fetchSongUrl(song);
       if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
-      const lyrics = await fetchNeteaseLyrics([song.id]);
+      const sourceExt = audioExtOf(data.type, data.proxyUrl);
+      const target = resolveNeteaseTarget(sourceExt, mode === 'native' ? 'original' : saveFormat);
+      let pickedToUse = prePicked || null;
+      // 预估扩展名与实际目标扩展名不一致（如请求无损降级成了 mp3）：在拿到结果后重弹一次精确名称。
+      if (earlyPicked && earlyPicked.filename && !earlyPicked.filename.toLowerCase().endsWith('.' + target.ext)) {
+        const freshName = cleanTrackBase(song) + '.' + target.ext;
+        pickedToUse = earlyPicked.mode === 'fs' ? pickFileToSave(freshName) : prePicked;
+      }
+      const lyrics = mode === 'native' ? new Map() : await fetchNeteaseLyrics([song.id]);
       const lyric = lyrics.get(Number(song.id)) || null;
       const fallbackCover = (state.album && state.album.cover) || (state.playlist && state.playlist.cover) || '';
-      const sourceExt = audioExtOf(data.type, data.proxyUrl);
-      const target = resolveNeteaseTarget(sourceExt, getNeteaseSaveFormat());
       const filename = cleanTrackBase(song) + '.' + target.ext;
-      const tag = audioTagOf(song, lyric, fallbackCover);
+      const tag = mode === 'native' ? null : audioTagOf(song, lyric, fallbackCover);
       const downgradeNote = qualityFallbackNote(data);
-      setNotice(notice, downgradeNote, downgradeNote ? '音质降级' : '提示');
+      setNotice(notice, mode === 'native' && target.convert ? '浏览器兼容模式将保存原始音源，不进行格式转换与歌词封面写入。' : downgradeNote, mode === 'native' ? '兼容模式' : (downgradeNote ? '音质降级' : '提示'));
       await startFileTask({
         title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'),
         filename,
@@ -644,17 +774,31 @@ export function initNetease() {
         directUrl: data.directUrl || '',
         size: Number(data.size) || 0,
         tag,
+        prePicked: pickedToUse,
+        service: 'netease',
+        workId: String(song.id),
+        refreshUrl: async () => fetchSongUrl(song),
         transform: target.convert ? conversionTransform(sourceExt, target.format, tag) : undefined,
       });
+      tracker.succeed({ stage: 'started' });
     } catch (error) {
+      reportApiFailure('netease', 'download_song', error, tracker);
       setNotice(notice, error && error.message ? error.message : String(error), '下载失败');
     } finally {
       setBusy(button, false);
     }
   }
 
+  function peekCachedSongUrl(song) {
+    if (!song) return null;
+    const key = Number(song.id) + ':' + state.level;
+    const cached = state.urlCache.get(key);
+    if (cached && Date.now() - cached.at < 4 * 60 * 1000) return cached.data;
+    return null;
+  }
   async function zipSong(song, button) {
     if (!song) return;
+    if (getDownloadMode() === 'native') { toast('兼容模式下无法专辑下载，请先切回默认模式', 4000); return; }
     setBusy(button, true, '准备 ZIP…');
     const base = cleanTrackBase(song);
     const folder = safeName(base, '网易云单曲');
@@ -664,7 +808,7 @@ export function initNetease() {
         title: '网易云 ZIP · ' + song.name + ' - ' + (song.artists || '未知歌手'),
         filename: base + '.zip',
         prepare: async ({ signal }) => {
-          const data = await fetchNeteaseUrls([song.id], state.level, signal);
+          const data = await fetchNeteaseUrls([song.id], state.level, signal, { [song.id]: song.name + ' - ' + (song.artists || '未知歌手') });
           const item = (data.items || []).find((x) => Number(x.id) === Number(song.id));
           if (!item || !item.proxyUrl || item.error) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
           const audioName = base + '.' + audioExtOf(item.type, item.proxyUrl);
@@ -695,14 +839,20 @@ export function initNetease() {
   }
 
   // /api/netease/urls 单次最多 500 个 id；这里按 100 个一批请求并合并 items。
-  async function fetchNeteaseUrls(ids, level, signal) {
+  async function fetchNeteaseUrls(ids, level, signal, namesMap) {
     const unique = [...new Set(ids.map(Number))];
     if (unique.length > 500) throw new Error('一次最多解析 500 首歌曲，请减少选择后再试。');
     const items = [];
     let actualLevel = level;
     for (let i = 0; i < unique.length; i += 100) {
       const chunk = unique.slice(i, i + 100);
-      const data = await apiJSON('/api/netease/urls', { method: 'POST', body: { ids: chunk, level }, signal });
+      const body = { ids: chunk, level };
+      if (namesMap) {
+        const names = {};
+        for (const id of chunk) { if (namesMap[id]) names[id] = namesMap[id]; }
+        body.names = names;
+      }
+      const data = await apiJSON('/api/netease/urls', { method: 'POST', body, signal });
       if (data && data.level) actualLevel = data.level;
       if (data && Array.isArray(data.items)) items.push(...data.items);
     }
@@ -733,11 +883,91 @@ export function initNetease() {
     return true;
   }
 
-  async function downloadSelected() {
+  // 下载工具模式批量处理：解析上游 URL 后导出 aria2 清单或弹 IDM 逐个触发面板。
+  async function downloadSelectedWithTool(songs, collName, level, kindOverride) {
+    const kind = kindOverride || getToolKind();
+    setNotice(notice, '正在解析 ' + songs.length + ' 首歌曲的上游链接…', '工具模式');
+    try {
+      const namesMap = {};
+      for (const song of songs) namesMap[song.id] = song.name + ' - ' + (song.artists || '未知歌手');
+      const data = await fetchNeteaseUrls(songs.map((song) => song.id), level, null, namesMap);
+      const byId = new Map((data.items || []).map((item) => [Number(item.id), item]));
+      const folder = safeName(collName, '网易云歌单', 70);
+      const tasks = [];
+      const failed = [];
+      songs.forEach((song, index) => {
+        const item = byId.get(Number(song.id));
+        if (!item || !item.proxyUrl || item.error) { failed.push(song.name); return; }
+        tasks.push(buildNeteaseAriaTask(song, item, index + 1, folder));
+      });
+      if (failed.length) toast(failed.length + ' 首暂无可用音源已跳过', 3000);
+      if (!tasks.length) throw new Error('选中的歌曲都没有可用音源');
+      setNotice(notice, '', '提示');
+      if (kind === 'idm') {
+        openToolModeDialog({
+          kind: 'idm',
+          title: 'IDM 批量处理选中 · ' + songs.length + ' 首',
+          idmUrl: tasks[0].isProxy ? proxyAbsolute(tasks[0].url) : tasks[0].url,
+          idmFilename: tasks[0].out,
+          idmNote: '当前共选中 ' + tasks.length + ' 首可下载歌曲。可点击「导出 aria2 批量清单」改用 aria2 一次批量下载（最稳定、不触发浏览器多文件拦截）；或点击下方「逐个触发原生下载」依次交给 IDM / 浏览器（浏览器首次会询问是否允许下载多个文件）。',
+        });
+        // 额外给 IDM 模式提供“逐个原生触发”和“导出批量清单”双按钮：在面板里动态插入
+        setTimeout(() => {
+          const body = document.getElementById('tool-dialog-body');
+          if (body && !document.getElementById('ne-idm-bulk-extra')) {
+            const box = document.createElement('div');
+            box.id = 'ne-idm-bulk-extra';
+            box.className = 'bs-tool-extra-btns ef-notice';
+            box.setAttribute('data-flag', '批量');
+            box.innerHTML = '<p class="ef-actions"><button class="ef-btn go small" type="button" id="ne-idm-fire-all">逐个触发原生下载（' + tasks.length + ' 首）</button><button class="ef-btn small" type="button" id="ne-idm-export-list">导出这批的 aria2 清单 (.txt)</button></p>';
+            body.appendChild(box);
+            const fireBtn = document.getElementById('ne-idm-fire-all');
+            if (fireBtn) fireBtn.addEventListener('click', () => {
+              fireBtn.disabled = true;
+              let i = 0;
+              const next = () => {
+                if (i >= tasks.length) { toast('已全部发起浏览器原生下载', 2600); return; }
+                const t = tasks[i++];
+                triggerNativeDownload(t.isProxy ? proxyAbsolute(t.url) : t.url, t.out);
+                fireBtn.textContent = '已发起 ' + i + ' / ' + tasks.length + '（浏览器多文件下载请点允许）';
+                setTimeout(next, 900);
+              };
+              next();
+            });
+            const exportBtn = document.getElementById('ne-idm-export-list');
+            if (exportBtn) exportBtn.addEventListener('click', () => {
+              saveTextAsFile(buildAria2ListText(tasks, { dir: folder, referer: 'https://music.163.com/' }), safeName(folder, 'netease') + '-aria2.txt', 'text/plain;charset=utf-8');
+              toast('已导出 aria2 清单', 2200);
+            });
+          }
+        }, 30);
+        return;
+      }
+      openToolModeDialog({
+        kind: 'aria2',
+        title: 'aria2 批量下载 · ' + collName + '（' + tasks.length + ' 首）',
+        tasks,
+        dir: folder,
+        referer: 'https://music.163.com/',
+        filename: safeName(folder, 'netease') + '-aria2.txt',
+        intro: '已优先使用网易云上游直链（配 Referer: https://music.163.com/），避免签名代理链接 2 小时过期；导出格式为“序号-歌名-歌手.ext”。也可通过下方按钮推送到已通过测试的本机 aria2。',
+      });
+    } catch (error) {
+      const msg = error && error.message ? error.message : String(error);
+      setNotice(notice, msg, '批量解析失败');
+      toast('解析选中歌曲链接失败：' + msg, 3200);
+    }
+  }
+  async function downloadSelected(toolKindOverride) {
     const songs = state.tracks.filter((song) => state.selected.has(Number(song.id)));
     if (!songs.length) return;
     if (songs.length > 500) {
       setNotice(notice, '一次最多下载 500 首，请减少勾选后再试。', '数量过多');
+      return;
+    }
+    const mode = getDownloadMode();
+    if (mode === 'native') {
+      toast('兼容模式下无法专辑下载，请先切回默认模式', 4000);
       return;
     }
     const isPlaylist = state.mode === 'playlist';
@@ -747,10 +977,14 @@ export function initNetease() {
     const level = state.level;
     const saveFormat = getNeteaseSaveFormat();
     setNotice(notice, '');
+    if (mode === 'tool') {
+      await downloadSelectedWithTool(songs, collName, level, toolKindOverride);
+      return;
+    }
     await startFilesTask({
       title: '网易云 · ' + collName + '（' + songs.length + ' 首）',
       prepare: async ({ signal }) => {
-        const data = await fetchNeteaseUrls(ids, level, signal);
+        const namesMap = {}; for (const song of songs) namesMap[song.id] = song.name + ' - ' + (song.artists || '未知歌手'); const data = await fetchNeteaseUrls(ids, level, signal, namesMap);
         const byId = new Map((data.items || []).map((item) => [Number(item.id), item]));
         const lyrics = await fetchNeteaseLyrics(ids, signal);
         const files = [];
@@ -783,6 +1017,7 @@ export function initNetease() {
   }
 
   async function zipSelected() {
+    if (getDownloadMode() === 'native') { toast('兼容模式下无法专辑下载，请先切回默认模式', 4000); return; }
     const songs = state.tracks.filter((song) => state.selected.has(Number(song.id)));
     if (!songs.length) return;
     if (songs.length > 500) {
@@ -802,7 +1037,7 @@ export function initNetease() {
       title: '网易云 ZIP · ' + collName + '（' + songs.length + ' 首）',
       filename: folder + '.zip',
       prepare: async ({ signal }) => {
-        const data = await fetchNeteaseUrls(ids, level, signal);
+        const namesMap = {}; for (const song of songs) namesMap[song.id] = song.name + ' - ' + (song.artists || '未知歌手'); const data = await fetchNeteaseUrls(ids, level, signal, namesMap);
         const byId = new Map((data.items || []).map((item) => [Number(item.id), item]));
         const lyrics = includeExtras ? await fetchNeteaseLyrics(ids, signal) : new Map();
         const audioEntries = [];
@@ -1187,9 +1422,11 @@ export function initNetease() {
       if (action === 'select-all') { toggleSelectAll(); return; }
       if (bulk.disabled) return;
       bulk.disabled = true;
-      const job = action === 'zip' ? zipSelected() : downloadSelected();
+      let job;
+      if (action === 'zip' && getDownloadMode() === 'tool') job = downloadSelected('aria2');
+      else job = action === 'zip' ? zipSelected() : downloadSelected();
       job.catch((error) => setNotice(notice, error && error.message ? error.message : String(error), '任务失败'))
-        .finally(() => { bulk.disabled = state.selected.size === 0; });
+        .finally(() => { bulk.disabled = state.selected.size === 0 || getDownloadMode() === 'native'; });
       return;
     }
     const button = event.target.closest('[data-ne-action]');
@@ -1203,7 +1440,10 @@ export function initNetease() {
     else if (button.dataset.neAction === 'download') downloadSong(song, button);
     else if (button.dataset.neAction === 'zip') zipSong(song, button);
     else if (button.dataset.neAction === 'direct') openSongDirect(song, button);
-    else if (button.dataset.neAction === 'pack') addSongToPack(song, button);
+    else if (button.dataset.neAction === 'pack') {
+      if (getDownloadMode() === 'native') { toast('浏览器兼容模式下不支持专辑/打包，正在引导切回', 2600); setNotice(notice, '浏览器兼容模式不支持 ZIP 打包。可在设置中切回默认模式后再加入打包。', '兼容模式'); return; }
+      addSongToPack(song, button);
+    }
   });
 
   result.addEventListener('change', (event) => {
@@ -1339,5 +1579,12 @@ export function initNetease() {
     }
   }
 
+  window.addEventListener('bs-settings-change', (event) => {
+    applyDownloadModeUI();
+    if (state.mode === 'playlist' || state.mode === 'album' || state.mode === 'song') updateSelectionUi();
+    void event;
+  });
+  window.addEventListener('bs-download-mode-change', applyDownloadModeUI);
+  applyDownloadModeUI();
   return { applyConfig };
 }

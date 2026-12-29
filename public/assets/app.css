@@ -1630,3 +1630,58 @@ button.bs-qchip:disabled:hover {
     text-underline-offset: -0.15em;
   }
 }
+
+/* ---------- 下载方式（auto / native / tool）与任务移交 ---------- */
+.bs-dl-mode-settings { margin-top: 1rem; }
+.bs-dl-mode-cards.ef-seg {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.6rem;
+  border: 0;
+  background: transparent;
+}
+.bs-dl-mode-cards.ef-seg label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--ef-line);
+  background: var(--ef-paper);
+  white-space: normal;
+}
+
+.bs-dl-mode-cards.ef-seg label span { display: grid; gap: 0.3rem; }
+.bs-dl-mode-cards.ef-seg label small { font-weight: 400; font-size: 0.8rem; line-height: 1.5; opacity: 0.8; }
+.bs-check-line { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600; cursor: pointer; }
+.bs-tool-pref { display: grid; gap: 0.6rem; padding-top: 0.35rem; border-top: 1px dashed var(--ef-line); opacity: 0.85; }
+.bs-tool-pref.is-active { opacity: 1; }
+.bs-rpc-box { border: 1px dashed var(--ef-line); padding: 0.65rem 0.85rem; background: var(--ef-paper); }
+.bs-rpc-box summary { cursor: pointer; font-weight: 700; }
+.bs-rpc-body { display: grid; gap: 0.6rem; padding-top: 0.7rem; }
+.bs-rpc-body .bs-input, .bs-input { min-height: 2.5rem; padding: 0.4rem 0.65rem; border: 1px solid var(--ef-line); background: var(--ef-bg, transparent); color: inherit; font: inherit; min-width: min(100%, 22rem); }
+
+.bs-mode-banner { margin: 0.75rem 0; }
+.bs-mode-banner-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.85rem; }
+.bs-mode-banner-row strong { color: inherit; }
+.bs-mode-banner-row .ef-btn { margin-left: auto; }
+
+.bs-native-reason { margin-bottom: 0.6rem; }
+.bs-native-proscons { margin: 0 0 0.75rem; padding-left: 1.2rem; display: grid; gap: 0.4rem; line-height: 1.55; }
+.bs-native-warn { padding: 0.65rem 0.8rem; margin: 0 0 0.8rem; background: var(--ef-signal-soft, rgba(232, 196, 18, 0.16)); border-left: 4px solid var(--ef-signal); font-size: 1rem; }
+.bs-native-actions { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.8rem; }
+
+.bs-tool-desc { line-height: 1.6; margin-bottom: 0.6rem; white-space: pre-line; }
+.bs-tool-list { list-style: none; margin: 0.6rem 0; padding: 0; max-height: 15rem; overflow: auto; display: grid; gap: 0.3rem; font-size: 0.9rem; }
+.bs-tool-list li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0.5rem; border-bottom: 1px dashed var(--ef-line); }
+.bs-tool-actions { display: grid; gap: 0.6rem; margin: 0.75rem 0; }
+.bs-tool-rpc-box { padding: 0.6rem 0.75rem; border: 1px solid var(--ef-line); display: grid; gap: 0.35rem; }
+.bs-tool-rpc-box p { margin: 0; }
+.bs-tool-ffmpeg { margin-top: 0.75rem; }
+.bs-code-line { display: block; padding: 0.5rem 0.65rem; margin: 0.4rem 0; font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; background: rgba(127, 127, 127, 0.12); }
+.bs-tool-status { min-height: 1.3em; margin-top: 0.5rem; }
+.bs-tool-extra-btns { margin-top: 0.75rem; }
+
+.bs-task-handoff-acts { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.bs-handoff-note { color: var(--ef-ink-2); margin: 0.3rem 0; }
+.bs-entry-error { color: #d0483e; font-size: 0.8rem; }
+.bs-dl-mode-cards.ef-seg label.is-checked { border-color: var(--ef-signal); box-shadow: inset 0 -3px 0 var(--ef-signal); }

@@ -11,4 +11,14 @@ export interface Env {
   BILI_RELAY_SECRET?: string;
   /** 可选：B 站下载代理 Worker 的专用共享密钥；未设置时沿用 PROXY_SECRET / SESSION_SECRET / ADMIN_PASSWORD。 */
   BILI_PROXY_SECRET?: string;
+  /** 家中解析节点 Tunnel 自定义域（如 https://bili-home-tunnel.example.com，不能用 .workers.dev）。 */
+  HOME_TUNNEL_URL?: string;
+  /** 与家中服务 HOME_HMAC_SECRET 对应的应用层 HMAC 密钥（必填才启用家中回退）。 */
+  HOME_TUNNEL_SECRET?: string;
+  /** Cloudflare Access Service Token Client ID（家中 Tunnel 开了 Access Service Auth 时配置）。 */
+  HOME_ACCESS_CLIENT_ID?: string;
+  /** Cloudflare Access Service Token Client Secret。 */
+  HOME_ACCESS_CLIENT_SECRET?: string;
+  /** 家中回退开关：'false' 强制关闭；未设置或 'true' 时由 settings.bilibili.homeNode.enabled 决定。 */
+  HOME_NODE_ENABLED?: string;
 }

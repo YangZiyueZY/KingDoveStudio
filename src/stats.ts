@@ -7,6 +7,8 @@ export interface StatEvent {
   ms?: number;
   bytes?: number;
   detail?: string;
+  /** 操作关联 ID：串联 recent / 错误 / 反馈时间线。 */
+  opId?: string;
   /** 仅解析/搜索任务：记录用户原始输入与错误信息，供管理后台「检测」页使用。 */
   task?: {
     input?: string;
@@ -33,6 +35,7 @@ export function recordStat(env: Env, ctx: ExecutionContext | undefined, event: S
     ms: Math.max(0, Math.round(event.ms || 0)),
     bytes: Math.max(0, Math.round(event.bytes || 0)),
     detail: (event.detail || '').slice(0, 200),
+    opId: typeof event.opId === 'string' ? event.opId.slice(0, 64) : '',
     ...(taskMeta ? { task: taskMeta } : {}),
   });
   const task = (async () => {
@@ -99,6 +102,52 @@ export interface ClientErrorInput {
   visitor?: string;
   app?: string;
   mode?: string;
+  [key: string]: unknown;
+}
+
+/** 同步批量写入 Stats DO（由路由 await 以获取真实 accepted/dropped 条数），失败返回 null。 */
+export async function submitClientErrors(
+  env: Env,
+  events: ClientErrorInput[],
+  meta?: { rateKey?: string; edgeColo?: string; country?: string },
+): Promise<{ ok: boolean; accepted: number; dropped: number; noise?: number } | null> {
+  try {
+    const stub = env.STATS.get(env.STATS.idFromName('global'));
+    const res = await stub.fetch('https://stats/client-error', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ events, rateKey: meta?.rateKey || '', edgeColo: meta?.edgeColo || '', country: meta?.country || '' }),
+    });
+    if (!res.ok) {
+      await res.text();
+      return null;
+    }
+    const text = await res.text();
+    if (text && text.trim()) {
+      try {
+        const data = JSON.parse(text) as { ok?: boolean; accepted?: number; dropped?: number; noise?: number };
+        if (data && data.ok === true) {
+          return {
+            ok: true,
+            accepted: Math.max(0, Number(data.accepted) || 0),
+            dropped: Math.max(0, Number(data.dropped) || 0),
+            noise: Math.max(0, Number(data.noise) || 0),
+          };
+        }
+      } catch {
+        // 非 JSON 响应走 header 兜底（local-runner 返回 204 + x-telemetry-*）
+      }
+    }
+    const hdrAccepted = Number(res.headers.get('x-telemetry-accepted'));
+    const hdrDropped = Number(res.headers.get('x-telemetry-dropped'));
+    return {
+      ok: true,
+      accepted: Number.isFinite(hdrAccepted) ? hdrAccepted : 0,
+      dropped: Number.isFinite(hdrDropped) ? hdrDropped : 0,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -119,6 +168,7 @@ export function recordClientError(env: Env, ctx: ExecutionContext | undefined, e
     visitor: event.visitor || '',
     app: event.app || '',
     mode: event.mode || '',
+    ...(event as Record<string, unknown>),
   });
   const task = (async () => {
     try {

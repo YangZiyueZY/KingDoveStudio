@@ -16,7 +16,9 @@
     "build:seo": "node tools/build-seo.mjs",
     "check:seo": "node tools/check-seo.mjs",
     "check:seo:live": "node tools/check-seo-live.mjs",
-    "check:redirect": "node tools/check-redirect.mjs"
+    "check:redirect": "node tools/check-redirect.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:server": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@audio/decode-flac": "^2.0.0",

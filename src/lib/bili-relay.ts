@@ -19,6 +19,30 @@ function hex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export interface BiliFetchOptions {
+  /** 强制直连上游，不走 relay。 */
+  direct?: boolean;
+  /** relay 自身 infra 失败时是否回退直连一次（默认 true；412 风控绝不回退）。 */
+  directFallback?: boolean;
+  /** 回退直连超时（默认 4000ms）。 */
+  directTimeoutMs?: number;
+}
+
+/** 标记为 relay 基础设施故障的 Response 头。 */
+export function tagRelayInfraFailure(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set('x-bili-relay-error', '1');
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+/** 判断返回的非 2xx 是否为 relay 自身失败（而非上游 B 站返回的业务/风控响应）。 */
+export function isRelayInfraFailure(response: Response): boolean {
+  if (response.headers.get('x-bili-relay-error') === '1') return true;
+  if (response.headers.get('x-bili-relay') === 'edgeone') return false;
+  if (response.status === 412) return false;
+  return response.status === 401 || response.status === 403 || response.status >= 500;
+}
+
 async function signHmac(secret: string, text: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
@@ -50,9 +74,19 @@ export function isRelayTarget(url: string): boolean {
   }
 }
 
-/** B 站上游 GET；命中白名单且配置了 EdgeOne relay 时走中转，否则维持直连。 */
-export async function biliFetch(env: Env, url: string, init: RequestInit = {}, timeoutMs = 20000): Promise<Response> {
-  const config = isRelayTarget(url) ? await relayConfig(env) : null;
+/**
+ * B 站上游 GET；命中白名单且配置了 EdgeOne relay 时走中转，否则维持直连。
+ * 仅在 relay 自身 infra 失败（网络异常/超时/无 x-bili-relay: edgeone 的 5xx）时回退一次直连；
+ * 上游返回 412 风控时绝不换直连硬撞。
+ */
+export async function biliFetch(
+  env: Env,
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 6000,
+  options: BiliFetchOptions = {},
+): Promise<Response> {
+  const config = !options.direct && isRelayTarget(url) ? await relayConfig(env) : null;
   if (!config) return fetchUpstream(url, init, timeoutMs);
   const source = new Headers(init.headers);
   const ts = String(Date.now());
@@ -69,7 +103,25 @@ export async function biliFetch(env: Env, url: string, init: RequestInit = {}, t
   };
   const cookie = source.get('cookie');
   if (cookie) headers['x-bili-cookie'] = cookie;
-  return fetchUpstream(config.url + RELAY_PATH, { method: 'GET', headers, redirect: 'follow' }, timeoutMs + 2000);
+
+  const allowDirect = options.directFallback !== false;
+  const directTimeout = options.directTimeoutMs ?? 4000;
+  try {
+    const res = await fetchUpstream(config.url + RELAY_PATH, { method: 'GET', headers, redirect: 'follow' }, timeoutMs);
+    if (isRelayInfraFailure(res)) {
+      if (!allowDirect) return tagRelayInfraFailure(res);
+      if (res.body) await res.body.cancel().catch(() => undefined);
+      return await fetchUpstream(url, init, directTimeout);
+    }
+    return res;
+  } catch (error) {
+    if (!allowDirect) throw error;
+    try {
+      return await fetchUpstream(url, init, directTimeout);
+    } catch (directError) {
+      throw directError instanceof Error ? directError : error;
+    }
+  }
 }
 
 /** 读取 EdgeOne relay 回传的最终 URL（短链跳转后）；没有时退回 Response.url。 */

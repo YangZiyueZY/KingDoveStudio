@@ -1,6 +1,7 @@
 import type { Env } from '../env';
 import { fail } from '../lib/http';
 import { isAllowedDirectHost } from '../lib/proxy';
+import { biliDirectAllowedHost, isMcdnHost } from '../lib/bili-direct';
 import { verifyProxyUrl } from '../lib/sign';
 import { getSettings } from '../store';
 import { recordStat } from '../stats';
@@ -23,9 +24,9 @@ function redirectResponse(location: string): Response {
 }
 
 /**
- * /api/dl（GET/HEAD）：网易云下载 302 直连入口。
- * 复用 /api/proxy 的签名（载荷不含 path），只放行 netease 且 download=true 的签名目标。
- * - settings.netease.direct 关闭：302 回 /api/proxy + 原始 query（旧行为，不记 redirect）。
+ * /api/dl（GET/HEAD）：下载 302 直连入口（网易云 + 显式开启的 B 站）。
+ * 复用 /api/proxy 的签名（载荷不含 path），只放行 download=true 的签名目标。
+ * - 对应 direct 开关关闭：302 回 /api/proxy + 原始 query（旧行为，不记 redirect）。
  * - 开启：302 到原始 target.url（不重建 query），GET 成功记 action='redirect'。
  */
 export async function handleDlRoutes(
@@ -41,7 +42,6 @@ export async function handleDlRoutes(
   const started = Date.now();
   const target = await verifyProxyUrl(env, url);
   if (!target) return fail('下载链接无效或已过期', 403, 'bad_signature');
-  if (target.service !== 'netease') return fail('该服务暂不支持直连下载', 403, 'not_supported');
   if (!target.download) return fail('该链接不支持下载', 403, 'not_download');
   if (target.url.length > MAX_TARGET_URL_LENGTH) return fail('目标地址过长', 403, 'url_too_long');
   if (CONTROL_CHAR_RE.test(target.url)) return fail('目标地址包含非法控制字符', 403, 'bad_target');
@@ -54,12 +54,19 @@ export async function handleDlRoutes(
   if (parsed.protocol !== 'https:') return fail('直连仅支持 https 地址', 403, 'bad_protocol');
   if (parsed.username || parsed.password) return fail('目标地址不允许携带用户信息', 403, 'bad_userinfo');
   if (parsed.port && parsed.port !== '443') return fail('目标地址端口不受支持', 403, 'bad_port');
-  if (!isAllowedDirectHost(parsed.hostname, target.service)) {
+  if (target.service === 'bilibili') {
+    if (!biliDirectAllowedHost(parsed.hostname)) {
+      return fail(`目标域名不在 B 站直连白名单内（${parsed.hostname}）`, 403, 'host_not_allowed');
+    }
+  } else if (!isAllowedDirectHost(parsed.hostname, target.service)) {
     return fail(`目标域名不在直连白名单内（${parsed.hostname}）`, 403, 'host_not_allowed');
   }
 
   const settings = await getSettings(env);
-  if (settings.netease.direct !== true) {
+  const directEnabled = target.service === 'bilibili'
+    ? settings.bilibili.biliDirect === true
+    : settings.netease.direct === true;
+  if (!directEnabled) {
     // 功能关闭：退回原有代理路径，签名与 query 原样保留；此跳转不记 redirect 统计。
     return redirectResponse(`/api/proxy${url.search}`);
   }
@@ -67,12 +74,12 @@ export async function handleDlRoutes(
   if (request.method === 'GET') {
     // 302 发出即记一次 redirect（bytes=0）；HEAD 不记，失败分支也不记。
     recordStat(env, ctx, {
-      service: 'netease',
+      service: target.service,
       action: 'redirect',
       ok: true,
       ms: Date.now() - started,
       bytes: 0,
-      detail: `${target.kind}:${parsed.hostname}`,
+      detail: `${target.kind}:${parsed.hostname}${target.service === 'bilibili' && isMcdnHost(parsed.hostname) ? ':mcdn' : ''}`,
     });
   }
   return redirectResponse(target.url);

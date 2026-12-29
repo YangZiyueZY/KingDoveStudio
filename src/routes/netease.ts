@@ -62,6 +62,10 @@ async function captureTaskInput(action: string, request: Request): Promise<strin
  * 统一处理一个公开接口：方法校验 → 执行 → 记录用量（成功/失败都记）→ 统一信封。
  * 失败时直接返回 fail 信封，不把异常抛给 index.ts，便于单测直接调用本模块。
  */
+function urlOpParam(request: Request): string {
+  try { return new URL(request.url).searchParams.get('op') || ''; } catch { return ''; }
+}
+
 async function dispatch(
   action: string,
   methods: string[],
@@ -71,6 +75,8 @@ async function dispatch(
   handler: RouteHandler,
 ): Promise<Response> {
   const started = Date.now();
+  const opHeader = (request.headers.get('x-op-id') || urlOpParam(request) || '').slice(0, 64);
+  const opId = /^[a-zA-Z0-9_-]{1,64}$/.test(opHeader) ? opHeader : '';
   if (!methods.includes(request.method.toUpperCase())) {
     recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: 'method_not_allowed' });
     return fail('请求方法不允许', 405, 'method_not_allowed');
@@ -85,9 +91,12 @@ async function dispatch(
       ok: true,
       ms: Date.now() - started,
       detail: result.detail || '',
+      ...(opId ? { opId } : {}),
       ...(isTask ? { task: { input: taskInput, outcome: result.detail || '' } } : {}),
     });
-    return ok(result.data);
+    const okRes = ok(result.data);
+    if (opId) okRes.headers.set('x-op-id', opId);
+    return okRes;
   } catch (error) {
     const code = error instanceof HttpError ? error.code : 'internal_error';
     // 服务停用是预期内的拒绝，不计入错误统计、最近活动与检测任务。
@@ -99,12 +108,15 @@ async function dispatch(
       ok: false,
       ms: Date.now() - started,
       detail: code,
+      ...(opId ? { opId } : {}),
       ...(isTask ? { task: { input: taskInput, errorCode: code, errorMessage } } : {}),
     });
     if (!(error instanceof HttpError)) {
       console.error('Netease route error', action, error instanceof Error ? error.message : String(error));
     }
-    return errorResponse(error);
+    const errRes = errorResponse(error);
+    if (opId) errRes.headers.set('x-op-id', opId);
+    return errRes;
   }
 }
 
@@ -319,11 +331,37 @@ async function handleUrls(request: Request, env: Env): Promise<HandlerResult> {
   const results = await getNeteaseUrls(env, cookie, ids, level);
   const settings = await getSettings(env);
   const directEnabled = settings.netease.direct === true;
+  // 批量签发 proxyUrl 时尽量使用“歌名-歌手”作为 fn；前端可传 names 映射避免逐个查详情，
+  // 未传 names 且条目自身没有歌名时，少量曲目用 getNeteaseSong 兜底补齐。
+  const rawNames = body.names && typeof body.names === 'object' ? (body.names as Record<string, unknown>) : {};
+  const rawFilenames = body.filenames && typeof body.filenames === 'object' ? (body.filenames as Record<string, unknown>) : {};
+  const needLookup = ids.filter((id) => {
+    const named = str(rawNames[String(id)]) || str(rawFilenames[String(id)]);
+    const found = results.find((r) => r.id === id) as (NeteaseUrlItem & { name?: string; title?: string }) | undefined;
+    return !named && !(found && (found.name || found.title));
+  });
+  const lookedUp = new Map<number, string>();
+  if (needLookup.length > 0 && needLookup.length <= 30) {
+    const songs = await mapLimit(needLookup, 6, async (id) => {
+      try {
+        return await getNeteaseSong(env, cookie, id);
+      } catch {
+        return null;
+      }
+    });
+    for (const song of songs) {
+      if (song && song.name) lookedUp.set(song.id, song.name + (song.artists ? ' - ' + song.artists : ''));
+    }
+  }
   const items = await Promise.all(
-    results.map(async (item: NeteaseUrlItem) => {
+    results.map(async (item: NeteaseUrlItem & { name?: string; artist?: string; title?: string }) => {
       const type = item.type || '';
       const url = item.url || '';
-      const proxyUrl = url ? await signAudioProxy(env, url, buildAudioFilename('', item.id, type)) : '';
+      const fallbackName = item.name
+        ? item.name + (item.artist ? ' - ' + item.artist : '')
+        : (item.title || '');
+      const displayName = str(rawNames[String(item.id)]) || str(rawFilenames[String(item.id)]) || fallbackName || lookedUp.get(item.id) || '';
+      const proxyUrl = url ? await signAudioProxy(env, url, buildAudioFilename(displayName, item.id, type)) : '';
       const entry: Record<string, unknown> = {
         id: item.id,
         url,

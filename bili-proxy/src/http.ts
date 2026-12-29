@@ -1,4 +1,4 @@
-export const CORS_EXPOSE_HEADERS = 'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition';
+export const CORS_EXPOSE_HEADERS = 'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition, X-Upstream-Status, X-Upstream-Host, X-Op-Id';
 
 export function applyCors(headers: Headers): void {
   headers.set('access-control-allow-origin', '*');

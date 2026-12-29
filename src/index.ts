@@ -9,6 +9,9 @@ import { handleBilibiliRoutes } from './routes/bilibili';
 import { handleVisitRoutes } from './routes/visit';
 import { handleInternalRoutes } from './routes/internal';
 import { handleClientErrorRoutes } from './routes/client-errors';
+import { handleFeedbackRoutes } from './routes/feedback';
+import { handleDiagRoutes } from './routes/diag';
+import { runHomeScheduledCheck } from './lib/home-resolver';
 
 export { Stats } from './durable/stats';
 
@@ -46,12 +49,13 @@ export default {
               bilibili: {
                 enabled: settings.bilibili.enabled,
                 defaultQn: settings.bilibili.defaultQn,
+                biliDirect: settings.bilibili.biliDirect === true,
               },
             },
           }, { headers: { 'cache-control': 'no-store' } });
         }
 
-        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes, handleClientErrorRoutes];
+        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes, handleClientErrorRoutes, handleFeedbackRoutes, handleDiagRoutes];
         for (const handler of handlers) {
           const response = await handler(request, env, ctx, url);
           if (response) return response;
@@ -74,5 +78,9 @@ export default {
       console.error('Asset error', path, error);
       return new Response('Not found', { status: 404 });
     }
+  },
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runHomeScheduledCheck(env));
+    void controller;
   },
 } satisfies ExportedHandler<Env>;

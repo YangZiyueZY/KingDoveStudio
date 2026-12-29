@@ -1,0 +1,26 @@
+[Unit]
+Description=BetterStudio Home Bilibili Resolver Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按实际部署用户与目录修改下面两行（不要用 root 跑）：
+# User=kingdove
+# Group=kingdove
+WorkingDirectory=/opt/betterstudio-home
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/betterstudio-home/env
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# Cookie 文件默认位于 WorkingDirectory 下（只需读），如需写入可自行放宽：
+ProtectHome=read-only
+ReadWritePaths=/opt/betterstudio-home
+
+[Install]
+WantedBy=multi-user.target

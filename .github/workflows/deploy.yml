@@ -31,6 +31,8 @@ jobs:
         run: npm run build:client
       - name: Check client compatibility
         run: npm run check:client
+      - name: Run unit and integration tests
+        run: npm test
       - name: Build SEO artifacts
         run: npm run build:seo
       - name: Check SEO artifacts are committed

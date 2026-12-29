@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KingDove 下载助手</title>
+<style>body{font-family:system-ui,sans-serif;width:320px;padding:14px;margin:0;background:#f5f4ef;color:#1d232b;font-size:13px}h1{font-size:15px;margin:0 0 8px}code{background:#e8e6df;padding:1px 4px;border-radius:3px}.card{background:#fff;border:1px solid #d8d5cc;border-radius:6px;padding:10px;margin-bottom:8px}button{width:100%;padding:7px;border:1px solid #1d232b;background:#1d232b;color:#fff;border-radius:4px;cursor:pointer}pre{white-space:pre-wrap;word-break:break-all;font-size:11px;color:#445;margin:6px 0 0}</style>
+</head><body>
+<h1>KingDove Studio 下载助手</h1>
+<div class="card"><strong>状态：已启用</strong><br>支持从 <code>studio.sumuxi.cfd</code> 接收下载任务并临时补 Referer，也可代推本机 aria2（127.0.0.1）。</div>
+<div class="card">权限与安全说明：本插件不读取网页 Cookie，不绕过大会员/版权/地域限制。DNR 改头规则仅对插件发起的具体下载临时生效，下载结束自动清除。</div>
+<button id="check">测试本机 aria2 RPC 连通</button><pre id="out">先在 Service Worker 控制台执行 chrome.storage.local.set({ kdRpcSecret: "你的密钥" }) 后点此测试</pre>
+<script src="popup.js"></script></body></html>

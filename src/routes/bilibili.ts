@@ -4,8 +4,18 @@ import { BILI_QUALITY_SHORT } from '../types';
 import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
 import { signBiliProxyTargets } from '../lib/bili-proxy';
 import type { BiliProxyTarget } from '../lib/bili-proxy';
+import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
 import { recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
+import { BiliUpstreamError, isBiliStructuredError } from '../services/bilibili';
+import {
+  callHomePlayinfo,
+  callHomeResolve,
+  isCookieModeCoolingDown,
+  isHomeConfigured,
+  isHomeHealthy,
+} from '../lib/home-resolver';
+import type { HomeCookieMode } from '../lib/home-resolver';
 import {
   biliCollection,
   biliDanmaku,
@@ -59,6 +69,10 @@ async function captureTaskInput(action: string, request: Request): Promise<strin
  * 统一处理一个公开接口：方法校验 → 服务开关 → 执行 → 记录用量（成功/失败都记）→ 统一信封。
  * 失败时直接返回 fail 信封，便于单测直接调用本模块。
  */
+function urlOpParam(request: Request): string {
+  try { return new URL(request.url).searchParams.get('op') || ''; } catch { return ''; }
+}
+
 async function dispatch(
   action: string,
   methods: string[],
@@ -68,6 +82,8 @@ async function dispatch(
   handler: RouteHandler,
 ): Promise<Response> {
   const started = Date.now();
+  const opHeader = (request.headers.get('x-op-id') || urlOpParam(request) || '').slice(0, 64);
+  const opId = /^[a-zA-Z0-9_-]{1,64}$/.test(opHeader) ? opHeader : '';
   if (!methods.includes(request.method.toUpperCase())) {
     recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: 'method_not_allowed' });
     return fail('请求方法不允许', 405, 'method_not_allowed');
@@ -86,9 +102,12 @@ async function dispatch(
       ok: true,
       ms: Date.now() - started,
       detail: result.detail || '',
+      ...(opId ? { opId } : {}),
       ...(isTask ? { task: { input: taskInput, outcome: result.detail || '' } } : {}),
     });
-    return ok(result.data);
+    const okRes = ok(result.data);
+    if (opId) okRes.headers.set('x-op-id', opId);
+    return okRes;
   } catch (error) {
     const code = error instanceof HttpError ? error.code : 'internal_error';
     // 服务停用是预期内的拒绝，不计入错误统计、最近活动与检测任务。
@@ -99,13 +118,28 @@ async function dispatch(
       action,
       ok: false,
       ms: Date.now() - started,
-      detail: code,
+      detail: isBiliStructuredError(error)
+        ? (error.kind + (error.biliCode ? ':' + error.biliCode : ''))
+        : code,
+      ...(opId ? { opId } : {}),
       ...(isTask ? { task: { input: taskInput, errorCode: code, errorMessage } } : {}),
     });
     if (!(error instanceof HttpError)) {
       console.error('Bilibili route error', action, error instanceof Error ? error.message : String(error));
     }
-    return errorResponse(error);
+    const response = errorResponse(error);
+    if (opId) response.headers.set('x-op-id', opId);
+    if (error instanceof HttpError || isBiliStructuredError(error)) {
+      const headers = new Headers(response.headers);
+      const biliCode = (error as { biliCode?: number }).biliCode;
+      const kind = (error as { kind?: string }).kind;
+      const homeFailed = (error as { homeFailed?: string }).homeFailed;
+      if (homeFailed) headers.set('x-home-fallback', homeFailed);
+      headers.set('x-biz-code', biliCode ? String(biliCode) : (headers.get('x-biz-code') || ''));
+      if (kind) headers.set('x-error-kind', kind);
+      return new Response(response.body, { status: response.status, headers });
+    }
+    return response;
   }
 }
 
@@ -128,14 +162,85 @@ function parseOptionalId(raw: unknown, label: string): number | undefined {
 
 // ===== 接口实现 ===== //
 
-async function handleResolve(request: Request, env: Env): Promise<HandlerResult> {
+function errorKindOf(error: unknown): string {
+  return (error && typeof error === 'object' && typeof (error as { kind?: unknown }).kind === 'string')
+    ? (error as { kind: string }).kind
+    : '';
+}
+
+function isHomeFallbackEnabled(env: Env, settings: Settings): boolean {
+  if (!isHomeConfigured(env)) return false;
+  if (settings.bilibili.homeNode && settings.bilibili.homeNode.enabled === false) return false;
+  return true;
+}
+
+/**
+ * 家中回退尝试策略（绝不转发主站 Cookie，只传 cookieMode）：
+ * - region / infra：先 'vip'（家中小号大会员），失败再试一次 'guest'；
+ * - risk / auth：只用 'guest' 尝试一次（家中独立游客 buvid，主站海外 IP 风控换家宽常可恢复）；
+ * - bad_param：不回退。
+ * 全部失败时把失败摘要挂回原海外错误 homeFailed，并抛出【海外原始错误】。
+ */
+async function runWithHomeFallback<T>(
+  env: Env,
+  settings: Settings,
+  originalError: unknown,
+  runner: (mode: HomeCookieMode) => Promise<T>,
+): Promise<{ value: T } | null> {
+  if (!isHomeFallbackEnabled(env, settings)) return null;
+  const kind = errorKindOf(originalError);
+  let plan: HomeCookieMode[] = [];
+  if (kind === 'region' || kind === 'infra') plan = ['vip', 'guest'];
+  else if (kind === 'risk' || kind === 'auth') plan = ['guest'];
+  else return null;
+
+  const healthy = await isHomeHealthy(env);
+  if (!healthy) return null;
+
+  const homeNotes: string[] = [];
+  for (const mode of plan) {
+    if (await isCookieModeCoolingDown(env, mode)) {
+      homeNotes.push(mode + ':cooldown');
+      continue;
+    }
+    try {
+      const value = await runner(mode);
+      return { value };
+    } catch (homeError) {
+      const homeKind = errorKindOf(homeError) || 'error';
+      homeNotes.push(mode + ':' + homeKind);
+      // region 或权限类失败才值得换下一个模式；infra / 熔断失败直接停止剩余尝试
+      if (homeKind === 'infra') break;
+      if (plan.length === 2 && homeKind !== 'region' && homeKind !== 'auth' && homeKind !== 'biz' && homeKind !== 'risk') break;
+    }
+  }
+  if (homeNotes.length && originalError && typeof originalError === 'object') {
+    (originalError as { homeFailed?: string }).homeFailed = ('home_failed:' + homeNotes.join(',')).slice(0, 120);
+  }
+  return null;
+}
+
+async function handleResolve(request: Request, env: Env, settings: Settings): Promise<HandlerResult> {
   const body = await readJson<Record<string, unknown>>(request);
   const source = (str(body.source) || str(body.url)).slice(0, 2000);
   if (!source) throw new HttpError('请输入视频链接或 BV 号', 400, 'bad_source');
   const cookie = await getDefaultCookie(env, SERVICE);
-  const detail = await biliResolve(env, cookie, source);
+  let detail: any;
+  let viaHome = false;
+  try {
+    detail = await biliResolve(env, cookie, source);
+  } catch (error) {
+    const fallback = await runWithHomeFallback(env, settings, error, (mode) =>
+      callHomeResolve(env, { source, cookieMode: mode }));
+    if (!fallback) throw error;
+    detail = fallback.value;
+    viaHome = true;
+  }
   const ident = str(detail?.bvid) || (detail?.season_id ? `season:${detail.season_id}` : '');
-  return { data: detail, detail: 'kind:' + str(detail?.kind || 'unknown') + (ident ? ' ' + ident : '') };
+  return {
+    data: viaHome ? { ...detail, resolvedBy: 'home' } : detail,
+    detail: 'kind:' + str(detail?.kind || 'unknown') + (ident ? ' ' + ident : '') + (viaHome ? ' via:home' : ''),
+  };
 }
 
 interface PendingProxy {
@@ -145,6 +250,9 @@ interface PendingProxy {
 
 /** 给 DASH 每个流和 durl 每项补 proxyUrl；视频流额外补 qualityShort。 */
 async function attachPlayProxy(env: Env, settings: Settings, play: any, base: string): Promise<void> {
+  const biliDirect = settings.bilibili.biliDirect === true;
+  const directSetters: Array<(url: string) => void> = [];
+  const settersTargets: BiliProxyTarget[] = [];
   const dash = play?.dash;
   const pending: PendingProxy[] = [];
   const groups: { key: 'video' | 'audio' | 'dolby' | 'flac'; kind: 'video' | 'audio' }[] = [
@@ -172,10 +280,16 @@ async function attachPlayProxy(env: Env, settings: Settings, play: any, base: st
             download: true,
             backups: Array.isArray(stream.backupUrls) ? stream.backupUrls : [],
           },
-          assign: (proxyUrl) => { stream.proxyUrl = proxyUrl; },
+          assign: (proxyUrl) => {
+            stream.proxyUrl = proxyUrl;
+            stream.directUrl = '';
+          },
         });
+        directSetters.push((url) => { stream.directUrl = url; });
+        settersTargets.push(pending[pending.length - 1].target);
       } else {
         stream.proxyUrl = '';
+        stream.directUrl = '';
       }
     }
   }
@@ -193,15 +307,35 @@ async function attachPlayProxy(env: Env, settings: Settings, play: any, base: st
           download: true,
           backups: Array.isArray(entry.backupUrls) ? entry.backupUrls : [],
         },
-        assign: (proxyUrl) => { entry.proxyUrl = proxyUrl; },
+        assign: (proxyUrl) => {
+          entry.proxyUrl = proxyUrl;
+          entry.directUrl = '';
+        },
       });
+      directSetters.push((url) => { entry.directUrl = url; });
+      settersTargets.push(pending[pending.length - 1].target);
     } else {
       entry.proxyUrl = '';
+      entry.directUrl = '';
     }
   }
   if (pending.length === 0) return;
-  const urls = await signBiliProxyTargets(env, settings.bilibili.proxyUrl, pending.map((entry) => entry.target));
+  let urls: string[];
+  try {
+    urls = await signBiliProxyTargets(env, settings.bilibili.proxyUrl, pending.map((entry) => entry.target));
+  } catch (error) {
+    // 独立下载代理签发失败不应让整个 playinfo 失败；退回本站签名
+    urls = await Promise.all(pending.map((entry) => signProxyUrl(env, { ...entry.target, service: 'bilibili' })));
+  }
   pending.forEach((entry, index) => entry.assign(urls[index] || ''));
+  if (biliDirect) {
+    // directUrl 必须是本站 /api/proxy 签名的换路径版本，确保 /api/dl 能验签通过
+    const directs = await Promise.all(settersTargets.map(async (target) => {
+      const local = await signProxyUrl(env, { ...target, service: 'bilibili' });
+      return directUrlFromProxyUrl(local);
+    }));
+    directSetters.forEach((set, index) => set(directs[index] || ''));
+  }
 }
 
 async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<HandlerResult> {
@@ -217,7 +351,7 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
   if (formatRaw !== 'dash' && formatRaw !== 'mp4') {
     throw new HttpError('format 只支持 dash 或 mp4', 400, 'bad_request');
   }
-  const format = formatRaw;
+  const format: 'dash' | 'mp4' = formatRaw;
 
   let qn: number;
   const qnText = str(q.get('qn'));
@@ -230,7 +364,7 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
 
   const title = str(q.get('title')).slice(0, 200);
   const cookie = await getDefaultCookie(env, SERVICE);
-  const play = await biliPlayinfo(env, cookie, {
+  const playParams = {
     bvid: bvid || undefined,
     cid,
     qn,
@@ -238,7 +372,18 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
     ep_id: epId,
     format,
     title,
-  });
+  };
+  let play: any;
+  let viaHome = false;
+  try {
+    play = await biliPlayinfo(env, cookie, playParams);
+  } catch (error) {
+    const fallback = await runWithHomeFallback(env, settings, error, (mode) =>
+      callHomePlayinfo(env, { params: playParams, cookieMode: mode }));
+    if (!fallback) throw error;
+    play = fallback.value;
+    viaHome = true;
+  }
 
   // title 只用于文件名，必须 sanitizeFilename。
   const base = sanitizeFilename(title || bvid || `bilibili_${cid}`, `bilibili_${cid}`);
@@ -249,9 +394,10 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
   if (videoCount + audioCount + durlCount === 0) {
     console.warn('bilibili playinfo returned no streams', { bvid, cid, kind, qn, format });
   }
+  if (viaHome) play.resolvedBy = 'home';
   return {
     data: play,
-    detail: `cid:${cid} bvid:${bvid || '-'} qn:${play?.qn ?? qn} format:${format} streams:${videoCount}/${audioCount}/${durlCount}`,
+    detail: `cid:${cid} bvid:${bvid || '-'} qn:${play?.qn ?? qn} format:${format} streams:${videoCount}/${audioCount}/${durlCount}${viaHome ? ' via:home' : ''}`,
   };
 }
 
@@ -347,7 +493,7 @@ export async function handleBilibiliRoutes(
 
   switch (path) {
     case '/api/bilibili/resolve':
-      return dispatch('resolve', ['POST'], request, env, ctx, () => handleResolve(request, env));
+      return dispatch('resolve', ['POST'], request, env, ctx, (settings) => handleResolve(request, env, settings));
     case '/api/bilibili/playinfo':
       return dispatch('playinfo', ['GET'], request, env, ctx, (settings) => handlePlayinfo(env, settings, url));
     case '/api/bilibili/search':

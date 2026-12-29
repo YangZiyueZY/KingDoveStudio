@@ -46,7 +46,7 @@
        主视觉：顶部服务与任务总览读板 + 网易云 / B 站双控制台；页面类型：控制台。 -->
   <!-- 兼容垫片与错误上报：尽早加载，保证旧 WebView 上也能捕获模块解析错误与运行时异常。 -->
   <script src="/assets/js/polyfills.js"></script>
-  <script src="/assets/js/boot.js"></script>
+  <script src="/assets/js/boot.js?v=2"></script>
   <script src="/assets/endfield/variant.js"></script>
   <link rel="stylesheet" href="/assets/endfield/fonts.css" />
   <link rel="stylesheet" href="/assets/endfield/endfield.css" />
@@ -323,6 +323,7 @@
     <div id="view-pack" class="bs-view" hidden>
       <section class="ef-panel bs-pack" aria-labelledby="pack-title">
         <h2 id="pack-title"><span class="ef-pair"><span class="ef-eyebrow">Package</span><span>打包清单</span></span><span class="ef-field" id="pack-summary">空</span></h2>
+        <p class="ef-notice" id="pack-mode-note" data-flag="模式提示" hidden>浏览器兼容模式下无法专辑下载或 ZIP 打包。<button class="ef-btn small" type="button" data-action="switch-auto-mode">切回默认模式</button></p>
         <p class="ef-empty" id="pack-empty">打包清单是空的。在网易云或 B 站的结果里点「加入打包」，把要保存的内容收进来，再回到这里一次打成 ZIP。</p>
         <ul class="ef-rows bs-pack-list" id="pack-list" hidden></ul>
         <div class="bs-pack-foot" id="pack-foot" hidden>
@@ -331,7 +332,7 @@
             <button class="ef-btn go" type="button" id="pack-zip">ZIP 打包下载</button>
             <button class="ef-btn" type="button" id="pack-clear">清空清单</button>
           </p>
-          <p class="ef-field bs-hint">打包在浏览器内完成：支持直接保存文件的浏览器（Chrome / Edge）会先让你选保存位置并边下边写入；其余浏览器先在内存中生成 ZIP 再下载，超过 1.5GB 可能失败。网易云音频条目优先 302 直连（浏览器直接读取上游 CDN），直连失败或返回异常时自动回退 /api/proxy；封面仍经 /api/img。B 站条目仍经 /api/proxy（Worker 转发）读取。</p>
+          <p class="ef-field bs-hint">打包在浏览器内完成：支持直接保存文件的浏览器（Chrome / Edge）会先让你选保存位置并边下边写入；其余浏览器先在内存中生成 ZIP 再下载，超过 1.5GB 可能失败。网易云音频条目优先 302 直连（浏览器直接读取上游 CDN），直连失败或返回异常时自动回退 /api/proxy；封面仍经 /api/img。B 站条目仍经 /api/proxy（Worker 转发）读取。注意：开启浏览器兼容模式后无法专辑下载与 ZIP 打包；若打包前链接已超过 2 小时有效期会自动尝试重新签名，失败时请移除过期条目重新加入。</p>
           <p class="ef-notice" id="pack-notice" data-flag="提示" role="status" hidden></p>
         </div>
       </section>
@@ -360,6 +361,55 @@
         <p class="ef-field bs-hint">默认「原始格式」不转换。选择其他格式后，单曲「转发下载」和「逐文件下载选中」会在浏览器内解码并重新编码到所选格式。源文件已经是目标格式时会直接保存，不重复编码。ZIP 打包和「加入打包」仍保持原始格式。网易云下载音频优先 302 直连、失败自动回退 /api/proxy；试听仍走代理。</p>
         <p class="ef-field bs-hint">输出规格：MP3 320 kbps / FLAC 24-bit / WAV 24-bit PCM。MP3、FLAC 会写入标题、歌手、专辑、歌词与封面；WAV 不写入标签。首次转换会加载本地转换组件，文件较大或在移动端时可能需要等待。</p>
       </section>
+
+      <section class="ef-panel bs-settings bs-dl-mode-settings" aria-labelledby="set-dl-mode-title">
+        <h2 id="set-dl-mode-title"><span class="ef-pair"><span class="ef-eyebrow">Download Mode</span><span>下载方式</span></span><span class="ef-field">auto / native / tool</span></h2>
+        <p class="ef-field">选择单曲与视频保存到本机的方式。三种方式互不影响解析结果；设置只保存在当前浏览器。</p>
+        <div class="bs-dl-mode-cards ef-seg" role="radiogroup" aria-label="下载方式">
+          <label><input type="radio" name="set-download-mode" id="set-dl-mode-auto" value="auto" checked /><span><b>默认模式</b><small>内置下载进度、格式转换、歌词封面标签、专辑/ZIP 与 B 站 DASH 合并</small></span></label>
+          <label><input type="radio" name="set-download-mode" id="set-dl-mode-native" value="native" /><span><b>浏览器兼容模式</b><small>原生下载（浏览器自带功能接管）。严格不支持专辑/歌单批量与 ZIP 打包</small></span></label>
+          <label><input type="radio" name="set-download-mode" id="set-dl-mode-tool" value="tool" /><span><b>下载工具模式</b><small>交给 IDM 接管原生下载，或导出 aria2 清单/命令与推送本机 aria2</small></span></label>
+        </div>
+        <p class="bs-settings-status" id="set-download-mode-status" role="status" aria-live="polite"></p>
+        <p class="ef-field bs-hint"><strong>开启兼容模式后无法专辑下载</strong>，也会关闭 ZIP 打包入口；单曲仅保存原始音源（不进行格式转换与歌词封面写入）；B 站仅支持单文件/单分段 MP4（DASH 高清多流需切回默认模式合并或转下载工具模式，不擅自降到 720P）。网易云原生下载默认走本站签名 proxyUrl（含中文文件名与 Referer）。</p>
+        <div class="bs-setting-row">
+          <label class="bs-check-line"><input type="checkbox" id="set-download-ask-fallback" checked /> 默认下载失败时询问开启兼容模式</label>
+          <span class="ef-field">（仅在文件保存能力缺失、磁盘配额或写入权限等原生可解决问题时询问；网络/签名/转码失败不弹）</span>
+        </div>
+        <div class="bs-setting-row" id="set-native-302-row">
+          <label class="bs-check-line"><input type="checkbox" id="set-native-302" /> 网易云原生优先 302 直连省流（仅原生兼容模式生效）</label>
+          <span class="ef-field">开启且存在 directUrl 时浏览器直连上游 CDN；否则仍走 /api/proxy 代理链接</span>
+        </div>
+        <div class="bs-tool-pref" id="set-tool-options">
+          <span class="ef-field">下载工具偏好（下载工具模式生效）</span>
+          <div class="ef-seg" role="radiogroup" aria-label="下载工具类型">
+            <label><input type="radio" name="set-tool-kind" value="idm" checked /><span>IDM 扩展接管</span></label>
+            <label><input type="radio" name="set-tool-kind" value="aria2" /><span>aria2 清单 / 命令 / RPC</span></label>
+          </div>
+          <p class="ef-field bs-hint">IDM 方案依赖官方「IDM Integration Module」浏览器扩展接管本站 /api/proxy 原生 attachment 下载（官方说明：<a href="https://www.internetdownloadmanager.com/support/chrome_integration.html" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">IDM 官方集成教程</a>）。aria2 方案提供 .txt 批量清单、aria2c 命令与 AriaNg 导入 JSON，自动附带 Referer 与 User-Agent。</p>
+        </div>
+        <details class="bs-rpc-box" id="set-aria2-rpc-box">
+          <summary>高级实验区：直连本机 aria2 RPC（实验）</summary>
+          <div class="bs-rpc-body">
+            <div class="bs-setting-row">
+              <label class="bs-check-line"><input type="checkbox" id="set-aria2-rpc-enabled" /> 启用直连本机 aria2 RPC</label>
+              <span class="ef-field">密钥仅存 localStorage 本机，不上传本站服务器</span>
+            </div>
+            <div class="bs-setting-row">
+              <label class="ef-field" for="set-aria2-rpc-url">RPC 地址</label>
+              <input type="text" id="set-aria2-rpc-url" class="bs-input" value="ws://127.0.0.1:6800/jsonrpc" spellcheck="false" />
+            </div>
+            <div class="bs-setting-row">
+              <label class="ef-field" for="set-aria2-rpc-secret">rpc-secret 密钥</label>
+              <input type="password" id="set-aria2-rpc-secret" class="bs-input" autocomplete="off" placeholder="与 aria2c --rpc-secret 一致" />
+              <button class="ef-btn small go" type="button" id="set-aria2-rpc-test">测试连接</button>
+            </div>
+            <p class="bs-settings-status" id="set-aria2-rpc-status" role="status" aria-live="polite"></p>
+            <p class="ef-field bs-hint">排障提示：本机需运行 <code>aria2c --enable-rpc --rpc-listen-port=6800 --rpc-secret=你的密钥</code>（测试连接发送 aria2.getVersion，超时 4 秒）。若本站为 HTTPS 导致浏览器拦截 ws:// 混合内容，或扩展拦截 WebSocket，请改用 AriaNg 或「导出 aria2 清单」。切勿在未设 rpc-secret 的情况下开启 --rpc-allow-origin-all。测试通过后，可在「下载工具模式」的任务面板中分批推送任务到本机 aria2。</p>
+          </div>
+        </details>
+      </section>
+
     </div>
   </main>
 
@@ -419,6 +469,27 @@
       <p id="link-dialog-desc">直链不经过本站代理，可能受上游限制而失效；失败时请改用转发下载。</p>
       <div id="link-dialog-body"></div>
       <p class="ef-actions"><button class="ef-btn small" type="button" data-close>关闭</button></p>
+    </div>
+  </dialog>
+
+
+  <dialog class="ef-dialog bs-native-dialog" id="native-fallback-dialog" aria-labelledby="native-fallback-title">
+    <div class="ef-panel cut-br">
+      <p class="ef-eyebrow slash">// Fallback</p>
+      <h2 id="native-fallback-title">开启浏览器兼容模式？</h2>
+      <div id="native-fallback-body"></div>
+      <div id="native-fallback-actions">
+        <p class="ef-actions"><button class="ef-btn small" type="button" data-close>暂不开启</button></p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="ef-dialog bs-tool-dialog" id="tool-mode-dialog" aria-labelledby="tool-dialog-title">
+    <div class="ef-panel cut-br">
+      <p class="ef-eyebrow slash">// Download Tool</p>
+      <h2 id="tool-dialog-title">下载工具任务面板</h2>
+      <div id="tool-dialog-body"></div>
+      <p class="ef-actions"><button class="ef-btn small" type="button" data-tool-close data-close>关闭</button></p>
     </div>
   </dialog>
 

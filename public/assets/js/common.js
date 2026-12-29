@@ -4,6 +4,13 @@ import { toast } from '/assets/endfield/fx.js';
 import { markUse } from './visit.js';
 
 export { toast };
+// 透传导出遥测追踪工具（静态 re-export 若 observe.js 尚未就绪会让整图解析失败，因此此处用异步安全封装；
+// 若 observe.js 导出已就绪，调用方也可直接 import { redactUrlString } from './observe.js'）。
+export {
+  createOperation,
+  redactUrlString,
+  getActiveOperationId,
+} from './observe.js';
 
 // 按需加载模块：把动态导入收进运行时字符串，让 Chrome 61-62 这类支持 ES Module、
 // 却还不能解析动态导入的内核也能加载整张模块图；真正调用时才用 new Function 编译，
@@ -52,11 +59,13 @@ export function esc(value) {
 }
 
 export class ApiError extends Error {
-  constructor(message, code = '', status = 0) {
+  constructor(message, code = '', status = 0, extra = {}) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
+    if (extra && extra.upstreamStatus !== undefined) this.upstreamStatus = extra.upstreamStatus;
+    if (extra && extra.opId !== undefined) this.opId = extra.opId;
   }
 }
 
@@ -67,20 +76,43 @@ function tracksToolUse(path) {
 }
 
 // 所有接口都按 { ok, data | error } 信封解析；错误统一抛出可读的 ApiError。
-export async function apiJSON(path, { method = 'GET', body, signal } = {}) {
+// 第 2 参除原有 { method, body, signal } 外，也兼容直接传字符串 opId（或 opId 字段）：
+// 仅同源 /api/ 路径才附带 x-op-id 头，避免泄露追踪标识给外站。
+export async function apiJSON(path, options = {}, legacyOpId) {
+  let opts = options || {};
+  if (typeof opts === 'string') opts = { opId: opts };
+  const { method = 'GET', body, signal } = opts;
+  let opId = legacyOpId || opts.opId || '';
+  if (!opId && opts.headers && opts.headers['x-op-id']) opId = opts.headers['x-op-id'];
+  if (!opId && body && typeof body === 'object' && body.headers && body.headers['x-op-id']) {
+    opId = body.headers['x-op-id'];
+  }
+  if (!opId) {
+    try { opId = getActiveOperationId(); } catch (error) { opId = ''; }
+  }
   const init = { method, headers: { accept: 'application/json' }, credentials: 'same-origin' };
   if (body !== undefined) {
     init.headers['content-type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  let isSameOriginApi = false;
+  try {
+    const u = new URL(String(path || ''), location.origin);
+    isSameOriginApi = u.origin === location.origin && u.pathname.indexOf('/api/') === 0;
+  } catch (error) {
+    isSameOriginApi = String(path || '').indexOf('/api/') === 0;
+  }
+  if (opId && isSameOriginApi) init.headers['x-op-id'] = String(opId).slice(0, 80);
   if (signal) init.signal = signal;
   let response;
   try {
     response = await fetch(path, init);
   } catch (error) {
     if (error && error.name === 'AbortError') throw error;
-    throw new ApiError('网络连接失败，请检查网络后重试', 'network', 0);
+    throw new ApiError('网络连接失败，请检查网络后重试', 'network', 0, { opId });
   }
+  const upstreamHeader = response.headers && response.headers.get ? response.headers.get('x-upstream-status') : '';
+  const upstreamStatus = upstreamHeader && Number.isFinite(Number(upstreamHeader)) ? Number(upstreamHeader) : undefined;
   let payload = null;
   try {
     payload = await response.json();
@@ -90,7 +122,10 @@ export async function apiJSON(path, { method = 'GET', body, signal } = {}) {
   if (!response.ok || !payload || payload.ok !== true) {
     const detail = payload && payload.error;
     const message = (detail && detail.message) || '请求失败（HTTP ' + response.status + '）';
-    throw new ApiError(message, (detail && detail.code) || '', response.status);
+    throw new ApiError(message, (detail && detail.code) || '', response.status, {
+      upstreamStatus,
+      opId: opId || (response.headers && response.headers.get ? (response.headers.get('x-op-id') || '') : ''),
+    });
   }
   // 网易云 / B 站业务接口成功返回即记一次“使用”；埋点失败不影响业务。
   if (tracksToolUse(path)) {
@@ -307,13 +342,19 @@ export function openLinkDialog({ eyebrow = 'Direct link', title = '直链', desc
           '<input class="bs-link-url" type="text" readonly value="' + esc(link.url) + '" aria-label="' + esc((link.label || '直链') + ' 地址') + '" data-link-input />' +
           '<p class="ef-actions">' +
             '<button class="ef-btn small" type="button" data-copy-url="' + esc(link.url) + '">复制直链</button>' +
-            '<a class="ef-btn small" href="' + esc(link.url) + '" target="_blank" rel="noopener noreferrer">打开直链</a>' +
+            '<a class="ef-btn small" href="' + esc(link.url) + '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">打开直链</a>' +
           '</p>' +
         '</div>'
       ).join('');
     }
   }
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') {
+      try { dialog.showModal(); } catch (error) { dialog.setAttribute('open', ''); }
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  }
 }
 
 export function prefersReducedMotion() {

@@ -10,9 +10,15 @@ import { enhanceSelects } from './theme-select.js';
 import { initSettings } from './settings.js';
 import { HOME_VIEW_META } from './seo-meta.js';
 import { initVisitTracking } from './visit.js';
+import { initObserver } from './observe.js';
+import { mountFeedbackUI, openFeedbackDialog } from './telemetry-ui.js';
 
+try { window.__BS_OPEN_FEEDBACK__ = openFeedbackDialog; } catch (error) { /* 忽略全局挂载失败 */ }
+
+try { initObserver({}); } catch (error) { /* 追踪初始化失败不影响主业务 */ }
 wireTheme();
 wireDialogs();
+try { mountFeedbackUI(); } catch (error) { /* 设置页反馈面板挂载失败不阻塞 */ }
 
 // ---------- 公告弹窗 ----------
 

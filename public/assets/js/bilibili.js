@@ -5,8 +5,13 @@ import {
   coverHtml, bindCovers, filenameFromProxy, setNotice, setBusy,
   biliQualityLabel, biliQualityShort, scrollToEl, openLinkDialog, loadModule,
 } from './common.js';
-import { startFileTask, startTextFileTask, startZipTask, subscribeTasks } from './downloads.js';
+import {
+  startFileTask, startTextFileTask, startZipTask, subscribeTasks,
+  triggerNativeDownload, openToolModeDialog, showNativeLimitPrompt,
+} from './downloads.js';
 import { addPackItem } from './pack.js';
+import { getDownloadMode, getToolKind, applyDownloadModeUI } from './settings.js';
+import { createOperation } from './observe.js';
 
 function abortError() {
   try {
@@ -43,6 +48,7 @@ function normalizePlay(raw) {
     baseUrl: s.baseUrl || s.base_url || s.url || '',
     backupUrls: (Array.isArray(s.backupUrls) ? s.backupUrls : (Array.isArray(s.backup_urls) ? s.backup_urls : [])).slice(0, 3),
     proxyUrl: s.proxyUrl || s.proxy_url || '',
+    directUrl: s.directUrl || s.direct_url || '',
     bandwidth: Number(s.bandwidth || 0),
     codecs: s.codecs || '',
     width: Number(s.width || 0),
@@ -72,10 +78,12 @@ function normalizePlay(raw) {
       order: Number(d.order || 0),
       url: d.url || '',
       proxyUrl: d.proxyUrl || d.proxy_url || '',
+      directUrl: d.directUrl || d.direct_url || '',
       size: Number(d.size || 0),
       length: Number(d.length || 0),
     })),
     loggedIn: Boolean(firstDefined(p.loggedIn, p.logged_in)),
+    resolvedBy: p.resolvedBy || '',
     format: p.format || '',
   };
 }
@@ -132,11 +140,11 @@ function dashEntries(play, title, qn) {
   const base = safeName(title, 'bilibili', 80);
   const videoShort = video.qualityShort || biliQualityShort(video.id);
   const videoName = filenameFromProxy(video.proxyUrl) || (base + '_' + videoShort + '.m4s');
-  const entries = [{ name: videoName, url: video.proxyUrl, size: 0 }];
+  const entries = [{ name: videoName, url: video.proxyUrl, directUrl: video.directUrl || '', upstreamUrl: video.baseUrl || '', size: 0 }];
   let audioName = '';
   if (audio) {
     audioName = filenameFromProxy(audio.proxyUrl) || (base + '_audio.m4a');
-    entries.push({ name: audioName, url: audio.proxyUrl, size: 0 });
+    entries.push({ name: audioName, url: audio.proxyUrl, directUrl: audio.directUrl || '', upstreamUrl: audio.baseUrl || '', size: 0 });
   }
   const quality = (play.qualities || []).find((q) => Number(q.qn) === Number(video.id));
   const qLabel = (quality && quality.label) || biliQualityLabel(video.id);
@@ -155,6 +163,8 @@ function mp4Entries(play, title) {
   const entries = durl.map((d, index) => ({
     name: filenameFromProxy(d.proxyUrl) || (base + '_' + qTag + (durl.length > 1 ? '_part' + (index + 1) : '') + '.mp4'),
     url: d.proxyUrl,
+    directUrl: d.directUrl || '',
+    upstreamUrl: d.url || '',
     size: d.size || 0,
   }));
   return {
@@ -178,7 +188,7 @@ function buildVideoPack(built, title, sourceUrl) {
     built.command ? '请在本目录内执行上面的 ffmpeg 命令（命令中的文件名相对本目录）。' : '',
     '添加时间：' + fmtDateTime(new Date()),
   ].filter(Boolean).join('\n');
-  const entries = built.entries.map((entry) => ({ ...entry, name: folder + '/' + entry.name }));
+  const entries = built.entries.map((entry) => Object.assign({}, entry, { name: folder + '/' + entry.name }));
   entries.push({ name: folder + '/说明.txt', text: folderNote });
   const rootNote = [
     '来源：' + (sourceUrl || ''),
@@ -391,7 +401,7 @@ export function initBilibili() {
       (ownerMid ? '<button class="ef-btn small" type="button" data-bi-action="space" data-mid="' + esc(ownerMid) + '">UP 投稿</button>' : '') +
       (detail.url ? '<a class="ef-btn small" href="' + esc(detail.url) + '" target="_blank" rel="noopener noreferrer">B 站原页</a>' : '') +
     '</p>' +
-    '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；选中 1080P 及以上时，会在浏览器内把 DASH 音视频轨合并为 MP4（不重新编码）。文件过大或编码不支持时请用「转发下载 DASH」或「加入打包」。</p>';
+    '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；选中 1080P 及以上时，默认模式会在浏览器内把 DASH 音视频轨合并为 MP4（不重新编码）。浏览器兼容模式仅支持单文件/单分段 MP4 原生下载，不支持 DASH 合并与 ZIP 打包；下载工具模式可导出音视频流清单（附 Referer 与 ffmpeg 合并命令）。</p>';
   }
 
   function renderDetailView(detail) {
@@ -450,6 +460,7 @@ export function initBilibili() {
     result.hidden = false;
     empty.hidden = true;
     bindCovers(result);
+    applyDownloadModeUI();
   }
 
   function renderQualityError() {
@@ -479,7 +490,7 @@ export function initBilibili() {
       '</button>';
     }).join('');
     const actual = list.find((q) => Number(q.qn) === Number(play.qn));
-    if (now) now.textContent = '返回 ' + (play.qualityLabel || (actual && actual.label) || biliQualityLabel(play.qn));
+    if (now) now.textContent = '返回 ' + (play.qualityLabel || (actual && actual.label) || biliQualityLabel(play.qn)) + (play.resolvedBy === 'home' ? ' · 大陆家中节点解析' : '');
   }
 
   function setChipPressed(qn) {
@@ -528,7 +539,7 @@ export function initBilibili() {
     const total = state.collection.items.length;
     countEl.textContent = '已选 ' + state.selected.size + ' / ' + total + ' 个';
     const zipBtn = $('[data-bi-bulk="zip"]', result);
-    if (zipBtn) zipBtn.disabled = state.selected.size === 0;
+    if (zipBtn) { zipBtn.disabled = state.selected.size === 0 || getDownloadMode() === 'native'; if (getDownloadMode() === 'native') zipBtn.title = '浏览器兼容模式下无法专辑下载，请切回默认模式'; else zipBtn.title = ''; }
     const allBtn = $('[data-bi-bulk="select-all"]', result);
     if (allBtn) allBtn.textContent = total > 0 && state.selected.size === total ? '取消全选' : '全选';
   }
@@ -581,6 +592,7 @@ export function initBilibili() {
     empty.hidden = true;
     bindCovers(result);
     updateCollectionUi();
+    applyDownloadModeUI();
   }
 
   function renderCollection(detail) {
@@ -863,7 +875,15 @@ export function initBilibili() {
       if (totalBytes > limitBytes) throw new Error('音视频轨合计 ' + fmtSize(totalBytes) + '，超过浏览器合并建议上限；请改用「转发下载 DASH」或「加入打包」');
       stage('合并 MP4', 0);
       const { remuxToMp4 } = await loadModule('/assets/js/mp4-remux.js');
-      const mp4 = await remuxToMp4({ videoBlob, audioBlob, onProgress: (ratio, label) => stage(label || '合并 MP4', ratio) });
+      let mp4;
+      try {
+        mp4 = await remuxToMp4({ videoBlob, audioBlob, onProgress: (ratio, label) => stage(label || '合并 MP4', ratio) });
+      } catch (remuxError) {
+        const wrapped = new Error('MP4 重封装合并失败：' + (remuxError && remuxError.message ? remuxError.message : String(remuxError)));
+        wrapped.code = 'remux_error';
+        wrapped.phase = 'remux';
+        throw wrapped;
+      }
       stage('保存 MP4', 1);
       const base = safeName(title, 'bilibili', 70);
       const short = ((play.qualities || []).find((q) => Number(q.qn) === actualQn) || {}).short || biliQualityShort(actualQn) || 'video';
@@ -876,7 +896,8 @@ export function initBilibili() {
           const current = all.find((item) => item.id === task.id);
           if (!current || !current.finishedAt) return;
           off();
-          revoke();
+          if (current.saveMode === 'native') setTimeout(revoke, 60000);
+          else revoke();
         });
         setTimeout(revoke, 10 * 60 * 1000);
         setNotice(qualityNote, '已在浏览器内合并为 MP4（' + quality + '，H.264 + AAC，未重新编码）；可在下载任务里查看保存进度。', '完成');
@@ -890,8 +911,116 @@ export function initBilibili() {
     }
   }
 
+  function isBiliDashModeRequested() {
+    return Number(state.qn) > 64;
+  }
+
+  function buildBiliAriaTasksFromBuilt(built, folder) {
+    const cleanDir = safeName(folder || state.fileTitle || 'B站视频', 'B站视频', 70);
+    const referer = 'https://www.bilibili.com/';
+    return (built && built.entries || []).map((entry, i) => {
+      const upstream = entry.upstreamUrl || '';
+      const useUpstream = /^https?:\/\//i.test(upstream);
+      return {
+        url: useUpstream ? upstream : entry.url,
+        out: entry.name,
+        dir: cleanDir,
+        referer,
+        isProxy: !useUpstream,
+      };
+    });
+  }
+
+  // 弹出 DASH / 多流场景在兼容模式下的引导：切回默认合并 或 转下载工具模式
+  function promptBiliDashModeSwitch(message) {
+    showNativeLimitPrompt({
+      title: '高清视频需要多流合并',
+      message: message || '当前清晰度是 B 站 DASH 音视频分离流，浏览器兼容模式不能自动合并为单个 MP4。可切回默认模式合并下载，或切换到下载工具模式导出流给 aria2。',
+      showTool: true,
+    });
+  }
+
+  // tool 模式下导出视频流（+音频流）的 aria2 清单 / 命令
+  async function exportBiliToolMode(kindWanted) {
+    const qn = state.qn;
+    const title = state.fileTitle || 'B站视频';
+    const toolKind = getToolKind();
+    // 先检查缓存或现拉播放流
+    let play = null;
+    let built = null;
+    if (kindWanted === 'dash') {
+      play = await ensureDash(null);
+      built = dashEntries(play, title, qn);
+      if (!built) {
+        const mp4Play = await fetchMp4Play(qn, title, null, { bvid: state.bvid, cid: state.cid, epId: state.epId, kind: state.kind });
+        if (mp4Play) { play = mp4Play; built = mp4Entries(mp4Play, title); }
+      }
+    } else {
+      const mp4Play = await fetchMp4Play(qn, title, null, { bvid: state.bvid, cid: state.cid, epId: state.epId, kind: state.kind });
+      if (mp4Play) { play = mp4Play; built = mp4Entries(mp4Play, title); }
+      if (!built) {
+        // DASH 回退：高清没有 durl 时导出 DASH 流并附 ffmpeg 合并命令
+        play = await ensureDash(null);
+        built = dashEntries(play, title, qn);
+      }
+    }
+    if (!built) throw new Error('没有可用的视频流');
+    if (toolKind === 'idm') {
+      const first = built.entries[0];
+      const targetUrl = first.upstreamUrl || first.url;
+      openToolModeDialog({
+        kind: 'idm',
+        title: 'IDM 下载 B 站视频 · ' + title,
+        idmUrl: targetUrl,
+        idmFilename: first.name,
+        idmNote: 'B 站单文件 MP4（durl）可直接通过浏览器原生 attachment 下载交给 IDM 接管。注意：DASH 视频轨裸直链带 Referer 校验，若 IDM 直接下上游地址报 403，请改用「Worker 转发代理链接」（复制链接）或切换到 aria2 清单（自动附 Referer: https://www.bilibili.com/）。' + (built.note ? '\n' + built.note : ''),
+      });
+      // 额外展示代理链接复制按钮，避免上游 403
+      setTimeout(() => {
+        const body = document.getElementById('tool-dialog-body');
+        if (body && !document.getElementById('bi-idm-proxy-row')) {
+          const div = document.createElement('div');
+          div.id = 'bi-idm-proxy-row';
+          div.className = 'ef-notice';
+          div.setAttribute('data-flag', '防403');
+          const proxyAbs = new URL(first.url, location.origin).href;
+          div.innerHTML = '<p class="ef-field">若上游直链在 IDM 里返回 403（B 站防盗链），请用本站代理链接新建 IDM 任务（不需 Referer）：</p><p class="ef-actions"><button class="ef-btn small" type="button" id="bi-copy-proxy-link">复制本站代理链接</button><button class="ef-btn small" type="button" id="bi-use-proxy-native">用本站代理触发原生下载</button></p>';
+          body.appendChild(div);
+          const cp = document.getElementById('bi-copy-proxy-link');
+          if (cp) cp.addEventListener('click', () => { if (navigator.clipboard) navigator.clipboard.writeText(proxyAbs).then(() => toast('已复制代理链接', 1800)); });
+          const nt = document.getElementById('bi-use-proxy-native');
+          if (nt) nt.addEventListener('click', () => triggerNativeDownload(first.url, first.name));
+        }
+      }, 30);
+      return;
+    }
+    openToolModeDialog({
+      kind: 'aria2',
+      title: 'aria2 下载 B 站视频 · ' + title,
+      tasks: buildBiliAriaTasksFromBuilt(built, title),
+      dir: safeName(title, 'bilibili', 70),
+      referer: 'https://www.bilibili.com/',
+      filename: safeName(title, 'bilibili', 60) + '-aria2.txt',
+      intro: 'B 站流已自动附带 Referer: https://www.bilibili.com/ 与桌面 UA。' + (built.kind === 'dash' ? '当前为 DASH 音视频分离流，下载完成后需用 ffmpeg 合并为 MP4。' : '当前为单文件 MP4 流。'),
+      ffmpegCommand: built.command || '',
+    });
+  }
+
   async function downloadMp4(button) {
+    const mode = getDownloadMode();
     const requestedQn = Number(state.qn) || 0;
+    if (mode === 'native' && requestedQn > 64) {
+      promptBiliDashModeSwitch('当前选择 ' + biliQualityLabel(requestedQn) + '（DASH 高清多流），浏览器兼容模式无法自动合并为单个 MP4。请切回默认模式合并下载，或用下载工具模式导出。');
+      return;
+    }
+    if (mode === 'tool') {
+      setBusy(button, true, '准备工具任务…');
+      setNotice(qualityNote, '');
+      try { await exportBiliToolMode('mp4'); }
+      catch (error) { setNotice(qualityNote, '准备下载工具任务失败：' + (error && error.message ? error.message : String(error)), '工具模式'); }
+      finally { setBusy(button, false); }
+      return;
+    }
     if (requestedQn > 64) {
       await downloadMp4Remux(button);
       return;
@@ -908,7 +1037,9 @@ export function initBilibili() {
       const built = mp4Entries(play, state.fileTitle);
       if (!built) throw new Error('MP4 地址为空');
       if (built.entries.length === 1) {
-        await startFileTask({ title: 'B 站 MP4 · ' + state.fileTitle, filename: built.entries[0].name, url: built.entries[0].url, size: built.entries[0].size });
+        await startFileTask({ title: 'B 站 MP4 · ' + state.fileTitle, filename: built.entries[0].name, url: built.entries[0].url, directUrl: built.entries[0].directUrl || '', size: built.entries[0].size });
+      } else if (mode === 'native') {
+        promptBiliDashModeSwitch('该视频返回了 ' + built.entries.length + ' 个 MP4 分段（durl）。浏览器兼容模式仅支持单分段保存，不支持自动打包多分段；请切回默认模式打包 ZIP，或用下载工具模式批量下载。');
       } else {
         await startZipTask({
           title: 'B 站 MP4 分段 · ' + state.fileTitle,
@@ -937,6 +1068,19 @@ export function initBilibili() {
   }
 
   async function downloadDash(button) {
+    const mode = getDownloadMode();
+    if (mode === 'native') {
+      promptBiliDashModeSwitch('「转发下载 DASH」需要下载并打包音视频分离流，浏览器兼容模式不支持 ZIP 打包与多流合并。可切回默认模式下载，或转下载工具模式导出 DASH 清单。');
+      return;
+    }
+    if (mode === 'tool') {
+      setBusy(button, true, '准备工具任务…');
+      setNotice(qualityNote, '');
+      try { await exportBiliToolMode('dash'); }
+      catch (error) { setNotice(qualityNote, '准备下载工具任务失败：' + (error && error.message ? error.message : String(error)), '工具模式'); }
+      finally { setBusy(button, false); }
+      return;
+    }
     setBusy(button, true, '获取中…');
     setNotice(qualityNote, '');
     const qn = state.qn;
@@ -1061,6 +1205,7 @@ export function initBilibili() {
   }
 
   async function addCurrentToPack(button) {
+    if (getDownloadMode() === 'native') { toast('浏览器兼容模式下不支持加入 ZIP 打包，请先切回默认模式', 3600); return; }
     setBusy(button, true, '加入中…');
     setNotice(qualityNote, '');
     const qn = state.qn;
@@ -1083,6 +1228,7 @@ export function initBilibili() {
         key,
         service: 'bilibili',
         title: title + ' · ' + built.quality,
+        source: { bvid: state.bvid, cid: state.cid, epId: state.epId, kind: state.kind, qn, title, format: built.kind === 'mp4' ? 'mp4' : 'dash' },
         entries: packed.entries,
         note: packed.note,
       });
@@ -1116,17 +1262,18 @@ export function initBilibili() {
     }
     if (!cid) return null;
     const base = { bvid, cid, epId, kind: kind === 'bangumi' ? 'bangumi' : 'video', title };
-    const play = normalizePlay(await fetchPlayinfoRaw({ ...base, qn, format: 'dash' }, signal));
+    const play = normalizePlay(await fetchPlayinfoRaw(Object.assign({}, base, { qn, format: 'dash' }), signal));
     let built = dashEntries(play, title, qn);
     if (!built) {
-      const mp4Play = normalizePlay(await fetchPlayinfoRaw({ ...base, qn, format: 'mp4' }, signal));
+      const mp4Play = normalizePlay(await fetchPlayinfoRaw(Object.assign({}, base, { qn, format: 'mp4' }), signal));
       built = mp4Entries(mp4Play, title);
     }
     if (!built) return null;
-    return { ...built, title, sourceUrl: detail.url || '' };
+    return Object.assign({}, built, { title, sourceUrl: detail.url || '' });
   }
 
   async function packCollectionSelected(button) {
+    if (getDownloadMode() === 'native') { toast('兼容模式下无法专辑下载，请先切回默认模式', 4000); return; }
     const coll = state.collection;
     if (!coll) return;
     const items = coll.items.filter((item) => state.selected.has(item.bvid));
@@ -1150,7 +1297,7 @@ export function initBilibili() {
             const built = await buildPackFromDetail(detail, qn, signal);
             if (!built) { failed.push(item.title || item.bvid); continue; }
             const folder = String(index).padStart(2, '0') + ' - ' + safeName(item.title || item.bvid, item.bvid, 60);
-            for (const entry of built.entries) entries.push({ ...entry, name: folder + '/' + entry.name });
+            for (const entry of built.entries) entries.push(Object.assign({}, entry, { name: folder + '/' + entry.name }));
             entries.push({
               name: folder + '/说明.txt',
               text: [
@@ -1325,6 +1472,7 @@ export function initBilibili() {
         key,
         service: 'bilibili',
         title: built.title + ' · ' + built.quality,
+        source: { bvid: detail.bvid || '', cid: detail.cid || (detail.pages && detail.pages[0] && detail.pages[0].cid) || 0, epId: detail.ep_id || 0, kind: detail.kind, qn, format: built.kind === 'mp4' ? 'mp4' : 'dash' },
         entries: packed.entries,
         note: packed.note,
       });
@@ -1638,5 +1786,8 @@ export function initBilibili() {
   playerPanel.hidden = true;
   if (defaultQnEl) defaultQnEl.textContent = '默认 ' + biliQualityLabel(state.qn);
 
+  window.addEventListener('bs-settings-change', applyDownloadModeUI);
+  window.addEventListener('bs-download-mode-change', applyDownloadModeUI);
+  applyDownloadModeUI();
   return { applyConfig };
 }

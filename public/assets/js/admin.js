@@ -37,7 +37,7 @@ const SERVICE_LABEL = { netease: '网易云', bilibili: 'B 站', proxy: '代理'
 const ACCOUNT_LABEL = { netease: '网易云', bilibili: 'B 站' };
 const ACCOUNT_SP = { netease: '网易云', bilibili: ' B 站' };
 const ACTION_LABEL = { redirect: '直连跳转（已发出）' };
-const DIALOG_IDS = ['qrDialog', 'renameDialog', 'confirmDialog'];
+const DIALOG_IDS = ['qrDialog', 'renameDialog', 'confirmDialog', 'opTraceDialog'];
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 function $(selector, root) {
@@ -162,6 +162,23 @@ const state = {
   clientErrorsNotice: '',
   errKind: 'all',
   errQuery: '',
+  errSeverity: 'all',
+  errCategory: 'all',
+  errGroup: false,
+  errHideNoise: true,
+  errNextCursor: null,
+  errHasMore: false,
+  errGroups: null,
+  alerts: null,
+  alertsLoading: false,
+  alertsNoise: null,
+  feedbackItems: [],
+  feedbackLoading: false,
+  feedbackError: '',
+  feedbackNotice: '',
+  feedbackStatus: '',
+  feedbackNextCursor: null,
+  feedbackHasMore: false,
   busy: new Set(),
   trendActive: -1,
   trendGeom: null,
@@ -229,6 +246,26 @@ function resetData() {
   state.clientErrorsLoading = false;
   state.errKind = 'all';
   state.errQuery = '';
+  state.errSeverity = 'all';
+  state.errCategory = 'all';
+  state.errGroup = false;
+  state.errHideNoise = true;
+  state.errNextCursor = null;
+  state.errHasMore = false;
+  state.errGroups = null;
+  state.alerts = null;
+  state.alertsLoading = false;
+  state.alertsNoise = null;
+  state.feedbackItems = [];
+  state.feedbackLoading = false;
+  state.feedbackError = '';
+  state.feedbackNotice = '';
+  state.feedbackStatus = '';
+  state.feedbackNextCursor = null;
+  state.feedbackHasMore = false;
+  state.feedbackExpanded = {};
+  updateAlertBadge(0);
+  updateFeedbackBadge(0);
   state.statsDays = 14;
   state.trendActive = -1;
   state.trendGeom = null;
@@ -287,7 +324,7 @@ function setNav(view) {
 
 function viewFromHash() {
   const raw = String(location.hash || '').replace('#', '');
-  if (raw === 'accounts' || raw === 'settings' || raw === 'overview' || raw === 'diagnostics' || raw === 'announcement') return raw;
+  if (raw === 'accounts' || raw === 'settings' || raw === 'overview' || raw === 'diagnostics' || raw === 'announcement' || raw === 'feedback') return raw;
   return 'overview';
 }
 
@@ -371,6 +408,9 @@ function enterConsole() {
     }
   }
   applyView(initialView);
+  // 后台轮询入口徽标：不阻塞首屏
+  loadAlerts({ silent: true });
+  loadFeedbackBadge();
 }
 
 async function logout() {
@@ -400,7 +440,7 @@ async function logout() {
 
 function applyView(view) {
   if (!state.authenticated) return;
-  const target = (view === 'accounts' || view === 'settings' || view === 'diagnostics' || view === 'announcement') ? view : 'overview';
+  const target = (view === 'accounts' || view === 'settings' || view === 'diagnostics' || view === 'announcement' || view === 'feedback') ? view : 'overview';
   state.view = target;
   $$('.view').forEach(function (section) {
     section.hidden = section.dataset.view !== target;
@@ -419,6 +459,9 @@ function applyView(view) {
     loadAccounts();
   } else if (target === 'diagnostics') {
     loadClientErrors();
+    loadAlerts();
+  } else if (target === 'feedback') {
+    loadFeedback();
   } else {
     loadSettings();
   }
@@ -913,6 +956,205 @@ function errRowHtml(label, valueHtml) {
   return '<div class="err-row"><span class="ef-field">' + label + '</span><span class="err-val">' + valueHtml + '</span></div>';
 }
 
+
+function fieldVal(obj, a, b) {
+  if (!obj) return undefined;
+  if (obj[a] !== undefined && obj[a] !== null) return obj[a];
+  if (b && obj[b] !== undefined && obj[b] !== null) return obj[b];
+  return undefined;
+}
+
+const CATEGORY_LABEL = {
+  exception: '代码异常',
+  api_error: '接口错误',
+  download_error: '下载错误',
+  resource_error: '资源加载',
+  capability_error: '能力缺失',
+  telemetry: '埋点自检'
+};
+const SEVERITY_LABEL = { fatal: '致命', error: '错误', warn: '警告', info: '信息' };
+
+// 本地窄匹配已知 ViewTransition 噪声：让旧数据也立即清净。
+function isNoiseError(item) {
+  if (!item || typeof item !== 'object') return false;
+  const msg = String(item.message || '');
+  if (!/Transition was aborted because of invalid state|ViewTransition opt-in disabled|Skipping view transition/i.test(msg)) return false;
+  const stack = String(item.stack || '');
+  return !stack || stack.indexOf('/assets/') < 0;
+}
+
+function parseContext(item) {
+  if (item && item.context && typeof item.context === 'object') return item.context;
+  const raw = item && item.context_json ? item.context_json : '';
+  if (!raw) return {};
+  try { return JSON.parse(String(raw)) || {}; } catch (err) { return {}; }
+}
+
+function updateAlertBadge(count) {
+  const badge = $('#navAlertBadge');
+  if (badge) {
+    badge.hidden = !(count > 0);
+    if (count > 0) badge.setAttribute('data-count', String(count));
+  }
+}
+function updateFeedbackBadge(count) {
+  const badge = $('#navFeedbackBadge');
+  if (badge) {
+    const n = num(count);
+    badge.hidden = n <= 0;
+    badge.textContent = n > 99 ? '99+' : String(n);
+  }
+}
+
+async function loadAlerts(options) {
+  const opts = options || {};
+  if (!state.authenticated) return;
+  state.alertsLoading = true;
+  if (!opts.silent) renderAlerts();
+  try {
+    const data = await api('/api/admin/alerts');
+    const list = data && Array.isArray(data.alerts) ? data.alerts : [];
+    state.alerts = list;
+    state.alertsNoise = (data && data.noise) || null;
+    const activeCount = list.filter(function (a) {
+      const st = String(a.status || '').toLowerCase();
+      return st === 'firing' || st === 'active' || a.firing === true;
+    }).length;
+    updateAlertBadge(activeCount);
+  } catch (err) {
+    if (!opts.silent && !(err && err.code === 'unauthorized')) {
+      state.alerts = [];
+      state.alertsNotice = (err && err.message) || '告警读取失败';
+    }
+  } finally {
+    state.alertsLoading = false;
+    if (state.view === 'diagnostics' && !opts.silent) renderAlerts();
+    else if (state.view === 'diagnostics') renderAlerts();
+  }
+}
+
+async function onEvaluateAlerts() {
+  if (state.busy.has('alertsEval')) return;
+  state.busy.add('alertsEval');
+  const btn = $('#alertsEvalBtn');
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  try {
+    await api('/api/admin/alerts/evaluate', { method: 'POST', body: {} });
+    await loadAlerts({ silent: false });
+    toast('已重新评估告警规则');
+  } catch (err) {
+    toast('告警评估失败：' + ((err && err.message) || '未知错误'), 3000);
+  } finally {
+    state.busy.delete('alertsEval');
+    if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
+  }
+}
+
+function renderAlerts() {
+  const host = $('#alertsList');
+  const noiseEl = $('#alertsNoiseText');
+  if (noiseEl) {
+    const noise = state.alertsNoise || {};
+    const vtFiltered = fieldVal(noise, 'viewTransitionFiltered', 'view_transition_filtered');
+    noiseEl.textContent = vtFiltered !== undefined && vtFiltered !== null ? ('已过滤 ViewTransition 噪声 ' + num(vtFiltered) + ' 条') : '';
+  }
+  if (!host) return;
+  const list = Array.isArray(state.alerts) ? state.alerts : [];
+  const active = list.filter(function (a) {
+    const st = String(a.status || '').toLowerCase();
+    return st === 'firing' || st === 'active' || a.firing === true;
+  });
+  updateAlertBadge(active.length);
+  if (!list.length && state.alertsLoading) {
+    host.innerHTML = '<p class="ef-field">正在读取告警规则状态…</p>';
+    return;
+  }
+  if (!active.length) {
+    host.innerHTML = '<p class="alerts-ok">✔ 暂无活动告警</p>' +
+      (list.length ? '<details class="ef-field"><summary style="cursor:pointer">查看历史告警规则状态（' + list.length + '）</summary><ul class="alerts-all">' + list.slice(0, 8).map(function (a) {
+        const key = fieldVal(a, 'ruleKey', 'rule_key') || a.rule || '';
+        const lastFire = fieldVal(a, 'lastFiredAt', 'last_fired_at');
+        const stLabel = a.status === 'resolved' ? '已恢复' : (a.status || 'ok');
+        return '<li><code>' + esc(key) + '</code> · ' + esc(stLabel) + (a.value !== undefined ? ' · 当前值 ' + esc(a.value) : '') + (lastFire ? ' · 上次触发 ' + esc(fmtTs(lastFire)) : '') + '</li>';
+      }).join('') + '</ul></details>' : '');
+    return;
+  }
+  host.innerHTML = active.map(function (a) {
+    const key = fieldVal(a, 'ruleKey', 'rule_key') || 'rule';
+    const lastFire = fieldVal(a, 'lastFiredAt', 'last_fired_at');
+    return '<div class="alert-card">' +
+      '<div><b>' + esc(key) + '</b><span class="err-kind-code"> ' + esc(a.status || 'firing') + '</span></div>' +
+      '<p>' + esc(a.message || '触发未恢复告警规则') + '</p>' +
+      '<p class="ef-field">' + (a.value !== undefined ? '当前值 ' + esc(a.value) + ' · ' : '') + (lastFire ? '最近触发 ' + esc(fmtTs(lastFire)) : '') + '</p>' +
+    '</div>';
+  }).join('');
+}
+
+function groupErrorsLocal(list) {
+  const map = new Map();
+  list.forEach(function (item) {
+    const key = item.dedup_key || [item.category || item.kind || '', item.stage || '', item.biz_code || '', item.http_status || '', item.target_host || '', String(item.message || '').slice(0, 120)].join('|');
+    let g = map.get(key);
+    if (!g) {
+      g = {
+        key: key,
+        dedupKey: key,
+        category: item.category || '',
+        kind: item.kind || '',
+        severity: item.severity || (item.kind === 'manual' ? 'error' : 'warn'),
+        stage: item.stage || '',
+        bizCode: item.biz_code,
+        httpStatus: item.http_status,
+        targetHost: item.target_host || '',
+        sampleMessage: String(item.message || ''),
+        totalCount: 0,
+        count: 0,
+        visitors: 0,
+        firstTs: toMs(item.ts),
+        lastTs: toMs(item.ts),
+        _visitors: new Set(),
+        sample: item
+      };
+      map.set(key, g);
+    }
+    const rc = Math.max(1, num(item.repeat_count) || 1);
+    g.totalCount += rc;
+    g.count = g.totalCount;
+    if (item.visitor) g._visitors.add(item.visitor);
+    g.visitors = g._visitors.size || 1;
+    const ts = toMs(item.ts);
+    if (ts && ts < g.firstTs) g.firstTs = ts;
+    if (ts > g.lastTs) g.lastTs = ts;
+  });
+  return Array.from(map.values()).sort(function (a, b) { return b.lastTs - a.lastTs; });
+}
+
+function normalizedServerGroups(groups) {
+  if (!Array.isArray(groups)) return null;
+  return groups.map(function (g) {
+    const count = num(g.totalCount || g.count || 1);
+    const lastTs = toMs(g.lastTs);
+    return {
+      key: fieldVal(g, 'dedupKey', 'key') || String(g.message || ''),
+      dedupKey: fieldVal(g, 'dedupKey', 'key'),
+      category: g.category || '',
+      kind: g.kind || 'manual',
+      severity: g.severity || 'error',
+      stage: g.stage || '',
+      bizCode: fieldVal(g, 'bizCode', 'biz_code'),
+      httpStatus: fieldVal(g, 'httpStatus', 'http_status'),
+      targetHost: fieldVal(g, 'targetHost', 'target_host'),
+      sampleMessage: g.sampleMessage || g.message || '',
+      totalCount: count,
+      count: count,
+      visitors: num(g.visitors),
+      firstTs: toMs(g.firstTs),
+      lastTs: lastTs,
+      sample: g.sample || g
+    };
+  });
+}
+
 function renderClientErrorItem(item) {
   const it = item && typeof item === 'object' ? item : {};
   const kindRaw = String(it.kind == null ? '' : it.kind).trim();
@@ -922,7 +1164,36 @@ function renderClientErrorItem(item) {
   const sourceText = errSourceText(it);
   const page = String(it.page == null ? '' : it.page).trim();
   const ua = String(it.ua == null ? '' : it.ua).trim();
+  const repeatCount = num(it.repeat_count) > 1 ? num(it.repeat_count) : 0;
   let meta = '';
+  const sev = String(it.severity || '').toLowerCase();
+  const cat = String(it.category || '');
+  if (sev || cat) {
+    meta += errRowHtml('级别 / 大类', (sev ? '<span class="err-sev err-sev-' + esc(sev) + '">' + esc(SEVERITY_LABEL[sev] || sev) + '</span> ' : '') + (cat ? esc(CATEGORY_LABEL[cat] || cat) : ''));
+  }
+  const detailPairs = [
+    ['阶段 stage', it.stage],
+    ['保存 / 通道', [it.save_mode, it.channel].filter(Boolean).join(' / ')],
+    ['HTTP 状态', it.http_status],
+    ['上游 HTTP', it.upstream_http],
+    ['业务码 biz', it.biz_code],
+    ['目标域名', it.target_host],
+    ['最终域名', it.final_host],
+    ['机房 / 地区', [it.edge_colo, it.country].filter(Boolean).join(' / ')],
+    ['结果 outcome', it.outcome],
+    ['链路 service/action', [it.service, it.action].filter(Boolean).join(' / ')]
+  ];
+  const pairsHtml = [];
+  detailPairs.forEach(function (pair) {
+    if (pair[1] !== undefined && pair[1] !== null && pair[1] !== '') {
+      pairsHtml.push('<span class="err-kv"><span class="ef-field">' + esc(pair[0]) + '</span> <code>' + esc(pair[1]) + '</code></span>');
+    }
+  });
+  if (pairsHtml.length) meta += errRowHtml('链路摘要', '<span class="err-kvs">' + pairsHtml.join('') + '</span>');
+  const ctx = parseContext(it);
+  if (Object.keys(ctx).length) {
+    meta += errRowHtml('诊断上下文', '<code>' + esc(JSON.stringify(ctx).slice(0, 500)) + '</code>');
+  }
   if (sourceText) meta += errRowHtml('来源', '<code>' + esc(sourceText) + '</code>');
   if (page) meta += errRowHtml('页面', esc(page));
   const facts = errDeviceFacts(it.device);
@@ -944,6 +1215,14 @@ function renderClientErrorItem(item) {
     (shortVisitor ? '<code title="' + esc(visitor) + '">' + esc(shortVisitor) + '</code>' : '<span class="ef-field">—</span>') + '</span>';
   ids += '<span class="err-id-item"><span class="ef-field">版本</span> ' + (app ? esc(app) : '<span class="ef-field">—</span>') + '</span>';
   ids += '<span class="err-id-item"><span class="ef-field">模式</span> ' + (modeText ? esc(modeText) : '<span class="ef-field">—</span>') + '</span>';
+  const opId = fieldVal(it, 'operation_id', 'operationId') || '';
+  let opHtml = '';
+  if (opId) {
+    opHtml = '<div class="err-op">' +
+      '<code title="' + esc(opId) + '">op: ' + esc(String(opId).slice(0, 18)) + '</code> ' +
+      '<button class="ef-btn small" type="button" data-op-id="' + esc(opId) + '">查看链路</button>' +
+    '</div>';
+  }
   let stack = '';
   const stackText = String(it.stack == null ? '' : it.stack).trim();
   if (stackText) {
@@ -955,27 +1234,54 @@ function renderClientErrorItem(item) {
   return '<li class="err-item">' +
     '<div class="err-top">' +
       '<span class="err-kind">' + esc(kindLabel) + '</span>' + kindCode +
-      '<time class="err-time">' + esc(fmtTs(it.ts)) + '</time>' +
+      (repeatCount ? '<span class="err-repeat">×' + repeatCount + '</span>' : '') +
+      '<time class="err-time">' + esc(fmtTs(it.ts || it.last_ts)) + '</time>' +
     '</div>' +
     '<p class="err-msg">' + esc(message) + '</p>' +
     (meta ? '<div class="err-meta">' + meta + '</div>' : '') +
     '<div class="err-id">' + ids + '</div>' +
+    opHtml +
     stack +
+  '</li>';
+}
+
+function renderGroupItem(g) {
+  const sev = String(g.severity || 'error');
+  const catLabel = CATEGORY_LABEL[g.category] || g.category || (errKindLabel(g.kind) || '事件');
+  return '<li class="err-item">' +
+    '<div class="err-top">' +
+      '<span class="err-sev err-sev-' + esc(sev) + '">' + esc(SEVERITY_LABEL[sev] || sev) + '</span>' +
+      '<span class="err-kind">' + esc(catLabel) + '</span>' +
+      (g.stage ? '<code class="err-kind-code">' + esc(g.stage) + '</code>' : '') +
+      '<span class="err-repeat">×' + esc(g.totalCount) + '</span>' +
+    '</div>' +
+    '<p class="err-msg">' + esc(g.sampleMessage || '（无摘要）') + '</p>' +
+    '<p class="ef-field">首次：' + esc(fmtTs(g.firstTs)) + ' · 最近：' + esc(fmtTs(g.lastTs)) +
+      (g.visitors ? ' · 涉及访客 ' + g.visitors : '') +
+      (g.bizCode !== undefined && g.bizCode !== '' ? ' · biz ' + esc(g.bizCode) : '') +
+      (g.httpStatus ? ' · HTTP ' + esc(g.httpStatus) : '') +
+      (g.targetHost ? ' · ' + esc(g.targetHost) : '') +
+    '</p>' +
   '</li>';
 }
 
 function filteredClientErrors() {
   const list = state.clientErrors && Array.isArray(state.clientErrors.errors) ? state.clientErrors.errors : [];
   const kind = state.errKind || 'all';
+  const severity = state.errSeverity || 'all';
+  const category = state.errCategory || 'all';
   const query = String(state.errQuery || '').trim().toLowerCase();
   return list.filter(function (item) {
     if (!item || typeof item !== 'object') return false;
-    if (kind !== 'all') {
-      const itemKind = String(item.kind == null ? '' : item.kind).trim().toLowerCase();
-      if (itemKind !== kind) return false;
+    if (state.errHideNoise && isNoiseError(item)) return false;
+    if (kind !== 'all' && String(item.kind == null ? '' : item.kind).trim().toLowerCase() !== kind) return false;
+    if (severity !== 'all' && String(item.severity || '').trim().toLowerCase() !== severity) return false;
+    if (category !== 'all') {
+      const itemCat = String(item.category || '');
+      if (itemCat !== category) return false;
     }
     if (query) {
-      const haystack = [item.message, item.source, item.page, item.ua].join('\n').toLowerCase();
+      const haystack = [item.message, item.source, item.page, item.ua, item.stage, item.biz_code, item.target_host, item.operation_id].join('\n').toLowerCase();
       if (haystack.indexOf(query) < 0) return false;
     }
     return true;
@@ -997,9 +1303,10 @@ function updateErrorsToolbar() {
     if (data) {
       const total = data.errors.length;
       const shown = filteredClientErrors().length;
-      let text = shown === total ? ('显示 ' + total + ' 条') : ('显示 ' + shown + ' / ' + total + ' 条');
+      let text = shown === total ? ('显示 ' + total + ' 条') : ('显示 ' + shown + ' / 已加载 ' + total + ' 条');
       text += ' · 当前保留 ' + data.retained + ' 条';
       if (data.total > 0) text += ' · 累计 ' + data.total + ' 条';
+      if (state.errHideNoise) text += '（已开启隐藏已知噪声）';
       count.textContent = text;
     } else if (state.clientErrorsLoading) {
       count.textContent = '正在读取错误日志…';
@@ -1012,6 +1319,15 @@ function updateErrorsToolbar() {
   });
   const queryInput = $('#errQuery');
   if (queryInput && document.activeElement !== queryInput) queryInput.value = state.errQuery || '';
+  const sevSelect = $('#errSeverity');
+  if (sevSelect && document.activeElement !== sevSelect) sevSelect.value = state.errSeverity || 'all';
+  const catSelect = $('#errCategory');
+  if (catSelect && document.activeElement !== catSelect) catSelect.value = state.errCategory || 'all';
+  const groupBox = $('#errGroupToggle');
+  if (groupBox) groupBox.checked = !!state.errGroup;
+  const noiseBox = $('#errHideNoise');
+  if (noiseBox) noiseBox.checked = state.errHideNoise !== false;
+
   const clearing = state.busy.has('clearErrors');
   const exporting = state.busy.has('exportErrors');
   const refresh = $('#errRefresh');
@@ -1032,6 +1348,14 @@ function updateErrorsToolbar() {
     if (clearing) clear.setAttribute('aria-busy', 'true');
     else clear.removeAttribute('aria-busy');
   }
+  const moreWrap = $('#errMoreWrap');
+  if (moreWrap) moreWrap.hidden = !(data && state.errHasMore && state.errNextCursor);
+  const moreBtn = $('#errMoreBtn');
+  if (moreBtn) {
+    moreBtn.disabled = state.clientErrorsLoading;
+    if (state.clientErrorsLoading) moreBtn.setAttribute('aria-busy', 'true');
+    else moreBtn.removeAttribute('aria-busy');
+  }
 }
 
 function renderClientErrors() {
@@ -1041,6 +1365,7 @@ function renderClientErrors() {
   const noticeEl = $('#errNotice');
   if (state.clientErrorsNotice) showNotice(noticeEl, state.clientErrorsNotice, '提示');
   else hideNotice(noticeEl);
+  renderAlerts();
   updateErrorsToolbar();
   const host = $('#errContent');
   if (!host) return;
@@ -1050,49 +1375,72 @@ function renderClientErrors() {
       : '<div class="ef-panel"><p class="ef-empty">还没有读取错误日志，点「刷新」重试。</p></div>';
     return;
   }
-  const total = state.clientErrors.errors.length;
-  const items = filteredClientErrors();
-  if (!total) {
-    host.innerHTML = '<div class="ef-panel"><p class="ef-empty">暂无前端错误记录。工作台或管理后台出现脚本错误、Promise 拒绝、资源 / 模块加载失败或启动失败时，会自动上报到这里；最多保留最近 1000 条。</p></div>';
+  const filtered = filteredClientErrors();
+  if (!state.clientErrors.errors.length) {
+    host.innerHTML = '<div class="ef-panel"><p class="ef-empty">暂无前端错误记录。工作台或管理后台出现脚本异常、下载链路失败或手动上报时会显示在这里。</p></div>';
     return;
   }
-  if (!items.length) {
-    host.innerHTML = '<div class="ef-panel"><p class="ef-empty">没有符合当前筛选条件的错误记录。调整类型筛选或关键词后再试。</p></div>';
+  if (state.errGroup) {
+    const serverGroups = state.errGroups ? normalizedServerGroups(state.errGroups) : null;
+    const groups = serverGroups || groupErrorsLocal(filtered);
+    let gHtml = '<p class="ef-field err-note">已按错误指纹聚合为 ' + groups.length + ' 组（×N 为重复发生次数）</p>';
+    gHtml += '<ul class="err-list" aria-label="分组错误摘要">';
+    groups.forEach(function (g) { gHtml += renderGroupItem(g); });
+    gHtml += '</ul>';
+    host.innerHTML = gHtml;
     return;
   }
-  let html = '';
-  const retained = num(state.clientErrors.retained);
-  if (retained > total) {
-    html += '<p class="ef-field err-note" role="status">当前保留 ' + retained + ' 条，这里只列出最近 ' + total + ' 条。</p>';
+  if (!filtered.length) {
+    host.innerHTML = '<div class="ef-panel"><p class="ef-empty">没有符合当前筛选条件的记录（可能已被「隐藏已知噪声」或大类筛选过滤）。</p></div>';
+    return;
   }
-  html += '<ul class="err-list" aria-label="前端错误日志列表">';
-  items.forEach(function (item) { html += renderClientErrorItem(item); });
+  let html = '<ul class="err-list" aria-label="前端错误日志列表">';
+  filtered.forEach(function (item) { html += renderClientErrorItem(item); });
   html += '</ul>';
   host.innerHTML = html;
+}
+
+function buildErrorsQuery(append) {
+  const params = new URLSearchParams();
+  params.set('limit', '100');
+  if (append && state.errNextCursor) params.set('cursor', state.errNextCursor);
+  if (state.errSeverity && state.errSeverity !== 'all') params.set('severity', state.errSeverity);
+  if (state.errCategory && state.errCategory !== 'all') params.set('category', state.errCategory);
+  const q = String(state.errQuery || '').trim();
+  if (q) params.set('q', q);
+  if (state.errHideNoise !== false) params.set('hideNoise', '1');
+  if (state.errGroup) params.set('group', '1');
+  return params.toString();
 }
 
 async function loadClientErrors(options) {
   if (!state.authenticated) return;
   const opts = options || {};
+  const append = !!opts.append;
   const gen = authGen;
   const seq = ++seqClientErrors;
   state.clientErrorsLoading = true;
   state.clientErrorsError = '';
   if (!opts.keepNotice) state.clientErrorsNotice = '';
   updateErrorsToolbar();
-  if (!state.clientErrors) renderClientErrors();
+  if (!state.clientErrors || !append) renderClientErrors();
   try {
-    const data = await api('/api/admin/client-errors?limit=100');
+    const data = await api('/api/admin/client-errors?' + buildErrorsQuery(append));
     if (seq !== seqClientErrors || gen !== authGen) return;
+    const incoming = data && Array.isArray(data.errors) ? data.errors : [];
+    const prevErrors = append && state.clientErrors && Array.isArray(state.clientErrors.errors) ? state.clientErrors.errors : [];
     state.clientErrors = data && typeof data === 'object'
       ? {
           generatedAt: num(data.generatedAt) || Date.now(),
           limit: num(data.limit) || 100,
           total: num(data.total),
           retained: num(data.retained),
-          errors: Array.isArray(data.errors) ? data.errors : []
+          errors: append ? prevErrors.concat(incoming) : incoming
         }
       : { generatedAt: Date.now(), limit: 100, total: 0, retained: 0, errors: [] };
+    state.errNextCursor = data && data.nextCursor ? String(data.nextCursor) : null;
+    state.errHasMore = !!(data && (data.hasMore || data.nextCursor));
+    state.errGroups = data && Array.isArray(data.groups) ? data.groups : null;
     state.clientErrorsError = '';
   } catch (err) {
     if (seq !== seqClientErrors || gen !== authGen) return;
@@ -1105,6 +1453,51 @@ async function loadClientErrors(options) {
     }
   }
 }
+
+async function showOperationTrace(opId) {
+  const dialog = $('#opTraceDialog');
+  const body = $('#opTraceBody');
+  if (!dialog || !body) return;
+  body.innerHTML = '<p class="ef-field">正在读取链路 <code>' + esc(opId) + '</code> …</p>';
+  showDialogSafe(dialog);
+  try {
+    const data = await api('/api/admin/operations/' + encodeURIComponent(opId));
+    const clientErrors = data && Array.isArray(data.clientErrors) ? data.clientErrors : [];
+    const feedback = data && Array.isArray(data.feedback) ? data.feedback : [];
+    const recent = data && Array.isArray(data.recent) ? data.recent : [];
+    const events = [];
+    clientErrors.forEach(function (e) { events.push({ ts: e.ts, type: '前端事件', text: e.message || '', extra: (e.stage ? '阶段 ' + e.stage + ' · ' : '') + (e.biz_code !== undefined ? 'code ' + e.biz_code : '') }); });
+    recent.forEach(function (r) { events.push({ ts: r.ts, type: '服务端请求', text: (r.service || '') + '/' + (r.action || '') + (r.ok === false ? ' 失败' : ' 成功'), extra: (r.ms ? r.ms + ' ms' : '') }); });
+    events.sort(function (a, b) { return toMs(a.ts) - toMs(b.ts); });
+    let html = '<p class="ef-field">operation_id：<code>' + esc(opId) + '</code></p>';
+    if (events.length) {
+      html += '<ul class="op-timeline">' + events.slice(0, 80).map(function (e) {
+        return '<li><time>' + esc(fmtTs(e.ts)) + '</time> <span class="err-kind">' + esc(e.type) + '</span> ' + esc(e.text) + (e.extra ? ' <small class="ef-field">' + esc(e.extra) + '</small>' : '') + '</li>';
+      }).join('') + '</ul>';
+    } else {
+      html += '<p class="ef-empty">该 operation_id 下暂未检索到关联的前端错误或服务端请求记录。</p>';
+    }
+    if (feedback.length) {
+      html += '<p class="ef-field">关联反馈 ' + feedback.length + ' 条</p>';
+      feedback.forEach(function (f) {
+        html += '<p><b>' + esc(f.feedback_code || '') + '</b> · ' + esc(f.status || '') + ' · ' + esc(f.note || '') + '</p>';
+      });
+    }
+    body.innerHTML = html;
+  } catch (err) {
+    body.innerHTML = '<p class="ef-notice" data-flag="出错">读取链路失败：' + esc((err && err.message) || '未知错误') + '</p>';
+  }
+}
+function showDialogSafe(dialog) {
+  if (!dialog) return;
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') {
+      try { dialog.showModal(); return; } catch (err) {}
+    }
+    dialog.setAttribute('open', '');
+  }
+}
+
 
 async function onClearClientErrors() {
   if (state.busy.has('clearErrors') || state.clientErrorsLoading) return;
@@ -1144,6 +1537,214 @@ async function onClearClientErrors() {
   }
 }
 
+
+
+/* ---------- 用户反馈管理 ---------- */
+
+const FB_STATUS_LABEL = { new: '未处理', triaged: '跟进中', resolved: '已解决', ignored: '已忽略' };
+
+function parseMaybeJson(value) {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  try { return JSON.parse(String(value)); } catch (err) { return null; }
+}
+
+function renderTraceTable(trace) {
+  const list = Array.isArray(trace) ? trace.slice(-40) : [];
+  if (!list.length) return '<p class="ef-field">无 trace 轨迹记录</p>';
+  let rows = '';
+  list.forEach(function (b) {
+    const item = b && typeof b === 'object' ? b : { stage: String(b) };
+    rows += '<tr>' +
+      '<td>' + esc(fmtTs(item.ts)) + '</td>' +
+      '<td>' + esc(item.stage || '-') + '</td>' +
+      '<td>' + esc(item.outcome || '-') + '</td>' +
+      '<td>' + esc(item.httpStatus || item.http_status || '-') + '</td>' +
+      '<td>' + esc(item.bizCode || item.biz_code || '-') + '</td>' +
+      '<td>' + esc(item.targetHost || item.target_host || '-') + '</td>' +
+      '<td>' + esc(item.ms !== undefined ? item.ms + 'ms' : '') + '</td>' +
+    '</tr>';
+  });
+  return '<div class="fb-table-wrap"><table class="fb-trace-table"><thead><tr><th>时间</th><th>阶段</th><th>结果</th><th>HTTP</th><th>业务码</th><th>域名</th><th>耗时</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+function renderFeedbackItem(f) {
+  const id = String(f.id || '');
+  const status = String(f.status || 'new');
+  const expanded = !!(state.feedbackExpanded && state.feedbackExpanded[id]);
+  const trace = parseMaybeJson(f.trace) || parseMaybeJson(f.trace_json) || [];
+  const env = parseMaybeJson(f.env) || parseMaybeJson(f.env_json) || {};
+  const envBrief = [];
+  const caps = env.capabilities && typeof env.capabilities === 'object' ? env.capabilities : env;
+  if (caps.showSaveFilePicker !== undefined) envBrief.push('sw=' + (caps.showSaveFilePicker ? 1 : 0));
+  if (caps.blobUrl !== undefined) envBrief.push('blob=' + (caps.blobUrl ? 1 : 0));
+  if (caps.mobile !== undefined) envBrief.push('mobile=' + (caps.mobile ? 1 : 0));
+  if (env.viewport) envBrief.push(env.viewport);
+  return '<article class="ef-panel fb-card" data-fb-id="' + esc(id) + '">' +
+    '<div class="fb-card-top">' +
+      '<b class="fb-code">' + esc(f.feedback_code || id || '(无编号)') + '</b>' +
+      '<span class="fb-status fb-status-' + esc(status) + '">' + esc(FB_STATUS_LABEL[status] || status) + '</span>' +
+      (f.category ? '<span class="err-kind-code">' + esc(CATEGORY_LABEL[f.category] || f.category) + '</span>' : '') +
+      '<time class="err-time">' + esc(fmtTs(f.ts)) + '</time>' +
+    '</div>' +
+    '<p class="fb-note">' + esc(f.note || '（用户未填写备注）') + '</p>' +
+    '<p class="ef-field">' +
+      (f.app ? '页面/应用：' + esc(f.app) + ' · ' : '') +
+      (f.operation_id ? '<button class="ef-btn small" type="button" data-op-id="' + esc(f.operation_id) + '">查看关联链路</button> · ' : '') +
+      '<button class="ef-btn small" type="button" data-fb-toggle="' + esc(id) + '">' + (expanded ? '收起详情' : '展开 trace 与处理') + '</button>' +
+    '</p>' +
+    (expanded
+      ? '<div class="fb-detail">' +
+          '<p class="ef-field">UA：' + esc(f.ua || '-') + '</p>' +
+          (f.page ? '<p class="ef-field">页面：' + esc(f.page) + '</p>' : '') +
+          '<h4>Trace 时间线</h4>' + renderTraceTable(trace) +
+          '<h4>环境摘要</h4><p class="ef-field">' + (envBrief.length ? esc(envBrief.join(' · ')) : esc(JSON.stringify(env).slice(0, 300))) + '</p>' +
+          '<div class="fb-edit-grid">' +
+            '<label class="field"><span>处理状态</span>' +
+              '<select data-fb-status="' + esc(id) + '">' +
+                ['new', 'triaged', 'resolved', 'ignored'].map(function (s) {
+                  return '<option value="' + s + '"' + (s === status ? ' selected' : '') + '>' + FB_STATUS_LABEL[s] + '</option>';
+                }).join('') +
+              '</select></label>' +
+            '<label class="field"><span>内部备注（仅管理员可见）</span>' +
+              '<input type="text" data-fb-admin-note="' + esc(id) + '" value="' + esc(f.admin_note || '') + '" maxlength="2000" placeholder="例如：已定位是某 CDN 防盗链问题" /></label>' +
+            '<label class="field"><span>公开回复（用户凭 FB 编号可查）</span>' +
+              '<textarea rows="2" data-fb-public-reply="' + esc(id) + '" maxlength="2000" placeholder="例如：已确认代理出口 IP 被上游临时限制，建议重新解析后重试">' + esc(f.public_reply || '') + '</textarea></label>' +
+          '</div>' +
+          '<p class="ef-actions">' +
+            '<button class="ef-btn go small" type="button" data-fb-save="' + esc(id) + '">保存处理状态与备注</button>' +
+            (f.operation_id ? '<button class="ef-btn small" type="button" data-op-id="' + esc(f.operation_id) + '">查看链路</button>' : '') +
+          '</p>' +
+        '</div>'
+      : '') +
+  '</article>';
+}
+
+function renderFeedback() {
+  if (state.feedbackError) showNotice($('#fbError'), state.feedbackError, '出错');
+  else hideNotice($('#fbError'));
+  if (state.feedbackNotice) showNotice($('#fbNotice'), state.feedbackNotice, '提示');
+  else hideNotice($('#fbNotice'));
+  const updated = $('#fbUpdated');
+  if (updated) updated.textContent = state.feedbackLoading ? '正在读取…' : ('共加载 ' + state.feedbackItems.length + ' 条');
+  $$('input[name="fb-status"]').forEach(function (radio) {
+    radio.checked = radio.value === (state.feedbackStatus || '');
+  });
+  const refresh = $('#fbRefreshBtn');
+  if (refresh) { refresh.disabled = state.feedbackLoading; }
+  const host = $('#fbList');
+  if (host) {
+    if (!state.feedbackItems.length && !state.feedbackLoading) {
+      host.innerHTML = '<section class="ef-panel"><p class="ef-empty">暂无符合条件的用户反馈。</p></section>';
+    } else {
+      host.innerHTML = state.feedbackItems.map(renderFeedbackItem).join('');
+    }
+  }
+  const moreWrap = $('#fbMoreWrap');
+  if (moreWrap) moreWrap.hidden = !(state.feedbackHasMore && state.feedbackNextCursor);
+  const moreBtn = $('#fbMoreBtn');
+  if (moreBtn) moreBtn.disabled = state.feedbackLoading;
+  if (state.view === 'feedback' && host) {
+    try { enhanceSelects(host); } catch (err) {}
+  }
+}
+
+async function loadFeedback(options) {
+  if (!state.authenticated) return;
+  const opts = options || {};
+  const append = !!opts.append;
+  state.feedbackLoading = true;
+  state.feedbackError = '';
+  if (!append) state.feedbackItems = [];
+  renderFeedback();
+  try {
+    const params = new URLSearchParams();
+    params.set('limit', '30');
+    if (state.feedbackStatus) params.set('status', state.feedbackStatus);
+    if (append && state.feedbackNextCursor) params.set('cursor', state.feedbackNextCursor);
+    const data = await api('/api/admin/feedback?' + params.toString());
+    const items = data && Array.isArray(data.items) ? data.items : [];
+    state.feedbackItems = append ? state.feedbackItems.concat(items) : items;
+    state.feedbackNextCursor = data && data.nextCursor ? String(data.nextCursor) : null;
+    state.feedbackHasMore = !!(data && (data.hasMore || data.nextCursor));
+    updateFeedbackBadge(state.feedbackItems.filter(function (f) { return String(f.status) === 'new'; }).length);
+  } catch (err) {
+    if (!(err && err.code === 'unauthorized')) state.feedbackError = (err && err.message) || '读取用户反馈失败。';
+  } finally {
+    state.feedbackLoading = false;
+    renderFeedback();
+  }
+}
+
+async function loadFeedbackBadge() {
+  if (!state.authenticated) return;
+  try {
+    const data = await api('/api/admin/feedback?status=new&limit=50');
+    const items = data && Array.isArray(data.items) ? data.items : [];
+    updateFeedbackBadge(items.length);
+  } catch (err) { /* 旧后端无反馈接口时静默忽略 */ }
+}
+
+async function saveFeedback(id, btn) {
+  if (!id || state.busy.has('fbSave_' + id)) return;
+  const statusSel = document.querySelector('[data-fb-status="' + id + '"]');
+  const noteIn = document.querySelector('[data-fb-admin-note="' + id + '"]');
+  const replyTa = document.querySelector('[data-fb-public-reply="' + id + '"]');
+  state.busy.add('fbSave_' + id);
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  try {
+    await api('/api/admin/feedback', {
+      method: 'POST',
+      body: {
+        id: id,
+        status: statusSel ? statusSel.value : undefined,
+        adminNote: noteIn ? noteIn.value : undefined,
+        publicReply: replyTa ? replyTa.value : undefined
+      }
+    });
+    state.feedbackNotice = '反馈 ' + id + ' 已保存处理状态与回复。';
+    await loadFeedback({ append: false });
+    loadFeedbackBadge();
+  } catch (err) {
+    state.feedbackError = '保存失败：' + ((err && err.message) || '未知错误');
+    renderFeedback();
+  } finally {
+    state.busy.delete('fbSave_' + id);
+  }
+}
+
+async function exportFeedback() {
+  if (state.busy.has('fbExport')) return;
+  state.busy.add('fbExport');
+  try {
+    const data = await api('/api/admin/feedback/export');
+    triggerJsonDownload('user-feedback-' + errExportStamp() + '.json', data);
+    state.feedbackNotice = '反馈导出文件已开始下载。';
+    renderFeedback();
+  } catch (err) {
+    state.feedbackError = '导出失败：' + ((err && err.message) || '未知错误');
+    renderFeedback();
+  } finally {
+    state.busy.delete('fbExport');
+  }
+}
+
+function onFeedbackListClick(event) {
+  const target = event.target;
+  if (!target || typeof target.closest !== 'function') return;
+  const toggleBtn = target.closest('[data-fb-toggle]');
+  if (toggleBtn) {
+    const id = toggleBtn.getAttribute('data-fb-toggle');
+    if (!state.feedbackExpanded) state.feedbackExpanded = {};
+    state.feedbackExpanded[id] = !state.feedbackExpanded[id];
+    renderFeedback();
+    return;
+  }
+  const saveBtn = target.closest('[data-fb-save]');
+  if (saveBtn) {
+    saveFeedback(saveBtn.getAttribute('data-fb-save'), saveBtn);
+  }
+}
 
 /* ---------- 趋势图（自绘 SVG） ---------- */
 function errExportStamp() {
@@ -2239,7 +2840,9 @@ function normalizeSettings(data) {
     bilibili: {
       enabled: bl.enabled !== false,
       defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80,
-      proxyUrl: typeof bl.proxyUrl === 'string' ? bl.proxyUrl : ''
+      proxyUrl: typeof bl.proxyUrl === 'string' ? bl.proxyUrl : '',
+      biliDirect: bl.biliDirect === true,
+      homeNode: { enabled: !bl.homeNode || bl.homeNode.enabled !== false }
     },
     announcement: {
       title: typeof an.title === 'string' ? an.title : '',
@@ -2287,6 +2890,10 @@ function fillSettingsForm(settings) {
       BILI_QN_LABEL[settings.bilibili.defaultQn] || ('qn ' + settings.bilibili.defaultQn));
   }
   if (blProxyUrl) blProxyUrl.value = typeof settings.bilibili.proxyUrl === 'string' ? settings.bilibili.proxyUrl : '';
+  const blDirect = form.querySelector('[name="bilibiliDirect"]');
+  const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
+  if (blDirect) blDirect.checked = settings.bilibili.biliDirect === true;
+  if (blHomeNode) blHomeNode.checked = !settings.bilibili.homeNode || settings.bilibili.homeNode.enabled !== false;
 }
 
 async function loadSettings() {
@@ -2385,7 +2992,14 @@ async function onSettingsSubmit(event) {
   }
   if (button.getAttribute('aria-busy') === 'true') return;
   button.setAttribute('aria-busy', 'true');
-  const bilibiliSettings = { enabled: !!(blEnabled && blEnabled.checked), defaultQn: qn };
+  const blDirect = form.querySelector('[name="bilibiliDirect"]');
+  const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
+  const bilibiliSettings = {
+    enabled: !!(blEnabled && blEnabled.checked),
+    defaultQn: qn,
+    biliDirect: !!(blDirect && blDirect.checked),
+    homeNode: { enabled: !!(blHomeNode && blHomeNode.checked) }
+  };
   if (blProxyUrl) bilibiliSettings.proxyUrl = proxyUrl;
   let done = false;
   try {
@@ -2597,6 +3211,70 @@ function bindEvents() {
   if (errClear) errClear.addEventListener('click', onClearClientErrors);
   const errExport = $('#errExport');
   if (errExport) errExport.addEventListener('click', onExportClientErrors);
+  const errSeverity = $('#errSeverity');
+  if (errSeverity) errSeverity.addEventListener('change', function () {
+    state.errSeverity = errSeverity.value || 'all';
+    loadClientErrors();
+  });
+  const errCategory = $('#errCategory');
+  if (errCategory) errCategory.addEventListener('change', function () {
+    state.errCategory = errCategory.value || 'all';
+    loadClientErrors();
+  });
+  const errGroupToggle = $('#errGroupToggle');
+  if (errGroupToggle) errGroupToggle.addEventListener('change', function () {
+    state.errGroup = !!errGroupToggle.checked;
+    if (state.errGroup) loadClientErrors();
+    else renderClientErrors();
+  });
+  const errHideNoise = $('#errHideNoise');
+  if (errHideNoise) errHideNoise.addEventListener('change', function () {
+    state.errHideNoise = !!errHideNoise.checked;
+    loadClientErrors();
+  });
+  const errMoreBtn = $('#errMoreBtn');
+  if (errMoreBtn) errMoreBtn.addEventListener('click', function () {
+    if (state.authenticated && state.errNextCursor && !state.clientErrorsLoading) loadClientErrors({ append: true });
+  });
+  const alertsEvalBtn = $('#alertsEvalBtn');
+  if (alertsEvalBtn) alertsEvalBtn.addEventListener('click', onEvaluateAlerts);
+  const alertsRefreshBtn = $('#alertsRefreshBtn');
+  if (alertsRefreshBtn) alertsRefreshBtn.addEventListener('click', function () { if (state.authenticated) loadAlerts(); });
+  const fbList = $('#fbList');
+  if (fbList) fbList.addEventListener('click', onFeedbackListClick);
+  const fbRefreshBtn = $('#fbRefreshBtn');
+  if (fbRefreshBtn) fbRefreshBtn.addEventListener('click', function () { if (state.authenticated) loadFeedback(); });
+  const fbExportBtn = $('#fbExportBtn');
+  if (fbExportBtn) fbExportBtn.addEventListener('click', exportFeedback);
+  const fbMoreBtn = $('#fbMoreBtn');
+  if (fbMoreBtn) fbMoreBtn.addEventListener('click', function () {
+    if (state.authenticated && state.feedbackNextCursor && !state.feedbackLoading) loadFeedback({ append: true });
+  });
+  $$('input[name="fb-status"]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      if (!radio.checked) return;
+      state.feedbackStatus = radio.value || '';
+      loadFeedback();
+    });
+  });
+  const opTraceCloseBtn = $('#opTraceCloseBtn');
+  if (opTraceCloseBtn) opTraceCloseBtn.addEventListener('click', function () {
+    const dlg = $('#opTraceDialog');
+    if (dlg) {
+      if (typeof dlg.close === 'function') dlg.close();
+      else { dlg.removeAttribute('open'); try { dlg.open = false; } catch (err) {} }
+    }
+  });
+  document.addEventListener('click', function (event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const btn = target.closest('[data-op-id]');
+    if (btn) {
+      event.preventDefault();
+      const opId = btn.getAttribute('data-op-id');
+      if (opId) showOperationTrace(opId);
+    }
+  });
 
   const qrDialog = $('#qrDialog');
   if (qrDialog) qrDialog.addEventListener('close', function () { stopQr(); });

@@ -1,10 +1,12 @@
 export class HttpError extends Error {
   status: number;
   code: string;
-  constructor(message: string, status = 400, code = 'bad_request') {
+  details?: Record<string, unknown>;
+  constructor(message: string, status = 400, code = 'bad_request', details?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -18,8 +20,8 @@ export function ok<T>(data: T, init: ResponseInit = {}): Response {
   return json({ ok: true, data }, init);
 }
 
-export function fail(message: string, status = 400, code = 'bad_request'): Response {
-  return json({ ok: false, error: { code, message } }, { status });
+export function fail(message: string, status = 400, code = 'bad_request', init: ResponseInit = {}): Response {
+  return json({ ok: false, error: { code, message } }, { ...init, status });
 }
 
 export async function readJson<T = Record<string, unknown>>(request: Request): Promise<T> {
@@ -38,7 +40,14 @@ export async function readJson<T = Record<string, unknown>>(request: Request): P
 }
 
 export function errorResponse(error: unknown): Response {
-  if (error instanceof HttpError) return fail(error.message, error.status, error.code);
+  if (error instanceof HttpError) {
+    const headers: Record<string, string> = {};
+    if (error.details) {
+      if (typeof error.details.upstreamStatus === 'number') headers['x-upstream-status'] = String(error.details.upstreamStatus);
+      if (typeof error.details.upstreamHost === 'string') headers['x-upstream-host'] = error.details.upstreamHost;
+    }
+    return json({ ok: false, error: Object.assign({ code: error.code, message: error.message }, error.details ? { details: error.details } : {}) }, { status: error.status, headers });
+  }
   const message = error instanceof Error ? error.message : String(error);
   return fail(message || '服务器内部错误', 500, 'internal_error');
 }

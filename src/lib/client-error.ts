@@ -1,6 +1,8 @@
 // 前端错误日志字段校验/截断公共辅助：公开路由（routes/client-errors.ts）、
 // Stats DO（durable/stats.ts）与管理员接口共用同一套限制。
 
+import { sanitizeTextSecrets } from './redact';
+
 export const CLIENT_ERROR_KINDS = ['js', 'promise', 'resource', 'module', 'startup', 'manual'] as const;
 export type ClientErrorKind = (typeof CLIENT_ERROR_KINDS)[number];
 
@@ -110,4 +112,208 @@ export function clampClientErrorLimit(value: unknown): number {
       : Number.NaN;
   if (!Number.isFinite(n)) return CLIENT_ERROR_LIMIT_DEFAULT;
   return Math.min(CLIENT_ERROR_LIMIT_MAX, Math.max(1, Math.trunc(n)));
+}
+
+export const CLIENT_ERROR_BATCH_MAX_BODY_BYTES = 48 * 1024;
+export const CLIENT_ERROR_BATCH_MAX_EVENTS = 20;
+export const CLIENT_ERROR_CONTEXT_MAX_BYTES = 4096;
+export const CLIENT_ERROR_V2_CATEGORIES = ['exception', 'api_error', 'download_error', 'resource_error', 'capability_error', 'feedback', 'telemetry'] as const;
+export const CLIENT_ERROR_V2_SEVERITIES = ['fatal', 'error', 'warn', 'info'] as const;
+export const CLIENT_ERROR_V2_OUTCOMES = ['failed_unrecovered', 'recovered', 'cancelled', 'triggered_unverified'] as const;
+export type ClientErrorCategory = (typeof CLIENT_ERROR_V2_CATEGORIES)[number];
+export type ClientErrorSeverity = (typeof CLIENT_ERROR_V2_SEVERITIES)[number];
+export type ClientErrorOutcome = (typeof CLIENT_ERROR_V2_OUTCOMES)[number];
+
+export interface ClientErrorV2Fields {
+  schema_v: number;
+  category: string;
+  severity: string;
+  dedup_key: string;
+  repeat_count: number;
+  first_ts: number;
+  operation_id: string;
+  trace_id: string;
+  session_id: string;
+  stage: string;
+  service: string;
+  action: string;
+  save_mode: string;
+  channel: string;
+  http_status: number;
+  biz_code: string | number;
+  upstream_http: number;
+  target_host: string;
+  final_host: string;
+  edge_colo: string;
+  country: string;
+  outcome: string;
+  app_build: string;
+  context: Record<string, unknown>;
+}
+
+const CLEAN_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const HOST_RE = /^[a-zA-Z0-9.-]{1,120}$/;
+
+export function cleanClientErrorId(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  return CLEAN_ID_RE.test(text) ? text : '';
+}
+
+/** 严格域名清洗：只允许字母数字点横线，拒绝 /?=:% 空格等一切参数注入。 */
+export function cleanClientErrorHost(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().toLowerCase();
+  if (!HOST_RE.test(text) || text.startsWith('.') || text.endsWith('.') || text.includes('..')) return '';
+  return text;
+}
+
+export function clampClientErrorHttp(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(999, Math.max(0, Math.trunc(n)));
+}
+
+export function cleanClientErrorBizCode(value: unknown): string | number {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.trunc(value) : '';
+  if (typeof value === 'string') return cleanClientErrorText(value, 40);
+  return '';
+}
+
+export function normalizeClientErrorCategory(value: unknown): string {
+  const text = cleanClientErrorText(value, 32).toLowerCase();
+  return (CLIENT_ERROR_V2_CATEGORIES as readonly string[]).includes(text) ? text : '';
+}
+
+export function normalizeClientErrorSeverity(value: unknown): string {
+  const text = cleanClientErrorText(value, 16).toLowerCase();
+  return (CLIENT_ERROR_V2_SEVERITIES as readonly string[]).includes(text) ? text : '';
+}
+
+export function normalizeClientErrorOutcome(value: unknown): string {
+  const text = cleanClientErrorText(value, 32).toLowerCase();
+  return (CLIENT_ERROR_V2_OUTCOMES as readonly string[]).includes(text) ? text : '';
+}
+
+function cleanNumberField(value: unknown, min: number, max: number): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** context 白名单清洗：序列化总大小 ≤4KB，超出时逐步裁掉可选子字段，绝不抛错。 */
+export function cleanClientErrorContext(value: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  const input = value as Record<string, unknown>;
+  const urlAgeSec = cleanNumberField(input.urlAgeSec, -1e7, 1e9);
+  if (urlAgeSec !== undefined) out.urlAgeSec = urlAgeSec;
+  const expRemainingSec = cleanNumberField(input.expRemainingSec, -1e7, 1e9);
+  if (expRemainingSec !== undefined) out.expRemainingSec = expRemainingSec;
+  if (input.fallback && typeof input.fallback === 'object' && !Array.isArray(input.fallback)) {
+    const fb = input.fallback as Record<string, unknown>;
+    const cleanFb: Record<string, unknown> = {};
+    const from = sanitizeTextSecrets(fb.from, 80);
+    const to = sanitizeTextSecrets(fb.to, 80);
+    const reason = sanitizeTextSecrets(fb.reason, 80);
+    const attemptMs = cleanNumberField(fb.attemptMs, 0, 600000);
+    if (from) cleanFb.from = from;
+    if (to) cleanFb.to = to;
+    if (reason) cleanFb.reason = reason;
+    if (attemptMs !== undefined) cleanFb.attemptMs = attemptMs;
+    if (Object.keys(cleanFb).length) out.fallback = cleanFb;
+  }
+  if (input.retry && typeof input.retry === 'object' && !Array.isArray(input.retry)) {
+    const rt = input.retry as Record<string, unknown>;
+    const cleanRt: Record<string, unknown> = {};
+    if (rt.attempted !== undefined) cleanRt.attempted = rt.attempted === true || rt.attempted === 1 ? 1 : 0;
+    const count = cleanNumberField(rt.count, 0, 1000);
+    if (count !== undefined) cleanRt.count = count;
+    if (rt.firstCode !== undefined) {
+      const code = cleanClientErrorBizCode(rt.firstCode);
+      if (code !== '') cleanRt.firstCode = code;
+    }
+    if (Object.keys(cleanRt).length) out.retry = cleanRt;
+  }
+  if (typeof input.capability === 'string') {
+    const cap = sanitizeTextSecrets(input.capability, 80);
+    if (cap) out.capability = cap;
+  } else if (input.capability && typeof input.capability === 'object' && !Array.isArray(input.capability)) {
+    const capObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input.capability as Record<string, unknown>).slice(0, 12)) {
+      if (!/^[a-zA-Z0-9_]{1,24}$/.test(k)) continue;
+      if (typeof v === 'boolean') capObj[k] = v;
+      else if (typeof v === 'number' && Number.isFinite(v)) capObj[k] = v;
+      else if (typeof v === 'string') capObj[k] = sanitizeTextSecrets(v, 40);
+    }
+    if (Object.keys(capObj).length) out.capability = capObj;
+  }
+  const uaDataPlatform = sanitizeTextSecrets(input.uaDataPlatform, 40);
+  if (uaDataPlatform) out.uaDataPlatform = uaDataPlatform;
+  const effectiveType = cleanClientErrorText(input.effectiveType, 20);
+  if (effectiveType) out.effectiveType = effectiveType;
+  if (input.isMobile !== undefined) out.isMobile = Number(input.isMobile) === 1 || input.isMobile === true ? 1 : 0;
+  const entryIndex = cleanNumberField(input.entryIndex, 0, 100000);
+  if (entryIndex !== undefined) out.entryIndex = entryIndex;
+  const receivedBytes = cleanNumberField(input.receivedBytes, 0, 1e15);
+  if (receivedBytes !== undefined) out.receivedBytes = receivedBytes;
+  const expectedBytes = cleanNumberField(input.expectedBytes, 0, 1e15);
+  if (expectedBytes !== undefined) out.expectedBytes = expectedBytes;
+  const downloadMode = cleanClientErrorText(input.downloadMode, 24);
+  if (downloadMode) out.downloadMode = downloadMode;
+
+  // 超 4KB 时按优先级从低到高裁剪，保留 urlAgeSec 等核心诊断字段
+  const dropOrder = ['expectedBytes', 'receivedBytes', 'entryIndex', 'effectiveType', 'uaDataPlatform', 'capability', 'downloadMode', 'fallback', 'retry', 'isMobile'];
+  for (const key of dropOrder) {
+    if (new TextEncoder().encode(JSON.stringify(out)).byteLength <= CLIENT_ERROR_CONTEXT_MAX_BYTES) break;
+    delete out[key];
+  }
+  while (new TextEncoder().encode(JSON.stringify(out)).byteLength > CLIENT_ERROR_CONTEXT_MAX_BYTES && Object.keys(out).length) {
+    delete out[Object.keys(out)[0]];
+  }
+  return out;
+}
+
+/** v2 扩展字段白名单清洗（不含 v1 基础字段）。 */
+export function cleanClientErrorV2Fields(body: Record<string, unknown>): ClientErrorV2Fields {
+  const firstTsRaw = Number(body.first_ts);
+  return {
+    schema_v: body.schema_v === 2 || body.schema_v === '2' ? 2 : 1,
+    category: normalizeClientErrorCategory(body.category),
+    severity: normalizeClientErrorSeverity(body.severity),
+    dedup_key: cleanClientErrorText(body.dedup_key, 128),
+    repeat_count: Math.max(1, Math.min(1000000, clampClientErrorInt(body.repeat_count === undefined ? 1 : body.repeat_count, 1000000) || 1)),
+    first_ts: Number.isFinite(firstTsRaw) && firstTsRaw > 0 ? Math.min(Math.floor(firstTsRaw), Date.now() + 60000) : 0,
+    operation_id: cleanClientErrorId(body.operation_id),
+    trace_id: cleanClientErrorId(body.trace_id),
+    session_id: cleanClientErrorId(body.session_id),
+    stage: cleanClientErrorText(body.stage, 40),
+    service: cleanClientErrorText(body.service, 40),
+    action: cleanClientErrorText(body.action, 60),
+    save_mode: cleanClientErrorText(body.save_mode, 24),
+    channel: cleanClientErrorText(body.channel, 24),
+    http_status: clampClientErrorHttp(body.http_status),
+    biz_code: cleanClientErrorBizCode(body.biz_code),
+    upstream_http: clampClientErrorHttp(body.upstream_http),
+    target_host: cleanClientErrorHost(body.target_host),
+    final_host: cleanClientErrorHost(body.final_host),
+    edge_colo: cleanClientErrorText(body.edge_colo, 16).replace(/[^a-zA-Z0-9-]/g, ''),
+    country: cleanClientErrorText(body.country, 8).replace(/[^a-zA-Z]/g, '').toUpperCase(),
+    outcome: normalizeClientErrorOutcome(body.outcome),
+    app_build: cleanClientErrorText(body.app_build, 80),
+    context: cleanClientErrorContext(body.context),
+  };
+}
+
+/** 已知无害的 ViewTransition 拒绝：计入噪声计数，不写错误明细。 */
+export function isViewTransitionNoise(input: { kind?: unknown; message?: unknown; stack?: unknown }): boolean {
+  const kind = typeof input.kind === 'string' ? input.kind : '';
+  if (kind !== 'promise') return false;
+  const message = typeof input.message === 'string' ? input.message : '';
+  if (!/Transition was aborted because of invalid state|ViewTransition opt-in disabled|Skipping view transition/i.test(message)) {
+    return false;
+  }
+  const stack = typeof input.stack === 'string' ? input.stack : '';
+  return !stack || !/assets\//.test(stack);
 }
