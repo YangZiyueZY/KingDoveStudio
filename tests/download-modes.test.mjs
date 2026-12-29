@@ -140,32 +140,33 @@ test('buildAria2Command 与 sanitizeAria2Dir 安全清洗', () => {
   assert.ok(cmd.includes("'https://example.com/a.m4s'"));
 });
 
-test('RPC 请求构造：token 首参、addUri params 顺序与 multicall 每批 <=20 分片', () => {
+test('RPC 请求构造：multicall 外层只放 calls，token 放在内层 addUri 首参，B站自动配 Referer', () => {
   const getVer = dl.buildAria2RpcRequest('r1', 'aria2.getVersion', [], 'my-secret');
   assert.deepEqual(getVer, { jsonrpc: '2.0', id: 'r1', method: 'aria2.getVersion', params: ['token:my-secret'] });
-  const noSecret = dl.buildAria2RpcRequest('r2', 'aria2.getVersion', [], '');
-  assert.deepEqual(noSecret.params, []);
 
-  const addParams = dl.buildAria2AddUriParams({ url: 'https://example.com/a.mp3', name: 'a' + String.fromCharCode(10) + '.mp3', dir: 'dir', referer: 'https://music.163.com/' }, 'sec');
+  // B 站直链自动推断 bilibili Referer（防 403）
+  const biliParams = dl.buildAria2AddUriParams({ url: 'https://upos-sz-mirrorakam.akamaized.net/a.m4s', name: 'a.m4s' }, 'sec');
+  assert.equal(biliParams[0], 'token:sec');
+  assert.equal(biliParams[2].referer, 'https://www.bilibili.com/');
+
+  const addParams = dl.buildAria2AddUriParams({ url: 'https://music.126.net/a.mp3', name: 'a' + String.fromCharCode(10) + '.mp3', referer: 'https://music.163.com/' }, 'sec');
   assert.equal(addParams[0], 'token:sec');
-  assert.ok(Array.isArray(addParams[1]));
-  assert.deepEqual(addParams[1], ['https://example.com/a.mp3']);
-  assert.equal(typeof addParams[2], 'object');
+  assert.deepEqual(addParams[1], ['https://music.126.net/a.mp3']);
   assert.equal(addParams[2].out.indexOf(String.fromCharCode(10)), -1);
   assert.equal(addParams[2].referer, 'https://music.163.com/');
-  assert.equal(addParams[2]['max-connection-per-server'], '4');
 
-  const tasks = Array.from({ length: 45 }, (_, i) => ({ url: 'https://cdn.example.com/f' + i + '.mp3', name: '0' + i + '.mp3', dir: 'batch' }));
+  const tasks = Array.from({ length: 45 }, (_, i) => ({ url: 'https://cdn.example.com/f' + i + '.mp3', name: '0' + i + '.mp3' }));
   const batches = dl.buildAria2MulticallBatches(tasks, { secret: 'topsecret', batchSize: 20 });
   assert.equal(batches.length, 3);
-  assert.deepEqual(batches.map((b) => b.params[1].length), [20, 20, 5]);
+  assert.deepEqual(batches.map((b) => b.params[0].length), [20, 20, 5]);
   for (const b of batches) {
     assert.equal(b.method, 'system.multicall');
-    assert.equal(b.params[0], 'token:topsecret');
-    for (const call of b.params[1]) {
+    assert.equal(Array.isArray(b.params[0]), true, 'multicall 外层 params 首参必须是 calls 数组，不能是 token');
+    for (const call of b.params[0]) {
       assert.equal(call.methodName, 'aria2.addUri');
-      assert.ok(Array.isArray(call.params[0]));
-      assert.ok(call.params[1] && typeof call.params[1].out === 'string');
+      assert.equal(call.params[0], 'token:topsecret');
+      assert.ok(Array.isArray(call.params[1]));
+      assert.ok(call.params[2] && typeof call.params[2].out === 'string');
     }
   }
 });

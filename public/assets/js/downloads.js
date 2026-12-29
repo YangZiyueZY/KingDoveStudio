@@ -131,6 +131,19 @@ export function buildAria2RpcRequest(id, method, params, secret) {
   return { jsonrpc: '2.0', id: String(id), method: method, params: args };
 }
 
+// 根据任务 URL 或所属服务推断防盗链 Referer（绝不给 B 站链接误传网易云 Referer）。
+export function inferAria2Referer(task) {
+  const t = task || {};
+  const rawUrl = String(t.url || '');
+  // 本站签名代理/直连跳转链接由 Worker 端注入 Referer，外部工具访问本站不需要带特定 Referer
+  if (rawUrl.indexOf('/api/proxy') !== -1 || rawUrl.indexOf('/api/dl') !== -1) {
+    return t.referer === '' ? '' : (t.referer || '');
+  }
+  if (t.referer) return String(t.referer);
+  if (t.service === 'bilibili' || /bilibili|bilivideo|hdslb|akamaized\.net/i.test(rawUrl)) return 'https://www.bilibili.com/';
+  return 'https://music.163.com/';
+}
+
 // 构造单条 aria2.addUri 的 params（token 首参 + [url] + 选项对象）。
 export function buildAria2AddUriParams(task, secret = '') {
   const t = task || {};
@@ -139,17 +152,24 @@ export function buildAria2AddUriParams(task, secret = '') {
   const url = isProxy ? absoluteProxyUrl(rawUrl) : rawUrl;
   const optionsObj = {
     out: sanitizeAria2Out(t.out || t.name || t.filename, 'download'),
-    'max-connection-per-server': '4',
   };
-  const dir = sanitizeAria2Dir(t.dir || '');
-  if (dir) optionsObj.dir = dir;
-  const referer = singleLine(t.referer || 'https://music.163.com/');
+  // 可选连接数（保守 4，避免部分 CDN 节点并发过高限速）
+  optionsObj['max-connection-per-server'] = '4';
+  optionsObj.split = '4';
+  // 注意：不强推相对 dir（Windows 下 aria2 若以系统服务/快捷方式启动，工作目录可能无写权限导致 errorCode 13）；
+  // 默认让 aria2 写入其自身配置的下载目录。仅当显式传入绝对路径 dir（如 D:/Downloads）时才传递。
+  const dirRaw = String(t.dir || '').trim();
+  if (/^(?:[A-Za-z]:[\/]|[\/])/.test(dirRaw)) optionsObj.dir = singleLine(dirRaw);
+  const referer = inferAria2Referer(t);
   if (referer) optionsObj.referer = referer;
-  optionsObj['user-agent'] = singleLine(t.userAgent || DESKTOP_UA);
+  const ua = t.userAgent ? singleLine(t.userAgent) : (referer.indexOf('bilibili.com') >= 0 ? DESKTOP_UA : '');
+  if (ua) optionsObj['user-agent'] = ua;
   return (secret ? ['token:' + String(secret)] : []).concat([[url], optionsObj]);
 }
 
-// 把任务列表分批构造成 system.multicall 请求（每批 <= batchSize，默认 20；外层 params 首参为 token）。
+// 把任务列表分批构造成 system.multicall 请求。
+// 注意：aria2 的 system.multicall 外层 params 只能是 [calls]（不能放 token，否则报错 'parameter at 0 has wrong type'），
+// token 必须放在每个内层 method 的 params 首参。
 export function buildAria2MulticallBatches(tasks, options = {}) {
   const opts = options || {};
   const size = Math.max(1, Math.min(20, Number(opts.batchSize) || 20));
@@ -159,15 +179,14 @@ export function buildAria2MulticallBatches(tasks, options = {}) {
   let rpcId = Number(opts.startId) || 1000;
   for (let i = 0; i < list.length; i += size) {
     const slice = list.slice(i, i + size);
-    const calls = slice.map((task) => {
-      // system.multicall 规范：token 放在 multicall 的 params 首参，对整批子调用统一生效。
-      return { methodName: 'aria2.addUri', params: buildAria2AddUriParams(Object.assign({ referer: opts.referer }, task), '') };
-    });
-    batches.push(buildAria2RpcRequest(rpcId++, 'system.multicall', [calls], secret));
+    const calls = slice.map((task) => ({
+      methodName: 'aria2.addUri',
+      params: buildAria2AddUriParams(Object.assign({ referer: task.referer || opts.referer || '' }, task), secret),
+    }));
+    batches.push({ jsonrpc: '2.0', id: String(rpcId++), method: 'system.multicall', params: [calls] });
   }
   return batches;
 }
-
 function isCancelLike(err, taskMeta) {
   const meta = taskMeta || {};
   if (meta._cancel || meta.cancelled || meta.status === 'cancelled') return true;
@@ -2111,50 +2130,123 @@ export function isAria2RpcVerified() {
 }
 
 // 通过分批 system.multicall（每批 <=20）把任务推送到本机 aria2；需已通过连接测试。
+function sendAria2RpcMessages(target, messages, timeoutMs = 30000) {
+  const list = Array.isArray(messages) ? messages : [messages];
+  const byId = new Map();
+  list.forEach((m) => { if (m && m.id !== undefined) byId.set(String(m.id), m); });
+  if (/^https?:\/\//i.test(target) && typeof fetch === 'function') {
+    return fetch(target, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list.length === 1 ? list[0] : list) })
+      .then((r) => r.json())
+      .then((data) => {
+        const arr = Array.isArray(data) ? data : [data];
+        const out = new Map();
+        arr.forEach((d) => { if (d && d.id !== undefined) out.set(String(d.id), d); });
+        return out;
+      });
+  }
+  return new Promise((resolve, reject) => {
+    if (typeof WebSocket !== 'function') { reject(new Error('当前浏览器不支持 WebSocket')); return; }
+    let ws = null;
+    const pending = new Map();
+    byId.forEach((m, k) => pending.set(k, m));
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { if (ws && ws.readyState <= 1) ws.close(); } catch (e) { /* 忽略 */ }
+      if (err) reject(err); else resolve(val);
+    };
+    const timer = setTimeout(() => finish(new Error('RPC 响应超时（已发送 ' + list.length + ' 批请求）')), timeoutMs);
+    try { ws = new WebSocket(target); } catch (e) { finish(e); return; }
+    ws.onopen = () => {
+      list.forEach((m) => { try { ws.send(JSON.stringify(m)); } catch (e) { finish(e); } });
+    };
+    ws.onerror = () => finish(new Error('推送失败：WebSocket 连接被断开或被浏览器拦截'));
+    ws.onclose = () => { if (!settled && pending.size > 0) finish(new Error('连接提前关闭，部分推送未收到确认')); };
+    ws.onmessage = (ev) => {
+      let data = null;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      const arr = Array.isArray(data) ? data : [data];
+      for (const item of arr) {
+        if (!item || item.id === undefined || item.id === null) continue; // 忽略 aria2 主动推送的通知帧
+        const key = String(item.id);
+        if (pending.has(key)) pending.delete(key);
+        byId.set('__done_' + key, item);
+      }
+      if (pending.size === 0) {
+        const out = new Map();
+        byId.forEach((v, k) => { if (k.indexOf('__done_') === 0) out.set(k.slice(7), v); });
+        finish(null, out);
+      }
+    };
+  });
+}
+
+function parseMulticallResults(responseMap) {
+  const gids = [];
+  const errors = [];
+  responseMap.forEach((resp) => {
+    if (resp.error) { errors.push(String(resp.error.message || 'RPC 错误')); return; }
+    // system.multicall 返回 result: [ [gid1], [gid2], ... ]，失败项为 { code, message }
+    const items = Array.isArray(resp.result) ? resp.result : [];
+    items.forEach((sub) => {
+      if (Array.isArray(sub) && typeof sub[0] === 'string') gids.push(sub[0]);
+      else if (sub && typeof sub === 'object' && sub.code !== undefined) {
+        // 若 multicall 子调用因未鉴权失败（ Unauthorized ），给出明确提示
+        const msg = sub.message || ('code ' + sub.code);
+        errors.push('子任务被拒绝：' + msg + (/token|unauthor/i.test(String(msg)) ? '（请检查 rpc-secret 是否一致）' : ''));
+      } else if (typeof sub === 'string') {
+        gids.push(sub);
+      }
+    });
+  });
+  return { gids, errors };
+}
+
+function checkAria2TasksHealth(target, secret, gids) {
+  if (!gids.length) return Promise.resolve(null);
+  const delay = new Promise((r) => setTimeout(r, 2000));
+  const sample = gids.slice(0, 10);
+  return delay.then(() => {
+    const reqs = sample.map((gid, i) => ({ jsonrpc: '2.0', id: 'chk-' + i, method: 'aria2.tellStatus', params: (secret ? ['token:' + secret] : []).concat([gid, ['gid', 'status', 'errorCode', 'errorMessage']]) }));
+    return sendAria2RpcMessages(target, reqs, 8000).then((map) => {
+      let failedNow = 0;
+      let firstErr = '';
+      map.forEach((resp) => {
+        const st = resp && resp.result;
+        if (st && (st.status === 'error' || Number(st.errorCode) > 0)) {
+          failedNow += 1;
+          if (!firstErr) firstErr = st.errorMessage || ('errorCode ' + st.errorCode);
+        }
+      });
+      return { checked: sample.length, failedNow, firstErr };
+    }).catch(() => null);
+  });
+}
+
+// 通过分批 system.multicall（每批 <=20）把任务推送到本机 aria2；兼容 WebSocket 与 HTTP RPC。
 export function pushTasksToAria2(tasks, configOverride) {
   const cfg = configOverride || getAria2RpcConfig();
   if (!cfg.enabled || (!configOverride && !isAria2RpcVerified())) {
     return Promise.reject(new Error('请先在「设置 → 直连本机 aria2 RPC（实验）」开启并点击「测试连接」通过后再推送；当前可先用清单导出。'));
   }
-  const batches = buildAria2MulticallBatches(tasks, { secret: cfg.secret || '', batchSize: 20 });
-  return new Promise((resolve, reject) => {
-    if (typeof WebSocket !== 'function') { reject(new Error('当前浏览器不支持 WebSocket')); return; }
-    let ws;
-    try { ws = new WebSocket(cfg.url); } catch (e) { reject(e); return; }
-    let index = 0;
-    let pushed = 0;
-    const timer = setTimeout(() => { try { ws.close(); } catch (e) {} reject(new Error('推送超时，已送出 ' + pushed + ' 个任务')); }, 30000);
-    const sendNext = () => {
-      if (index >= batches.length) {
-        clearTimeout(timer);
-        try { ws.close(); } catch (e) {}
-        resolve({ pushed });
-        return;
-      }
-      const batch = batches[index++];
-      ws.send(JSON.stringify(batch));
-    };
-    ws.onopen = sendNext;
-    ws.onerror = () => { clearTimeout(timer); reject(new Error('推送失败：连接被浏览器拦截或断开（已推送 ' + pushed + ' 个），请改用清单导出')); };
-    ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        const arr = Array.isArray(data) ? data : [data];
-        for (const item of arr) {
-          if (item && item.error) {
-            clearTimeout(timer);
-            try { ws.close(); } catch (e) {}
-            reject(new Error('aria2 拒绝任务：' + (item.error.message || '未知错误')));
-            return;
-          }
-          if (item && item.result) pushed += 1;
-        }
-      } catch (e) { /* 忽略非 JSON 帧 */ }
-      sendNext();
-    };
+  const secret = cfg.secret || '';
+  const batches = buildAria2MulticallBatches(tasks, { secret, batchSize: 20 });
+  if (!batches.length) return Promise.reject(new Error('没有可推送的有效任务'));
+  const target = String(cfg.url || '').trim();
+  return sendAria2RpcMessages(target, batches, 30000).then((responseMap) => {
+    const { gids, errors } = parseMulticallResults(responseMap);
+    if (!gids.length && errors.length) {
+      throw new Error('aria2 拒绝了全部任务：' + errors.slice(0, 3).join('；'));
+    }
+    return checkAria2TasksHealth(target, secret, gids).then((health) => {
+      const res = { pushed: gids.length, requested: (tasks || []).length, errors: errors.slice(0, 5), health };
+      if (errors.length && gids.length) res.partial = true;
+      return res;
+    });
   });
 }
-
 // 本地保存文本（aria2 清单 .txt），复用安全 Blob 下载。
 export function saveTextAsFile(text, filename, mime = 'text/plain;charset=utf-8') {
   triggerBlob([String(text || '')], filename, mime);
@@ -2313,7 +2405,7 @@ export function openToolModeDialog(options = {}) {
       btn.disabled = true;
       setStatus('正在分批推送到本机 aria2…');
       pushTasksToAria2(tasks).then((res) => {
-        setStatus('推送完成：已把 ' + (res.pushed || 0) + ' 条 addUri 指令提交给本机 aria2（可在 AriaNg 查看进度）。');
+        if (res.health && res.health.failedNow > 0) {          setStatus('推送了 ' + res.pushed + ' 条任务，但其中 ' + res.health.failedNow + ' 条已开始下载就失败：' + (res.health.firstErr || '未知错误') + '（若为 HTTP 403 请检查直链是否过期或改用本站代理链接）', true);        } else if (res.errors && res.errors.length) {          setStatus('部分推送成功：已添加 ' + res.pushed + ' 条，失败 ' + res.errors.length + ' 条（' + res.errors.join('；') + '）', true);        } else {          setStatus('推送成功：' + (res.pushed || 0) + ' 个任务已加入 aria2 下载队列（可在 AriaNg / Motrix 查看下载进度）。');        }
       }).catch((error) => {
         setStatus('推送失败：' + (error && error.message ? error.message : String(error)) + '（未推送的部分请用清单导出）');
       }).then(() => {
