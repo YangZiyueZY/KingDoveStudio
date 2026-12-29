@@ -168,6 +168,20 @@ function bindModeDelegation() {
   });
 }
 
+function upsertBanner(anchor, id, html) {
+  if (typeof document === 'undefined' || !anchor || !anchor.parentNode) return;
+  let el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = id;
+    el.className = 'ef-notice bs-mode-banner';
+    el.setAttribute('data-flag', '兼容模式');
+    anchor.parentNode.insertBefore(el, anchor);
+  }
+  el.innerHTML = html;
+  el.hidden = false;
+}
+
 // 同步页面上的批量 / 打包禁用态与提示条。
 function syncDownloadModeControls() {
   applyDownloadModeUI();
@@ -229,7 +243,7 @@ export function initSettings() {
     select.addEventListener('change', () => {
       const saved = setNeteaseSaveFormat(select.value);
       select.value = saved;
-      updateStatus('已保存：' + neteaseFormatLabel(saved) + '；默认模式下转发下载将在浏览器本地转换（兼容模式不转换）。');
+      updateStatus('已保存：' + neteaseFormatLabel(saved) + '；转发下载将在浏览器本地转换（兼容模式完成后弹出浏览器保存）。');
     });
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
