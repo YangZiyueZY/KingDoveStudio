@@ -923,6 +923,7 @@ export function initBilibili() {
       const useUpstream = /^https?:\/\//i.test(upstream);
       return {
         url: useUpstream ? upstream : entry.url,
+        fallbackUrl: entry.url && entry.url !== upstream ? entry.url : '',
         out: entry.name,
         dir: cleanDir,
         referer,

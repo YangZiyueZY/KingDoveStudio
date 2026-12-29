@@ -82,11 +82,11 @@ export function buildAria2ListText(tasks, options = {}) {
     const rawUrl = singleLine(item.url || item.proxyUrl || '');
     if (!rawUrl) return;
     const isProxy = item.isProxy !== undefined ? Boolean(item.isProxy) : (rawUrl.indexOf('/api/proxy') !== -1 || rawUrl.indexOf('/api/dl') !== -1);
-    const url = isProxy ? absoluteProxyUrl(rawUrl) : rawUrl;
+    const url = isProxy ? absoluteProxyUrl(rawUrl) : (item.mirrorRewrite !== false ? toMainlandMirrorUrl(rawUrl) : rawUrl);
     if (isProxy) proxyCount += 1;
     const out = sanitizeAria2Out(item.out || item.filename || item.name, 'file_' + (index + 1));
     const dir = sanitizeAria2Dir(item.dir || opts.dir || '');
-    const referer = singleLine(item.referer || opts.referer || 'https://music.163.com/');
+    const referer = singleLine(inferAria2Referer({ url: rawUrl, service: item.service || '', referer: item.referer || opts.referer || '' }));
     const ua = singleLine(item.userAgent || item['user-agent'] || opts.userAgent || DESKTOP_UA);
     lines.push(url);
     lines.push('  out=' + out);
@@ -131,6 +131,26 @@ export function buildAria2RpcRequest(id, method, params, secret) {
   return { jsonrpc: '2.0', id: String(id), method: method, params: args };
 }
 
+// 将海外解析常见的境外镜像或易 403 的 PCDN 直链改写为国内通用 UPOS 镜像（保留原 path 与签名 query）。
+// 实测国内 UPOS（mirrorcos / mirrorali / mirrorhw）不严格校验 host 签名且对大陆客户端开放，下载可达 6MB/s+。
+const CN_UPOS_MIRRORS = ['upos-sz-mirrorcos.bilivideo.com', 'upos-sz-mirrorali.bilivideo.com', 'upos-sz-mirrorhw.bilivideo.com'];
+export function toMainlandMirrorUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(s)) return s;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    // 国内非 PCDN 的 *.bilivideo.com 且不含 cosov 的镜像保持原样
+    if (host.endsWith('.bilivideo.com') && host.indexOf('cosov') < 0 && host.indexOf('mcdn') < 0) return s;
+    // akamaized.net、cosov（海外 COS）、mcdn（PCDN，可能 IPv6）、mountaintoys、szbdyd 等改写为国内 UPOS 镜像
+    if (host.endsWith('akamaized.net') || host.indexOf('cosov') >= 0 || host.indexOf('mcdn') >= 0 || host.indexOf('mountaintoys') >= 0 || host.endsWith('bilivideo.cn')) {
+      u.protocol = 'https:';
+      u.hostname = CN_UPOS_MIRRORS[0];
+      return u.toString();
+    }
+  } catch (e) { /* 忽略非法 URL */ }
+  return s;
+}
 // 根据任务 URL 或所属服务推断防盗链 Referer（绝不给 B 站链接误传网易云 Referer）。
 export function inferAria2Referer(task) {
   const t = task || {};
@@ -2204,35 +2224,44 @@ function parseMulticallResults(responseMap) {
   return { gids, errors };
 }
 
-function checkAria2TasksHealth(target, secret, gids) {
+function checkAria2TasksHealth(target, secret, gids, timeoutMs = 2500) {
   if (!gids.length) return Promise.resolve(null);
-  const delay = new Promise((r) => setTimeout(r, 2000));
-  const sample = gids.slice(0, 10);
+  const delay = new Promise((r) => setTimeout(r, timeoutMs));
+  const sample = gids.slice(0, 30);
   return delay.then(() => {
     const reqs = sample.map((gid, i) => ({ jsonrpc: '2.0', id: 'chk-' + i, method: 'aria2.tellStatus', params: (secret ? ['token:' + secret] : []).concat([gid, ['gid', 'status', 'errorCode', 'errorMessage']]) }));
     return sendAria2RpcMessages(target, reqs, 8000).then((map) => {
-      let failedNow = 0;
+      const badGids = [];
       let firstErr = '';
       map.forEach((resp) => {
         const st = resp && resp.result;
         if (st && (st.status === 'error' || Number(st.errorCode) > 0)) {
-          failedNow += 1;
+          badGids.push(String(st.gid || ''));
           if (!firstErr) firstErr = st.errorMessage || ('errorCode ' + st.errorCode);
         }
       });
-      return { checked: sample.length, failedNow, firstErr };
+      return { checked: sample.length, failedNow: badGids.length, firstErr, badGids };
     }).catch(() => null);
   });
 }
 
+function removeAria2Tasks(target, secret, gids) {
+  if (!gids || !gids.length) return Promise.resolve();
+  const reqs = gids.filter(Boolean).map((gid, i) => ({ jsonrpc: '2.0', id: 'rm-' + i, method: 'aria2.remove', params: (secret ? ['token:' + secret] : []).concat([gid]) }));
+  if (!reqs.length) return Promise.resolve();
+  return sendAria2RpcMessages(target, reqs, 8000).catch(() => null);
+}
+
 // 通过分批 system.multicall（每批 <=20）把任务推送到本机 aria2；兼容 WebSocket 与 HTTP RPC。
+// 直链若 403/567 失败且提供 fallbackUrl（本站代理链接），自动移除失败任务并用代理链接补推。
 export function pushTasksToAria2(tasks, configOverride) {
   const cfg = configOverride || getAria2RpcConfig();
   if (!cfg.enabled || (!configOverride && !isAria2RpcVerified())) {
     return Promise.reject(new Error('请先在「设置 → 直连本机 aria2 RPC（实验）」开启并点击「测试连接」通过后再推送；当前可先用清单导出。'));
   }
   const secret = cfg.secret || '';
-  const batches = buildAria2MulticallBatches(tasks, { secret, batchSize: 20 });
+  const list = (Array.isArray(tasks) ? tasks : []).filter((t) => t && t.url);
+  const batches = buildAria2MulticallBatches(list, { secret, batchSize: 20 });
   if (!batches.length) return Promise.reject(new Error('没有可推送的有效任务'));
   const target = String(cfg.url || '').trim();
   return sendAria2RpcMessages(target, batches, 30000).then((responseMap) => {
@@ -2241,9 +2270,37 @@ export function pushTasksToAria2(tasks, configOverride) {
       throw new Error('aria2 拒绝了全部任务：' + errors.slice(0, 3).join('；'));
     }
     return checkAria2TasksHealth(target, secret, gids).then((health) => {
-      const res = { pushed: gids.length, requested: (tasks || []).length, errors: errors.slice(0, 5), health };
-      if (errors.length && gids.length) res.partial = true;
-      return res;
+      const badGids = (health && health.badGids) || [];
+      if (!badGids.length) {
+        return { pushed: gids.length, requested: list.length, errors: errors.slice(0, 5), health, fallbackPushed: 0 };
+      }
+      // 找出失败任务中提供了本站代理备用链接（fallbackUrl）的任务，移除旧任务并用代理重推
+      const retryItems = [];
+      badGids.forEach((gid) => {
+        // gids 顺序与 list 一一对应（按批次切片顺序），通过位置索引映射
+        const idx = gids.indexOf(gid);
+        if (idx >= 0) {
+          const orig = list[idx];
+          const fb = orig && (orig.fallbackUrl || orig.proxyFallbackUrl);
+          if (fb) retryItems.push(Object.assign({}, orig, { url: fb, mirrorRewrite: false, proxyFallbackUsed: true }));
+        }
+      });
+      if (!retryItems.length) {
+        return { pushed: gids.length - badGids.length, requested: list.length, errors: errors.slice(0, 5), health, fallbackPushed: 0 };
+      }
+      return removeAria2Tasks(target, secret, badGids).then(() => {
+        const retryBatches = buildAria2MulticallBatches(retryItems, { secret, batchSize: 20 });
+        return sendAria2RpcMessages(target, retryBatches, 30000).then((r2Map) => {
+          const r2 = parseMulticallResults(r2Map);
+          return checkAria2TasksHealth(target, secret, r2.gids, 2000).then((h2) => ({
+            pushed: (gids.length - badGids.length) + r2.gids.length,
+            requested: list.length,
+            errors: errors.concat(r2.errors).slice(0, 5),
+            health: h2,
+            fallbackPushed: retryItems.length,
+          }));
+        });
+      });
     });
   });
 }
@@ -2319,7 +2376,11 @@ export function openToolModeDialog(options = {}) {
   const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
   setText('tool-dialog-title', options.title || '下载工具任务面板');
   const body = document.getElementById('tool-dialog-body');
-  const tasks = (options.tasks || []).filter((t) => t && t.url);
+  const tasks = (options.tasks || []).filter((t) => t && t.url).map((t) => {
+    const item = Object.assign({}, t);
+    if (!item.fallbackUrl && options.fallbackUrl) item.fallbackUrl = options.fallbackUrl;
+    return item;
+  });
   const hasProxy = tasks.some((t) => String(t.url).indexOf('/api/proxy') !== -1 || String(t.url).indexOf('/api/dl') !== -1);
   const isIdmOnly = options.kind === 'idm';
   const rpcReady = isAria2RpcVerified();
@@ -2405,7 +2466,7 @@ export function openToolModeDialog(options = {}) {
       btn.disabled = true;
       setStatus('正在分批推送到本机 aria2…');
       pushTasksToAria2(tasks).then((res) => {
-        if (res.health && res.health.failedNow > 0) {          setStatus('推送了 ' + res.pushed + ' 条任务，但其中 ' + res.health.failedNow + ' 条已开始下载就失败：' + (res.health.firstErr || '未知错误') + '（若为 HTTP 403 请检查直链是否过期或改用本站代理链接）', true);        } else if (res.errors && res.errors.length) {          setStatus('部分推送成功：已添加 ' + res.pushed + ' 条，失败 ' + res.errors.length + ' 条（' + res.errors.join('；') + '）', true);        } else {          setStatus('推送成功：' + (res.pushed || 0) + ' 个任务已加入 aria2 下载队列（可在 AriaNg / Motrix 查看下载进度）。');        }
+        if (res.fallbackPushed > 0 && (!res.health || !res.health.failedNow)) {          setStatus('推送成功：共 ' + res.pushed + ' 个任务正在下载。其中 ' + res.fallbackPushed + ' 条上游直链被防盗链拒绝，已自动改用本站中转链接补推。');        } else if (res.health && res.health.failedNow > 0) {          setStatus('推送了 ' + res.pushed + ' 条任务，但其中 ' + res.health.failedNow + ' 条开始下载即失败：' + (res.health.firstErr || '未知错误') + '（链接可能已过期，请重新解析后推送）', true);        } else if (res.errors && res.errors.length) {          setStatus('部分推送成功：已添加 ' + res.pushed + ' 条，失败 ' + res.errors.length + ' 条（' + res.errors.join('；') + '）', true);        } else {          setStatus('推送成功：' + (res.pushed || 0) + ' 个任务已加入 aria2 下载队列（可在 AriaNg / Motrix 查看下载进度）。');        }
       }).catch((error) => {
         setStatus('推送失败：' + (error && error.message ? error.message : String(error)) + '（未推送的部分请用清单导出）');
       }).then(() => {
