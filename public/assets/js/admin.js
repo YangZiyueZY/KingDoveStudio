@@ -1570,56 +1570,74 @@ function renderTraceTable(trace) {
 
 function renderFeedbackItem(f) {
   const id = String(f.id || '');
+  const code = f.feedback_code || f.feedbackCode || id;
   const status = String(f.status || 'new');
   const expanded = !!(state.feedbackExpanded && state.feedbackExpanded[id]);
   const trace = parseMaybeJson(f.trace) || parseMaybeJson(f.trace_json) || [];
   const env = parseMaybeJson(f.env) || parseMaybeJson(f.env_json) || {};
   const envBrief = [];
   const caps = env.capabilities && typeof env.capabilities === 'object' ? env.capabilities : env;
-  if (caps.showSaveFilePicker !== undefined) envBrief.push('sw=' + (caps.showSaveFilePicker ? 1 : 0));
-  if (caps.blobUrl !== undefined) envBrief.push('blob=' + (caps.blobUrl ? 1 : 0));
-  if (caps.mobile !== undefined) envBrief.push('mobile=' + (caps.mobile ? 1 : 0));
-  if (env.viewport) envBrief.push(env.viewport);
+  if (caps.showSaveFilePicker !== undefined) envBrief.push('支持文件选择器=' + (caps.showSaveFilePicker ? '是' : '否'));
+  if (caps.blobUrl !== undefined) envBrief.push('Blob 下载=' + (caps.blobUrl ? '支持' : '不支持'));
+  if (caps.mobile !== undefined) envBrief.push('移动设备=' + (caps.mobile ? '是' : '否'));
+  if (env.viewport) envBrief.push('视口 ' + env.viewport);
+  if (env.capabilitiesText || (typeof env.capabilities === 'string' && env.capabilities)) envBrief.push(String(env.capabilitiesText || env.capabilities));
+  const envText = envBrief.length ? envBrief.join(' · ') : (Object.keys(env).length ? JSON.stringify(env).slice(0, 300) : '无额外环境信息');
+  const catLabel = f.category ? (CATEGORY_LABEL[f.category] || (f.category === 'other' ? '其他' : f.category)) : '';
+  const statusOptions = ['new', 'triaged', 'resolved', 'ignored'].map(function (s) {
+    return '<option value="' + s + '"' + (s === status ? ' selected' : '') + '>' + FB_STATUS_LABEL[s] + '</option>';
+  }).join('');
   return '<article class="ef-panel fb-card" data-fb-id="' + esc(id) + '">' +
     '<div class="fb-card-top">' +
-      '<b class="fb-code">' + esc(f.feedback_code || id || '(无编号)') + '</b>' +
+      '<b class="fb-code">' + esc(code || '(无编号)') + '</b>' +
       '<span class="fb-status fb-status-' + esc(status) + '">' + esc(FB_STATUS_LABEL[status] || status) + '</span>' +
-      (f.category ? '<span class="err-kind-code">' + esc(CATEGORY_LABEL[f.category] || f.category) + '</span>' : '') +
-      '<time class="err-time">' + esc(fmtTs(f.ts)) + '</time>' +
+      (catLabel ? '<span class="err-kind-code">' + esc(catLabel) + '</span>' : '') +
+      '<time class="err-time fb-time">' + esc(fmtTs(f.ts)) + '</time>' +
     '</div>' +
-    '<p class="fb-note">' + esc(f.note || '（用户未填写备注）') + '</p>' +
-    '<p class="ef-field">' +
-      (f.app ? '页面/应用：' + esc(f.app) + ' · ' : '') +
-      (f.operation_id ? '<button class="ef-btn small" type="button" data-op-id="' + esc(f.operation_id) + '">查看关联链路</button> · ' : '') +
-      '<button class="ef-btn small" type="button" data-fb-toggle="' + esc(id) + '">' + (expanded ? '收起详情' : '展开 trace 与处理') + '</button>' +
-    '</p>' +
+    '<div class="fb-note-block"><div class="fb-block-label">用户反馈内容</div><p class="fb-note">' + esc(f.note || '（用户未填写备注）') + '</p></div>' +
+    '<div class="fb-card-foot">' +
+      '<div class="fb-foot-meta">' +
+        (f.work_id ? '<span>作品：' + esc(f.work_id) + '</span>' : '') +
+        (f.app ? '<span>版本 ' + esc(f.app) + '</span>' : '') +
+        (f.page ? '<span>页面 ' + esc(f.page) + '</span>' : '') +
+      '</div>' +
+      '<div class="fb-foot-actions">' +
+        '<button class="ef-btn small" type="button" data-fb-copy="' + esc(code) + '">复制编号</button>' +
+        (f.operation_id ? '<button class="ef-btn small" type="button" data-op-id="' + esc(f.operation_id) + '">关联链路</button>' : '') +
+        '<button class="ef-btn small" type="button" data-fb-toggle="' + esc(id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' + (expanded ? '收起详情' : '展开详情与处理') + '</button>' +
+      '</div>' +
+    '</div>' +
     (expanded
       ? '<div class="fb-detail">' +
-          '<p class="ef-field">UA：' + esc(f.ua || '-') + '</p>' +
-          (f.page ? '<p class="ef-field">页面：' + esc(f.page) + '</p>' : '') +
-          '<h4>Trace 时间线</h4>' + renderTraceTable(trace) +
-          '<h4>环境摘要</h4><p class="ef-field">' + (envBrief.length ? esc(envBrief.join(' · ')) : esc(JSON.stringify(env).slice(0, 300))) + '</p>' +
-          '<div class="fb-edit-grid">' +
-            '<label class="field"><span>处理状态</span>' +
-              '<select data-fb-status="' + esc(id) + '">' +
-                ['new', 'triaged', 'resolved', 'ignored'].map(function (s) {
-                  return '<option value="' + s + '"' + (s === status ? ' selected' : '') + '>' + FB_STATUS_LABEL[s] + '</option>';
-                }).join('') +
-              '</select></label>' +
-            '<label class="field"><span>内部备注（仅管理员可见）</span>' +
-              '<input type="text" data-fb-admin-note="' + esc(id) + '" value="' + esc(f.admin_note || '') + '" maxlength="2000" placeholder="例如：已定位是某 CDN 防盗链问题" /></label>' +
-            '<label class="field"><span>公开回复（用户凭 FB 编号可查）</span>' +
-              '<textarea rows="2" data-fb-public-reply="' + esc(id) + '" maxlength="2000" placeholder="例如：已确认代理出口 IP 被上游临时限制，建议重新解析后重试">' + esc(f.public_reply || '') + '</textarea></label>' +
+          '<div class="fb-meta-grid">' +
+            '<div class="fb-meta-item fb-meta-wide"><span class="fb-meta-label">浏览器 UA</span><code class="fb-meta-ua">' + esc(f.ua || '-') + '</code></div>' +
+            '<div class="fb-meta-item"><span class="fb-meta-label">运行环境摘要</span><span class="fb-meta-val">' + esc(envText) + '</span></div>' +
+            '<div class="fb-meta-item"><span class="fb-meta-label">关联操作 ID</span><span class="fb-meta-val">' + (f.operation_id ? '<code>' + esc(f.operation_id) + '</code>' : '—') + '</span></div>' +
           '</div>' +
-          '<p class="ef-actions">' +
-            '<button class="ef-btn go small" type="button" data-fb-save="' + esc(id) + '">保存处理状态与备注</button>' +
-            (f.operation_id ? '<button class="ef-btn small" type="button" data-op-id="' + esc(f.operation_id) + '">查看链路</button>' : '') +
-          '</p>' +
+          '<section class="fb-section"><h4 class="fb-section-title">Trace 时间线</h4>' + renderTraceTable(trace) + '</section>' +
+          '<section class="fb-editor" aria-label="处理与回复">' +
+            '<div class="fb-editor-head"><h4 class="fb-section-title">处理与回复</h4><span class="fb-editor-hint">保存后用户可凭编号查询公开回复</span></div>' +
+            '<div class="fb-editor-status-row">' +
+              '<label class="fb-label" for="fb-status-' + esc(id) + '">处理状态</label>' +
+              '<select id="fb-status-' + esc(id) + '" class="fb-control fb-select" data-fb-status="' + esc(id) + '">' + statusOptions + '</select>' +
+            '</div>' +
+            '<div class="fb-field">' +
+              '<label class="fb-label" for="fb-note-' + esc(id) + '">内部备注 <small>仅管理员可见</small></label>' +
+              '<textarea id="fb-note-' + esc(id) + '" class="fb-control fb-textarea" rows="3" data-fb-admin-note="' + esc(id) + '" maxlength="2000" placeholder="例如：已定位是某 CDN 防盗链问题，建议换用 Akamai 备用节点">' + esc(f.admin_note || f.adminNote || '') + '</textarea>' +
+            '</div>' +
+            '<div class="fb-field">' +
+              '<label class="fb-label" for="fb-reply-' + esc(id) + '">公开回复 <small>用户凭反馈编号可查询</small></label>' +
+              '<textarea id="fb-reply-' + esc(id) + '" class="fb-control fb-textarea fb-textarea-lg" rows="4" data-fb-public-reply="' + esc(id) + '" maxlength="2000" placeholder="例如：已确认代理出口 IP 被上游临时限制，建议重新解析后重试">' + esc(f.public_reply || f.publicReply || '') + '</textarea>' +
+            '</div>' +
+            '<div class="fb-editor-actions">' +
+              '<button class="ef-btn go" type="button" data-fb-save="' + esc(id) + '">保存处理状态与备注</button>' +
+              '<span class="fb-save-hint" id="fb-save-hint-' + esc(id) + '">' + (state.busy.has('fbSave_' + id) ? '正在保存…' : '') + '</span>' +
+            '</div>' +
+          '</section>' +
         '</div>'
       : '') +
   '</article>';
 }
-
 function renderFeedback() {
   if (state.feedbackError) showNotice($('#fbError'), state.feedbackError, '出错');
   else hideNotice($('#fbError'));
@@ -1655,8 +1673,8 @@ async function loadFeedback(options) {
   const append = !!opts.append;
   state.feedbackLoading = true;
   state.feedbackError = '';
-  if (!append) state.feedbackItems = [];
-  renderFeedback();
+  if (!append && !opts.silent) state.feedbackItems = [];
+  if (!opts.silent) renderFeedback();
   try {
     const params = new URLSearchParams();
     params.set('limit', '30');
@@ -1692,6 +1710,8 @@ async function saveFeedback(id, btn) {
   const replyTa = document.querySelector('[data-fb-public-reply="' + id + '"]');
   state.busy.add('fbSave_' + id);
   if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  const hintEl = document.getElementById('fb-save-hint-' + id);
+  if (hintEl) hintEl.textContent = '正在保存…';
   try {
     await api('/api/admin/feedback', {
       method: 'POST',
@@ -1702,14 +1722,20 @@ async function saveFeedback(id, btn) {
         publicReply: replyTa ? replyTa.value : undefined
       }
     });
-    state.feedbackNotice = '反馈 ' + id + ' 已保存处理状态与回复。';
-    await loadFeedback({ append: false });
+    // 静默后台刷新，保留当前卡片展开与滚动位置（不闪白）。
+    await loadFeedback({ append: false, silent: true });
     loadFeedbackBadge();
+    const card = document.querySelector('[data-fb-id="' + id + '"]');
+    if (card) {
+      const liveBtn = card.querySelector('[data-fb-save]');
+      if (liveBtn) { flashDone(liveBtn, '已保存'); liveBtn.textContent = '✔ 已保存'; setTimeout(function () { if (document.body.contains(liveBtn)) liveBtn.textContent = '保存处理状态与备注'; }, 1800); }
+    }
   } catch (err) {
-    state.feedbackError = '保存失败：' + ((err && err.message) || '未知错误');
-    renderFeedback();
+    if (hintEl) hintEl.textContent = '保存失败：' + ((err && err.message) || '未知错误');
+    else showNotice($('#fbError'), '保存失败：' + ((err && err.message) || '未知错误'), '出错');
   } finally {
     state.busy.delete('fbSave_' + id);
+    if (btn && document.body.contains(btn)) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
   }
 }
 
@@ -1732,6 +1758,16 @@ async function exportFeedback() {
 function onFeedbackListClick(event) {
   const target = event.target;
   if (!target || typeof target.closest !== 'function') return;
+  const copyFbBtn = target.closest('[data-fb-copy]');
+  if (copyFbBtn) {
+    const codeText = copyFbBtn.getAttribute('data-fb-copy') || '';
+    const doneMsg = function () { flashDone(copyFbBtn, '已复制'); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(codeText).then(doneMsg, doneMsg);
+      else doneMsg();
+    } catch (e) { doneMsg(); }
+    return;
+  }
   const toggleBtn = target.closest('[data-fb-toggle]');
   if (toggleBtn) {
     const id = toggleBtn.getAttribute('data-fb-toggle');
