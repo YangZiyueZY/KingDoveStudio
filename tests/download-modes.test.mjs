@@ -170,15 +170,14 @@ test('RPC 请求构造：token 首参、addUri params 顺序与 multicall 每批
   }
 });
 
-test('describeNativeLimit / canDownloadInNative 限制语义', () => {
+test('describeNativeLimit / canDownloadInNative 允许批量与 ZIP（附大批量风险说明）', () => {
   assert.equal(dl.describeNativeLimit({ count: 1 }).ok, true);
-  assert.equal(dl.describeNativeLimit({ count: 2 }).ok, false);
-  assert.equal(dl.describeNativeLimit({ isZip: true }).ok, false);
-  assert.equal(dl.describeNativeLimit({ transform: () => {} }).ok, false);
-  assert.equal(dl.describeNativeLimit({ biliKind: 'dash' }).ok, false);
-  assert.equal(dl.canDownloadInNative({ url: 'https://example.com/a.mp4' }), true);
-  assert.equal(dl.canDownloadInNative({ url: 'https://example.com/a.mp4', count: 3 }), false);
+  assert.equal(dl.describeNativeLimit({ count: 10 }).ok, true);
+  assert.ok(dl.describeNativeLimit({ count: 10 }).reason.length > 0);
+  assert.equal(dl.describeNativeLimit({ isZip: true }).ok, true);
+  assert.equal(dl.canDownloadInNative({ url: 'https://example.com/a.mp4', count: 3 }), true);
 });
+
 
 test('settings.js 下载模式持久化与事件派发（内存 localStorage）', async () => {
   const st = await loadBrowserModule('public/assets/js/settings.js');

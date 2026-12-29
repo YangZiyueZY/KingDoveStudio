@@ -1,6 +1,6 @@
 // 打包清单：网易云单曲、B 站视频（DASH 视频轨 + 音频轨）等先收进来，再一次性打成 ZIP。
 import { toast, esc, fmtSize, fmtDateTime, stampCompact, apiJSON } from './common.js';
-import { startZipTask, subscribeTasks, createTaskOperation } from './downloads.js';
+import { startZipTask, subscribeTasks, createTaskOperation, confirmNativeBulkRisk } from './downloads.js';
 import { isNativeMode } from './settings.js';
 
 const items = [];
@@ -250,10 +250,7 @@ function reportBadSignature(titles) {
 }
 
 export async function packZip() {
-  if (isNativeMode()) {
-    toast('兼容模式下无法专辑下载，请先切回默认模式', 4000);
-    return null;
-  }
+  if (isNativeMode()) { if (!confirmNativeBulkRisk(items.length * 2)) return null; toast('兼容模式：打包完成后直接弹出浏览器下载窗口', 3000); }
   if (!items.length) {
     toast('打包清单是空的', 1800);
     return null;
@@ -322,7 +319,7 @@ export function initPackView({ list, empty, foot, ledger, summary, notice, zipBt
       ].map((row) => '<li><span>' + esc(row[0]) + '</span><span class="ef-field">' + esc(row[1]) + '</span></li>').join('');
     }
     if (notice && notice.dataset.flag !== '打包失败') notice.hidden = true;
-    if (zipBtn && isNativeMode()) zipBtn.disabled = true;
+    if (zipBtn) zipBtn.disabled = !items.length;
     if (onChange) onChange();
   };
   subscribePack(render);

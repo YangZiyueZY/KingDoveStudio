@@ -13,7 +13,7 @@ const KEY_RPC_SECRET = 'betterstudio.aria2.rpcSecret';
 
 export const DOWNLOAD_MODES = [
   { value: 'auto', label: '默认模式（内置下载 / 进度 / 转换与合并）' },
-  { value: 'native', label: '浏览器兼容模式（完成后弹浏览器下载，不支持专辑）' },
+  { value: 'native', label: '浏览器兼容模式（完成后弹浏览器下载）' },
   { value: 'tool', label: '下载工具模式（IDM 接管 / aria2 清单与推送）' },
 ];
 export const ARIA2_DEFAULT_RPC_URL = 'ws://127.0.0.1:6800/jsonrpc';
@@ -169,99 +169,38 @@ function bindModeDelegation() {
 }
 
 // 同步页面上的批量 / 打包禁用态与提示条。
-export function applyDownloadModeUI(modeArg) {
-  if (typeof document === 'undefined') return;
-  const mode = normalizeMode(modeArg || getDownloadMode());
-  syncDownloadModeControls(mode);
+function syncDownloadModeControls() {
+  applyDownloadModeUI();
 }
 
-function upsertBanner(anchor, bannerId, html) {
-  if (!anchor || !anchor.parentNode) return;
-  let banner = document.getElementById(bannerId);
-  if (modeIsNativeBannerNeeded() && !banner) {
-    banner = document.createElement('div');
-    banner.id = bannerId;
-    banner.className = 'bs-mode-banner ef-notice';
-    banner.setAttribute('data-flag', '兼容模式');
-    banner.setAttribute('role', 'status');
-    anchor.parentNode.insertBefore(banner, anchor);
-  }
-  if (!banner) return;
-  banner.innerHTML = html;
-  banner.hidden = !modeIsNativeBannerNeeded();
-}
-
-function modeIsNativeBannerNeeded() { return getDownloadMode() === 'native'; }
-
-function syncDownloadModeControls(mode) {
+export function applyDownloadModeUI() {
+  const mode = getDownloadMode();
   const native = mode === 'native';
-  const tip = '浏览器兼容模式下无法专辑下载，请切回默认模式';
-  const radioName = 'set-download-mode';
-  const radios = document.querySelectorAll('input[name="' + radioName + '"]');
-  for (let i = 0; i < radios.length; i += 1) {
-    radios[i].checked = radios[i].value === mode;
-    if (radios[i].parentElement) radios[i].parentElement.classList.toggle('is-checked', radios[i].value === mode);
+  // 兼容模式不再禁用专辑 / 批量 / ZIP 按钮（按钮 disabled 仅由勾选数量决定）
+  const bulkBtns = document.querySelectorAll('[data-ne-bulk="zip"], [data-ne-bulk="download"], [data-bi-bulk="zip"], #pack-zip, [data-bi-action="pack-collection"]');
+  for (let i = 0; i < bulkBtns.length; i += 1) {
+    const b = bulkBtns[i];
+    if (native && b.title.indexOf('无法专辑') >= 0) b.title = '';
   }
-
-  // 网易云批量按钮：native 禁用；tool 允许（用于导出 aria2 清单 / 逐个原生触发）。
-  const neBulk = document.querySelectorAll('[data-ne-bulk="download"], [data-ne-bulk="zip"]');
-  for (let i = 0; i < neBulk.length; i += 1) {
-    const btn = neBulk[i];
-    if (native) {
-      btn.disabled = true;
-      btn.title = tip;
-    } else {
-      const root = btn.closest ? btn.closest('.bs-coll, #ne-result') : null;
-      if (btn.dataset.neBulk === 'zip' || btn.dataset.neBulk === 'download') {
-        const hasChecked = root ? Boolean(root.querySelector('input[data-ne-check]:checked')) : false;
-        const selectedText = document.getElementById('ne-selected-count');
-        let hasSelected = hasChecked;
-        if (!hasSelected && selectedText) {
-          const m = /已选\s*(\d+)\s*\//.exec(selectedText.textContent || '');
-          hasSelected = Boolean(m && Number(m[1]) > 0);
-        }
-        btn.disabled = !hasSelected;
-      }
-      btn.title = btn.dataset.neBulk === 'zip' ? '打包为 ZIP' : (mode === 'tool' ? '使用下载工具批量处理选中歌曲' : '逐文件下载选中歌曲');
-    }
+  if (!native) {
+    ['ne-native-mode-banner', 'pack-native-mode-banner', 'bi-native-mode-banner'].forEach((id) => {
+      const el = document.getElementById(id); if (el && el.parentNode) el.parentNode.removeChild(el);
+    });
+  } else {
+    const bannerHtml = '<div class="bs-mode-banner-row"><strong>兼容模式提醒：</strong><span>下载完成后再弹浏览器保存框（无需选保存位置）；专辑/批量会先打包为 ZIP 再保存。一次性下载大量文件可能导致浏览器卡顿甚至闪退，建议分批。</span></div>';
+    upsertBanner(document.getElementById('ne-bulk-bar') || (document.getElementById('view-netease') ? document.getElementById('view-netease').querySelector('.ef-panel') : null), 'ne-native-mode-banner', bannerHtml);
+    const packPanel = document.getElementById('view-pack') ? document.getElementById('view-pack').querySelector('.ef-panel') : null;
+    upsertBanner(packPanel, 'pack-native-mode-banner', bannerHtml);
+    const biRes = document.getElementById('bi-result');
+    if (biRes && !biRes.hidden) upsertBanner(biRes, 'bi-native-mode-banner', bannerHtml);
   }
-
-  // B 站合集 / 收藏夹批量打包按钮。
-  const biBulk = document.querySelectorAll('[data-bi-bulk="zip"]');
-  for (let i = 0; i < biBulk.length; i += 1) {
-    if (native) { biBulk[i].disabled = true; biBulk[i].title = tip; }
-    else {
-      const selectedText = document.getElementById('bi-selected-count');
-      const m = selectedText ? /已选\s*(\d+)\s*\//.exec(selectedText.textContent || '') : null;
-      biBulk[i].disabled = !(m && Number(m[1]) > 0);
-      biBulk[i].title = '';
-    }
-  }
-
-  const packZipBtn = document.getElementById('pack-zip');
-  if (packZipBtn) {
-    packZipBtn.disabled = native;
-    packZipBtn.title = native ? tip : '';
-  }
-
-  const bannerHtml = '<div class="bs-mode-banner-row"><strong>浏览器兼容模式已开启：</strong><span>单曲下载会进入任务列表，完成后弹出浏览器保存窗口（支持标签与格式转换）。不支持专辑/批量与 ZIP 打包。</span><button class="ef-btn small" type="button" data-action="switch-auto-mode">切回默认模式</button></div>';
-  const neBulkAnchor = document.querySelector('[data-ne-bulk="zip"]') || document.getElementById('ne-result');
-  upsertBanner(neBulkAnchor, 'ne-native-mode-banner', bannerHtml);
-  const packAnchor = document.getElementById('pack-empty') || document.getElementById('pack-list');
-  upsertBanner(packAnchor, 'pack-native-mode-banner', bannerHtml);
-  const biResult = document.getElementById('bi-result');
-  upsertBanner(biResult, 'bi-native-mode-banner', bannerHtml);
-
-  const packBanner = document.getElementById('pack-mode-note');
-  if (packBanner) {
-    packBanner.hidden = !native;
-  }
-
+  const packModeNote = document.getElementById('pack-mode-note');
+  if (packModeNote) { packModeNote.hidden = !native; if (native) packModeNote.textContent = '当前为兼容模式：打包完成后直接弹出浏览器下载窗口（大批量下载请留意内存占用）。'; }
   // 网易云原生 302 子开关只在原生模式下可改；工具偏好区只在 tool 模式下高亮。
   const nativeSub = document.getElementById('set-native-302');
   if (nativeSub) {
     nativeSub.checked = getNativeDirect302();
-    nativeSub.disabled = !native;
+    nativeSub.disabled = false;
   }
   const nativeSubWrap = document.getElementById('set-native-302-row');
   if (nativeSubWrap) nativeSubWrap.classList.toggle('is-dim', !native);
@@ -306,7 +245,7 @@ export function initSettings() {
     if (!modeStatus) return;
     const mode = getDownloadMode();
     if (msg) { modeStatus.textContent = msg; return; }
-    if (mode === 'native') modeStatus.textContent = '当前：浏览器兼容模式。下载后直接进入任务列表，下载完成自动弹出浏览器保存窗口；不支持专辑与 ZIP。';
+    if (mode === 'native') modeStatus.textContent = '当前：浏览器兼容模式。下载完成后弹出浏览器保存窗口（支持专辑 ZIP 打包；大批量下载请留意浏览器内存占用）。';
     else if (mode === 'tool') modeStatus.textContent = '当前：下载工具模式（' + (getToolKind() === 'idm' ? 'IDM 接管浏览器原生下载' : 'aria2 清单 / 本机 RPC') + '）。';
     else modeStatus.textContent = '当前：默认模式。支持单曲标签/转码、专辑批量与浏览器内 ZIP / DASH 合并。';
   };
@@ -316,7 +255,7 @@ export function initSettings() {
     modeRadios[i].addEventListener('change', (event) => {
       if (event.target && event.target.checked) {
         const next = setDownloadMode(event.target.value);
-        syncModeStatus('已切换下载方式：' + (next === 'native' ? '浏览器兼容模式（不支持专辑）' : next === 'tool' ? '下载工具模式' : '默认模式'));
+        syncModeStatus('已切换下载方式：' + (next === 'native' ? '浏览器兼容模式（大批量注意内存）' : next === 'tool' ? '下载工具模式' : '默认模式'));
       }
     });
   }

@@ -5,7 +5,7 @@ import {
   neteaseLevelMeta, NETEASE_LEVELS, scrollToEl, openLinkDialog, loadModule,
 } from './common.js';
 import {
-  startFileTask, startFilesTask, startZipTask, triggerNativeDownload, pickFileToSave,
+  startFileTask, startFilesTask, startZipTask, triggerNativeDownload, pickFileToSave, confirmNativeBulkRisk,
   openToolModeDialog, createTaskOperation, isProxyUrlFresh, saveTextAsFile, buildAria2ListText,
 } from './downloads.js';
 import { addPackItem } from './pack.js';
@@ -358,7 +358,7 @@ export function initNetease() {
     const total = state.tracks.length;
     countEl.textContent = '已选 ' + state.selected.size + ' / ' + total + ' 首';
     const disabled = state.selected.size === 0;
-    $$('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled || getDownloadMode() === 'native'; });
+    $$('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled; });
     if (getDownloadMode() !== 'native') applyDownloadModeUI();
     const allBtn = $('[data-ne-bulk="select-all"]', result);
     if (allBtn) allBtn.textContent = total > 0 && state.selected.size === total ? '取消全选' : '全选';
@@ -800,7 +800,6 @@ export function initNetease() {
   }
   async function zipSong(song, button) {
     if (!song) return;
-    if (getDownloadMode() === 'native') { toast('兼容模式下无法专辑下载，请先切回默认模式', 4000); return; }
     setBusy(button, true, '准备 ZIP…');
     const base = cleanTrackBase(song);
     const folder = safeName(base, '网易云单曲');
@@ -968,9 +967,9 @@ export function initNetease() {
       return;
     }
     const mode = getDownloadMode();
-    if (mode === 'native') {
-      toast('兼容模式下无法专辑下载，请先切回默认模式', 4000);
-      return;
+    if (getDownloadMode() === 'native') {
+      if (!confirmNativeBulkRisk(songs.length)) return;
+      toast('兼容模式：批量下载将打包成 ZIP 后弹出浏览器保存（不逐个弹窗）', 3800);
     }
     const isPlaylist = state.mode === 'playlist';
     const collName = (isPlaylist ? (state.playlist && state.playlist.name) : (state.album && state.album.name)) || '网易云';
@@ -1019,7 +1018,7 @@ export function initNetease() {
   }
 
   async function zipSelected() {
-    if (getDownloadMode() === 'native') { toast('兼容模式下无法专辑下载，请先切回默认模式', 4000); return; }
+    if (getDownloadMode() === 'native' && !confirmNativeBulkRisk(songs.length)) return;
     const songs = state.tracks.filter((song) => state.selected.has(Number(song.id)));
     if (!songs.length) return;
     if (songs.length > 500) {
@@ -1428,7 +1427,7 @@ export function initNetease() {
       if (action === 'zip' && getDownloadMode() === 'tool') job = downloadSelected('aria2');
       else job = action === 'zip' ? zipSelected() : downloadSelected();
       job.catch((error) => setNotice(notice, error && error.message ? error.message : String(error), '任务失败'))
-        .finally(() => { bulk.disabled = state.selected.size === 0 || getDownloadMode() === 'native'; });
+        .finally(() => { bulk.disabled = state.selected.size === 0; });
       return;
     }
     const button = event.target.closest('[data-ne-action]');
@@ -1443,7 +1442,7 @@ export function initNetease() {
     else if (button.dataset.neAction === 'zip') zipSong(song, button);
     else if (button.dataset.neAction === 'direct') openSongDirect(song, button);
     else if (button.dataset.neAction === 'pack') {
-      if (getDownloadMode() === 'native') { toast('浏览器兼容模式下不支持专辑/打包，正在引导切回', 2600); setNotice(notice, '浏览器兼容模式不支持 ZIP 打包。可在设置中切回默认模式后再加入打包。', '兼容模式'); return; }
+      if (getDownloadMode() === 'native') { toast('兼容模式：打包下载会先打包为 ZIP 再弹出浏览器下载窗口；大批量请留意内存占用', 3800); }
       addSongToPack(song, button);
     }
   });

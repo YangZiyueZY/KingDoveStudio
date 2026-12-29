@@ -539,7 +539,7 @@ export function initBilibili() {
     const total = state.collection.items.length;
     countEl.textContent = '已选 ' + state.selected.size + ' / ' + total + ' 个';
     const zipBtn = $('[data-bi-bulk="zip"]', result);
-    if (zipBtn) { zipBtn.disabled = state.selected.size === 0 || getDownloadMode() === 'native'; if (getDownloadMode() === 'native') zipBtn.title = '浏览器兼容模式下无法专辑下载，请切回默认模式'; else zipBtn.title = ''; }
+    if (zipBtn) { zipBtn.disabled = state.selected.size === 0; zipBtn.title = getDownloadMode() === 'native' ? '兼容模式：打包为 ZIP 后弹出浏览器保存（大批量注意内存占用）' : ''; }
     const allBtn = $('[data-bi-bulk="select-all"]', result);
     if (allBtn) allBtn.textContent = total > 0 && state.selected.size === total ? '取消全选' : '全选';
   }
@@ -1035,9 +1035,8 @@ export function initBilibili() {
       if (!built) throw new Error('MP4 地址为空');
       if (built.entries.length === 1) {
         await startFileTask({ title: 'B 站 MP4 · ' + state.fileTitle, filename: built.entries[0].name, url: built.entries[0].url, directUrl: built.entries[0].directUrl || '', size: built.entries[0].size });
-      } else if (mode === 'native') {
-        promptBiliDashModeSwitch('该视频返回了 ' + built.entries.length + ' 个 MP4 分段（durl）。浏览器兼容模式仅支持单分段保存，不支持自动打包多分段；请切回默认模式打包 ZIP，或用下载工具模式批量下载。');
       } else {
+        if (mode === 'native') toast('兼容模式：多个分段将打包成 ZIP 弹出浏览器保存', 3200);
         await startZipTask({
           title: 'B 站 MP4 分段 · ' + state.fileTitle,
           filename: safeName(state.fileTitle, 'bilibili', 70) + '_MP4分段.zip',
@@ -1067,8 +1066,7 @@ export function initBilibili() {
   async function downloadDash(button) {
     const mode = getDownloadMode();
     if (mode === 'native') {
-      promptBiliDashModeSwitch('「转发下载 DASH」需要下载并打包音视频分离流，浏览器兼容模式不支持 ZIP 打包与多流合并。可切回默认模式下载，或转下载工具模式导出 DASH 清单。');
-      return;
+      toast('兼容模式：DASH 将打包成 ZIP 保存，音视频为分离文件（含合并说明），请留意大批量内存占用', 3800);
     }
     if (mode === 'tool') {
       setBusy(button, true, '准备工具任务…');
@@ -1202,7 +1200,7 @@ export function initBilibili() {
   }
 
   async function addCurrentToPack(button) {
-    if (getDownloadMode() === 'native') { toast('浏览器兼容模式下不支持加入 ZIP 打包，请先切回默认模式', 3600); return; }
+
     setBusy(button, true, '加入中…');
     setNotice(qualityNote, '');
     const qn = state.qn;
@@ -1270,7 +1268,7 @@ export function initBilibili() {
   }
 
   async function packCollectionSelected(button) {
-    if (getDownloadMode() === 'native') { toast('兼容模式下无法专辑下载，请先切回默认模式', 4000); return; }
+    if (getDownloadMode() === 'native') { toast('兼容模式：先打包成 ZIP 再弹出浏览器保存窗口；大批量下载请留意内存占用', 3800); }
     const coll = state.collection;
     if (!coll) return;
     const items = coll.items.filter((item) => state.selected.has(item.bvid));

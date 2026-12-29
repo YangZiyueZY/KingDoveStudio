@@ -890,20 +890,15 @@ export function isProxyUrlFresh(url, minSeconds = 60) {
 }
 
 // 辅助判断：{ count, transform, isZip, biliKind } -> { ok, reason }
-export function describeNativeLimit({ count = 1, transform = null, isZip = false, biliKind = '' } = {}) {
-  if (isZip) return { ok: false, reason: '浏览器兼容模式不支持 ZIP 打包，请切回默认模式。' };
-  if (Number(count) > 1) return { ok: false, reason: '浏览器兼容模式不支持专辑 / 批量下载，请切回默认模式。' };
-  if (transform) return { ok: false, reason: '浏览器兼容模式将保存原始音源，不进行格式转换与歌词封面写入。' };
-  if (biliKind === 'dash' || biliKind === 'dash-remux') {
-    return { ok: false, reason: '浏览器兼容模式不支持 DASH 高清多流合并为单个 MP4；可切回默认模式合并或转下载工具模式。' };
-  }
+// 辅助判断：兼容模式下单曲、批量与 ZIP 均允许，仅提示大批量内存占用风险
+export function describeNativeLimit({ count = 1 } = {}) {
+  if (Number(count) >= 5) return { ok: true, reason: '大批量下载将打包为 ZIP，一次性下载大量文件可能造成浏览器卡顿或闪退，建议分批。' };
   return { ok: true, reason: '' };
 }
 
 export function canDownloadInNative(entryLike) {
-  if (!entryLike || !entryLike.url) return false;
-  const info = describeNativeLimit(entryLike);
-  return info.ok;
+  if (!entryLike || (!entryLike.url && !entryLike.prepare)) return false;
+  return true;
 }
 
 // 原生目标 URL：B 站绝不用裸 baseUrl（调用方传进来的 proxyUrl 就是 url 参数）；网易云仅在开启 302 子开关且有 directUrl 时用 directUrl。
@@ -1005,10 +1000,10 @@ export function showNativeFallbackPrompt(info = {}) {
     body.innerHTML =
       '<p class="bs-native-reason">失败原因：<b>' + esc(reason) + '</b></p>' +
       '<ul class="bs-native-proscons">' +
-        '<li><b>利：</b>下载过程与默认模式一致（保留任务进度、直连加速、格式转换和标签写入），不弹“选择保存位置”框，文件下载完成后直接弹出浏览器自带的保存下载弹窗。</li>' +
-        '<li><b>弊：</b>下载过程在网页内完成并暂存于内存，超大文件可能占用较多内存；文件最终由浏览器保存。</li>' +
+        '<li><b>利：</b>下载过程与默认模式一致（保留任务进度与直连加速），无需手动选择保存位置，下载完成后直接弹出浏览器自带的保存弹窗。</li>' +
+        '<li><b>弊：</b>文件先下载到网页内存再交由浏览器保存；批量下载会先打包成 ZIP 再保存，一次性下载大量文件可能占用较多内存、导致浏览器卡顿甚至闪退。</li>' +
       '</ul>' +
-      '<p class="bs-native-warn"><strong>⚠ 开启兼容模式后，将无法进行专辑下载（专辑/批量与 ZIP 打包入口会被禁用）。</strong></p>' +
+      '<p class="bs-native-warn"><strong>提示：专辑与批量下载会先打包成 ZIP 再触发浏览器保存。大批量文件请留意设备内存。</strong></p>' +
       '<p class="ef-field" id="native-fallback-status" role="status"></p>';
   }
   const release = () => { fallbackPromptOpen = false; };
@@ -1449,7 +1444,7 @@ async function runTransformedFileTask(task, url, picked, tag, transform, directU
     recompute(task);
     emitSoon();
     // 源文件已完整取回且转换成功，即将写入时才创建目标文件。
-    sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
+    sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename, task);
     const writeChunk = async (value) => {
       if (task._cancel) throw abortError();
       if (!value || !value.length) return;
@@ -1556,12 +1551,31 @@ export async function startTextFileTask({ title, filename, text }) {
   return task;
 }
 
+// 兼容模式下大批量下载前的一次性风险确认（仅当前页面会话首次批量时确认，避免每个任务重复骚扰）
+let bulkRiskConfirmedSession = false;
+export function confirmNativeBulkRisk(count) {
+  if (!isNativeMode() || bulkRiskConfirmedSession) return true;
+  const n = Number(count) || 0;
+  if (n < 5) { bulkRiskConfirmedSession = true; return true; }
+  const ok = window.confirm('浏览器兼容模式提醒：\n\n本次将把 ' + n + ' 个文件先下载到浏览器内存并打包成 ZIP，最后弹出浏览器下载窗口（不逐个弹窗）。\n\n一次性下载大量文件可能占用较多内存，造成浏览器卡顿甚至闪退。确定继续吗？');
+  if (ok) bulkRiskConfirmedSession = true;
+  return ok;
+}
+
 // ---------- 多文件下载（先选目录，不支持时逐个 Blob 下载） ----------
 
-export async function startFilesTask({ title, prepare }) {
+export async function startFilesTask({ title, prepare, zipFilename = '' }) {
   if (isNativeMode()) {
-    toast('兼容模式下无法专辑下载，请先切回默认模式', 4000);
-    return null;
+    // 兼容模式不支持逐文件并发触发大量浏览器下载弹窗，改为先打包成 ZIP 再弹出一次保存
+    return startZipTask({
+      title: title + '（ZIP）',
+      filename: zipFilename || (safeName(title, '批量下载', 80) + '.zip'),
+      prepare: async (ctx) => {
+        const res = await prepare(ctx);
+        const files = (res && res.files) || [];
+        return { entries: files.map((f) => Object.assign({}, f)) };
+      },
+    });
   }
   const picked = await pickDirectory();
   if (!picked) return null;
@@ -1761,11 +1775,7 @@ async function runFilesTask(task, picked, prepare) {
 // 文件条目优先 fetch(directUrl)（网易云音频），失败/超时/返回 HTML 回退 fetch(url)，校验通过后才 add 到 ZIP；
 // text 条目直接写入（用于 说明.txt 等）。
 export async function startZipTask({ title, filename, prepare }) {
-  if (isNativeMode()) {
-    toast('兼容模式下无法专辑下载，请先切回默认模式', 4000);
-    return null;
-  }
-  const picked = await pickFile(filename);
+  const picked = isNativeMode() ? { mode: 'blob', filename } : await pickFile(filename);
   if (!picked) return null;
   const name = picked.filename || filename;
   const task = newTask({ kind: 'zip', title, filename: name, saveMode: picked.mode, status: 'preparing', entries: [] });
