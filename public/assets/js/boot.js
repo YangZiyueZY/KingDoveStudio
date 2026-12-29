@@ -376,6 +376,11 @@
       if (!event) return;
       if (event.message) {
         if (/ResizeObserver loop/i.test(String(event.message))) return;
+        if (String(event.message) === 'Script error.' && !event.filename && (!event.error || !event.error.stack)) {
+          global.__BS_NOISE_COUNTS__ = global.__BS_NOISE_COUNTS__ || {};
+          global.__BS_NOISE_COUNTS__.crossOriginScriptError = (global.__BS_NOISE_COUNTS__.crossOriginScriptError || 0) + 1;
+          return;
+        }
         if (event.filename && !isSameOriginUrl(event.filename)) return;
         var error = event.error;
         report({

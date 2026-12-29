@@ -779,7 +779,7 @@ export class Stats implements DurableObject {
         const kind = normalizeClientErrorKind(body.kind) || 'manual';
         const stack = cleanClientErrorText(body.stack, CLIENT_ERROR_STACK_MAX, true);
         // 已知无害 ViewTransition：计入噪声统计，不写 client_errors 明细
-        if (kind === 'promise' && /Transition was aborted because of invalid state|ViewTransition opt-in disabled|Skipping view transition/i.test(message) && (!stack || !/assets\//.test(stack))) {
+        if ((kind === 'promise' && /Transition was aborted because of invalid state|ViewTransition opt-in disabled|Skipping view transition/i.test(message) && (!stack || !/assets\//.test(stack))) || (kind === 'js' && message === 'Script error.' && !stack)) {
           this.bumpNoise('viewTransitionFiltered', 1);
           dropped++;
           continue;

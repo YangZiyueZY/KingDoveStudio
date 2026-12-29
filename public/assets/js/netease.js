@@ -131,9 +131,11 @@ function reportApiFailure(service, action, error, tracker) {
     if (tracker && typeof tracker.fail === 'function') {
       tracker.fail(error, Object.assign({ stage: action }, info));
     } else if (typeof window !== 'undefined' && window.BSReport && typeof window.BSReport.sendEvent === 'function') {
+      const isTypeOrRefError = error && (error.name === 'TypeError' || error.name === 'ReferenceError' || error.name === 'SyntaxError');
       window.BSReport.sendEvent({
-        category: 'api_error', severity: 'error', outcome: 'failed', kind: 'manual',
+        category: isTypeOrRefError ? 'exception' : 'api_error', severity: 'error', outcome: 'failed', kind: isTypeOrRefError ? 'js' : 'manual',
         message: String(error && error.message ? error.message : error).slice(0, 240),
+        stack: error && error.stack ? String(error.stack).slice(0, 1200) : '',
         stage: action, service, action, httpStatus: info.httpStatus, bizCode: info.bizCode, targetHost: info.targetHost,
       });
     }
@@ -356,7 +358,7 @@ export function initNetease() {
     const total = state.tracks.length;
     countEl.textContent = '已选 ' + state.selected.size + ' / ' + total + ' 首';
     const disabled = state.selected.size === 0;
-    $('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled || getDownloadMode() === 'native'; });
+    $$('[data-ne-bulk="zip"], [data-ne-bulk="download"]', result).forEach((button) => { button.disabled = disabled || getDownloadMode() === 'native'; });
     if (getDownloadMode() !== 'native') applyDownloadModeUI();
     const allBtn = $('[data-ne-bulk="select-all"]', result);
     if (allBtn) allBtn.textContent = total > 0 && state.selected.size === total ? '取消全选' : '全选';

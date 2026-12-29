@@ -50,6 +50,13 @@ function checkSource(rel, code) {
       } else if (callee.kind === ts.SyntaxKind.PropertyAccessExpression) {
         const name = callee.name.text;
         if (PROPERTY_CALL_RULES.has(name)) report(rel, sf, node, PROPERTY_CALL_RULES.get(name));
+        if (name === 'forEach' && callee.expression.kind === ts.SyntaxKind.CallExpression) {
+          const innerExpr = callee.expression.expression;
+          const dollarChar = String.fromCharCode(36);
+          if (innerExpr.kind === ts.SyntaxKind.Identifier && innerExpr.text === dollarChar) {
+            report(rel, sf, node, '不允许对单 $ 选择器返回值调用 .forEach（$ 只返回单个元素；多元素请用双 $ 选择器 $$.forEach）');
+          }
+        }
       }
     }
     // boot.js 里的 CSS.supports('selector(:is(*))') 是能力探测，不是页面选择器，放过。
