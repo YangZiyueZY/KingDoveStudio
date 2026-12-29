@@ -236,18 +236,85 @@ export function collectMigrationStatements(tableColumns: Record<string, Iterable
   return out;
 }
 
-/** 执行幂等迁移：建基础表 → PRAGMA table_info 检查 → 补缺失列 → 建索引 → user_version=2。返回本次新增列数。 */
+/**
+ * 从 CREATE TABLE 语句文本解析列名（避免使用 PRAGMA：
+ * Cloudflare Durable Objects SQLite 运行时会拒绝执行 PRAGMA，抛 "not authorized: SQLITE_AUTH"）。
+ */
+function parseColumnsFromCreateSql(createSql: string): string[] {
+  const open = createSql.indexOf('(');
+  const close = createSql.lastIndexOf(')');
+  if (open < 0 || close <= open) return [];
+  const body = createSql.slice(open + 1, close);
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of body) {
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
+    if (ch === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  const cols: string[] = [];
+  for (const part of parts) {
+    const m = /^("?[a-zA-Z_][a-zA-Z0-9_]*"?)s+/.exec(part);
+    if (!m) continue;
+    const name = m[1].replace(/"/g, '');
+    if (['PRIMARY', 'UNIQUE', 'CHECK', 'FOREIGN', 'CONSTRAINT'].includes(name.toUpperCase())) continue;
+    cols.push(name);
+  }
+  return cols;
+}
+
+function readTableColumns(sql: SqlExecLike, table: string): string[] {
+  // 首选标准 sqlite_master 查询；若驱动未返回（如极简 mock），回退 SELECT * LIMIT 0 的列名探测。
+  try {
+    const rows = sql.exec('SELECT sql FROM sqlite_master WHERE type = ? AND name = ?', 'table', table).toArray();
+    if (rows.length && rows[0] && rows[0].sql) return parseColumnsFromCreateSql(String(rows[0].sql));
+  } catch {
+    // 落到下方 SELECT * LIMIT 0 方式
+  }
+  const sample = sql.exec('SELECT * FROM ' + table + ' LIMIT 0').toArray();
+  return sample.length && typeof sample[0] === 'object' ? Object.keys(sample[0] as Record<string, unknown>) : [];
+}
+
+/** 执行幂等迁移：建基础表 → sqlite_master 检查现有列 → 补缺失列（忽略重复列竞争）→ 建索引。绝不使用 PRAGMA。 */
 export function runStatsMigration(sql: SqlExecLike): number {
   for (const stmt of BASE_SCHEMA) sql.exec(stmt);
   const tableColumns: Record<string, string[]> = {};
   for (const table of ['client_errors', 'recent', 'parse_tasks']) {
-    tableColumns[table] = sql.exec('PRAGMA table_info(' + table + ')').toArray().map((row) => String(row.name));
+    tableColumns[table] = readTableColumns(sql, table);
+  }
+  // 若空库/极简驱动没解析出已有列，但 select * limit 0 返回了字段名，补充合并避免重复 ALTER。
+  for (const table of ['client_errors', 'recent', 'parse_tasks']) {
+    if (!tableColumns[table].length) {
+      try {
+        const probe = sql.exec('SELECT * FROM ' + table + ' LIMIT 0');
+        const arr = probe.toArray();
+        if (arr.length && typeof arr[0] === 'object') tableColumns[table] = Object.keys(arr[0] as Record<string, unknown>);
+      } catch {
+        // 表刚建好必有列定义；解析不出则由下方 ALTER 异常兜底。
+      }
+    }
   }
   const alters = collectMigrationStatements(tableColumns);
-  for (const stmt of alters) sql.exec(stmt);
+  let applied = 0;
+  for (const stmt of alters) {
+    try {
+      sql.exec(stmt);
+      applied++;
+    } catch (error) {
+      // 列已存在（如历史已部分升级或并发迁移）时忽略，其余错误继续抛出以便发现。
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/duplicate column name/i.test(msg)) throw error;
+    }
+  }
   for (const stmt of INDEX_STATEMENTS) sql.exec(stmt);
-  sql.exec('PRAGMA user_version = 2');
-  return alters.length;
+  return applied;
 }
 
 export interface AlertRuleMetrics {

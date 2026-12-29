@@ -330,7 +330,7 @@ test('DO runStatsMigration 用真实 SQLite 幂等迁移两次（Node 22 通过 
   fs.writeFileSync(scriptPath, [
     "import { DatabaseSync } from 'node:sqlite';",
     "const mod = await import('file://" + bundlePath + "');",
-    "function wrap(db) { return { exec(q, ...p) { const t = q.trim().toUpperCase(); if (t.startsWith('PRAGMA TABLE_INFO')) return { toArray: () => db.prepare(q).all() }; if (t.startsWith('PRAGMA') || t.startsWith('CREATE') || t.startsWith('ALTER')) { db.exec(q); return { toArray: () => [] }; } return { toArray: () => db.prepare(q).all(...p) }; } }; }",
+    "function wrap(db) { return { exec(q, ...p) { const t = q.trim().toUpperCase(); if (t.startsWith('PRAGMA')) throw new Error('not authorized: SQLITE_AUTH'); if (t.startsWith('CREATE') || t.startsWith('ALTER')) { db.exec(q); return { toArray: () => [] }; } if (t.startsWith('SELECT')) return { toArray: () => db.prepare(q).all(...p) }; db.prepare(q).run(...p); return { toArray: () => [] }; } }; }",
     "function testDb(legacy) {",
     "  const db = new DatabaseSync(':memory:');",
     "  if (legacy) {",
@@ -341,11 +341,10 @@ test('DO runStatsMigration 用真实 SQLite 幂等迁移两次（Node 22 通过 
     "  }",
     "  const first = mod.runStatsMigration(wrap(db));",
     "  const second = mod.runStatsMigration(wrap(db));",
-    "  const uv = db.prepare('PRAGMA user_version').get().user_version;",
     "  const cols = db.prepare('PRAGMA table_info(client_errors)').all().map(r => r.name);",
     "  const rcols = db.prepare('PRAGMA table_info(recent)').all().map(r => r.name);",
     "  const oldRow = db.prepare('SELECT * FROM client_errors WHERE id = 1').get();",
-    "  return { first, second, uv, colCount: cols.length, missing: Object.keys(mod.CLIENT_ERROR_NEW_COLUMNS).filter(k => !cols.includes(k)), opInRecent: rcols.includes('op_id'), oldRow: oldRow && oldRow.message };",
+    "  return { first, second, colCount: cols.length, missing: Object.keys(mod.CLIENT_ERROR_NEW_COLUMNS).filter(k => !cols.includes(k)), opInRecent: rcols.includes('op_id'), oldRow: oldRow && oldRow.message };",
     "}",
     "console.log(JSON.stringify({ legacy: testDb(true), fresh: testDb(false) }));",
   ].join('\n'));
@@ -354,7 +353,6 @@ test('DO runStatsMigration 用真实 SQLite 幂等迁移两次（Node 22 通过 
   const out = JSON.parse(res.stdout.trim().split(/\r?\n/).pop());
   for (const scenario of [out.legacy, out.fresh]) {
     assert.equal(scenario.second, 0, '第二次迁移不应再 ALTER 新列');
-    assert.equal(scenario.uv, 2);
     assert.deepEqual(scenario.missing, []);
     assert.equal(scenario.opInRecent, true);
     if (scenario === out.fresh) assert.equal(scenario.oldRow, undefined);
