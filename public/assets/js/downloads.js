@@ -697,10 +697,11 @@ export function triggerBlob(chunks, filename, mime) {
   (document.body || document.documentElement).appendChild(link);
   try { link.click(); } finally { link.remove(); }
   // 手机系统下载器启动较慢，5 分钟后再释放 Blob URL，避免读不到文件。
-  setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* 忽略 */ } }, 300000);
+  setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* 忽略 */ } }, 10 * 60 * 1000);
+  return url;
 }
 
-function blobSink(filename) {
+function blobSink(filename, task) {
   const chunks = [];
   return {
     mode: 'blob',
@@ -708,7 +709,12 @@ function blobSink(filename) {
       chunks.push(chunk);
     },
     async close() {
-      triggerBlob(chunks, filename);
+      const url = triggerBlob(chunks, filename, task && task._mimeOverride);
+      if (task) {
+        task._lastBlobUrl = url;
+        task._lastBlobCreatedAt = Date.now();
+        setTimeout(() => { if (task && task._lastBlobUrl === url) task._lastBlobUrl = ''; }, 5 * 60 * 1000);
+      }
     },
     async abort() {
       chunks.length = 0;
@@ -999,8 +1005,8 @@ export function showNativeFallbackPrompt(info = {}) {
     body.innerHTML =
       '<p class="bs-native-reason">失败原因：<b>' + esc(reason) + '</b></p>' +
       '<ul class="bs-native-proscons">' +
-        '<li><b>利：</b>直接调用浏览器自带下载功能，不占网页内存，减少大文件导致页面崩溃。</li>' +
-        '<li><b>弊：</b>无下载进度条回传、不支持格式转换与歌词封面标签、B站高清 DASH 不能自动合并为单个 MP4。</li>' +
+        '<li><b>利：</b>下载过程与默认模式一致（保留任务进度、直连加速、格式转换和标签写入），不弹“选择保存位置”框，文件下载完成后直接弹出浏览器自带的保存下载弹窗。</li>' +
+        '<li><b>弊：</b>下载过程在网页内完成并暂存于内存，超大文件可能占用较多内存；文件最终由浏览器保存。</li>' +
       '</ul>' +
       '<p class="bs-native-warn"><strong>⚠ 开启兼容模式后，将无法进行专辑下载（专辑/批量与 ZIP 打包入口会被禁用）。</strong></p>' +
       '<p class="ef-field" id="native-fallback-status" role="status"></p>';
@@ -1014,43 +1020,28 @@ export function showNativeFallbackPrompt(info = {}) {
   }
 
   const finishNative = (persist) => {
-    // 若链接已过期需重签：先异步刷新，再把按钮换成“点击开始下载”由用户真实点击同步触发，避免丢手势被拦。
-    const currentUrl = (info.getUrl && info.getUrl()) || info.url || '';
-    const triggerNow = (targetUrl, directUrl) => {
-      if (info.task) markTaskHandedOff(info.task, targetUrl, directUrl);
-      triggerNativeDownload(nativeTargetUrl({ url: targetUrl, directUrl }), info.filename);
-      if (persist) setDownloadMode('native');
-      toast(persist ? '已开启浏览器兼容模式并移交浏览器下载' : '已移交浏览器下载（未改变兼容模式设置）', 3200);
-      closeCompatDialog(dialog);
-      release();
-    };
-    if (!isProxyUrlFresh(currentUrl, 60) && info.refreshUrl) {
-      if (actions) actions.innerHTML = '<p class="ef-field">链接签名已临近过期，正在重新获取…</p>';
-      resolveFreshUrl(currentUrl, info.refreshUrl).then((fresh) => {
-        const showBtn = () => {
-          if (actions) {
-            actions.innerHTML = '<p class="ef-actions"><button class="ef-btn go" type="button" id="native-refreshed-go">链接已刷新，点击开始下载</button></p>';
-            const btn = document.getElementById('native-refreshed-go');
-            if (btn) {
-              btn.addEventListener('click', () => {
-                if (persist) setDownloadMode('native');
-                triggerNow(fresh.url, fresh.directUrl || info.directUrl || '');
-              });
-            }
-          }
-        };
-        showBtn();
-      }).catch(() => {
-        // 刷新失败也提供一次原生点击机会
-        if (actions) actions.innerHTML = '<p class="ef-field">刷新签名失败，仍可尝试用当前链接下载。</p><p class="ef-actions"><button class="ef-btn go" type="button" id="native-refreshed-go">点击开始下载</button></p>';
-        const btn = document.getElementById('native-refreshed-go');
-        if (btn) btn.addEventListener('click', () => { if (persist) setDownloadMode('native'); triggerNow(currentUrl, info.directUrl || ''); });
-      });
-      return;
+    closeCompatDialog(dialog);
+    release();
+    if (persist) setDownloadMode('native');
+    const infoErr = info.error;
+    // 默认模式失败后重试：走兼容模式任务队列重新下载（直连优先），完成后弹出浏览器保存弹窗
+    startFileTask({
+      title: (info.task && info.task.title) || info.filename,
+      filename: info.filename,
+      url: info.url,
+      directUrl: info.directUrl || '',
+      tag: info.tag || null,
+      transform: info.transform || null,
+      service: info.service || 'netease',
+      workId: info.workId || '',
+      refreshUrl: info.refreshUrl || null,
+      nativeOnce: !persist,
+    });
+    if (info.task && info.task.status !== 'cancelled') {
+      // 旧失败任务保留为失败历史，新任务已进入任务列表开始下载
     }
-    triggerNow(currentUrl, info.directUrl || '');
+    toast(persist ? '已开启浏览器兼容模式，已添加到下载任务' : '已添加到下载任务（本次用浏览器保存）', 3200);
   };
-
   if (actions) {
     actions.innerHTML =
       '<div class="bs-native-actions">' +
@@ -1145,30 +1136,34 @@ export async function startFileTask({ title, filename, url, directUrl = '', size
   }
   const mode = nativeOnce ? 'native' : getDownloadMode();
   const isLocalBlob = url.indexOf('blob:') === 0;
-  // 原生模式：不经 Blob 内存、不弹保存框、不写标签/转码；本地 remux 的 blob: 直接允许保存。
+  // 浏览器兼容模式：照常进任务队列拉流下载（直连优先/代理回退/转换与标签均保留），
+  // 只是不弹「选择保存位置」框——文件下载完成后再用 Blob 触发浏览器自带下载弹窗。
   if (mode === 'native') {
-    if (isLocalBlob || isProxyUrlFresh(url, 60) || !refreshUrl) {
-      const task = pushHandedOffTask({ title, filename, url, directUrl, size, service, workId });
-      triggerNativeDownload(task._nativeUrl, task.filename);
-      if (typeof transform === 'function') toast('浏览器兼容模式将保存原始音源，不进行格式转换与歌词封面写入', 3600);
-      else toast('已移交浏览器下载（原生模式）', 2600);
-      return task;
-    }
-    // 链接快过期：先异步重签，生成一条待确认记录，由用户再点一次按钮同步触发。
     const task = newTask({
-      kind: 'file', title: title || filename, filename, status: 'awaiting-native-choice',
-      saveMode: 'native', entries: [{ name: filename, loaded: 0, total: Number(size) || 0, status: 'queued' }],
+      kind: 'file',
+      title: title || filename,
+      filename,
+      saveMode: 'native',
+      service,
+      workId,
+      operationId: '',
+      entries: [{ name: filename, loaded: 0, total: Number(size) || 0, status: 'queued' }],
     });
+    task._sourceUrl = url;
+    task._directUrl = directUrl || '';
+    task._refreshUrl = refreshUrl || null;
+    task._metaTransform = typeof transform === 'function';
+    task._tracker = makeTracker(service || 'netease', 'download', workId || filename);
+    if (task._tracker) task.operationId = task._tracker.id || '';
     pushTask(task);
-    try {
-      const fresh = await resolveFreshUrl(url, refreshUrl);
-      task.url = fresh.url;
-      task.directUrl = fresh.directUrl || directUrl || '';
-      task._pendingNativeUrl = task.url;
-      task._nativeFilename = task.filename;
-      emit();
-    } catch (error) {
-      failTask(task, error);
+    if (Number(size) > BLOB_WARN_BYTES) {
+      toast('文件较大（>1.5GB），内存缓冲模式可能失败；建议切回默认模式选择保存位置', 4800);
+    }
+    const blobTarget = { mode: 'blob', filename };
+    if (typeof transform === 'function') {
+      runTransformedFileTask(task, url, blobTarget, tag, transform, directUrl).catch((error) => handleSingleFailure(task, error));
+    } else {
+      runFileTask(task, url, blobTarget, tag, directUrl).catch((error) => handleSingleFailure(task, error));
     }
     return task;
   }
@@ -1191,6 +1186,8 @@ export async function startFileTask({ title, filename, url, directUrl = '', size
   task._refreshUrl = refreshUrl || null;
   task._hasTransform = typeof transform === 'function';
   task._metaTransform = typeof transform === 'function';
+  task._tagObj = tag || null;
+  task._transformFn = typeof transform === 'function' ? transform : null;
   task._tracker = makeTracker(service || 'netease', 'download', workId || filename);
   if (task._tracker) task.operationId = task._tracker.id || '';
   pushTask(task);
@@ -1235,6 +1232,10 @@ function handleSingleFailure(task, error) {
       directUrl: task._directUrl || '',
       filename: task.filename,
       refreshUrl: task._refreshUrl,
+      tag: task._tagObj || null,
+      transform: task._transformFn || null,
+      service: task.service || 'netease',
+      workId: task.workId || '',
       onDismiss: () => { if (task.status === 'awaiting-native-choice') { task.status = 'error'; emit(); } },
     };
     const dialog = showNativeFallbackPrompt(info);
@@ -1327,7 +1328,7 @@ async function runFileTask(task, url, picked, tag, directUrl) {
       throw createDownloadError('当前浏览器不支持流式读取响应', { name: 'NotSupportedError', code: 'capability_missing', phase: 'capability' });
     }
     // 拿到成功响应后才创建目标文件；此前失败不会留下空文件，也不会提前占用保存位置。
-    sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename);
+    sink = picked.mode === 'fs' ? fsSink(picked.handle) : blobSink(task.filename, task);
     const writeChunk = async (value) => {
       if (task._cancel) throw abortError();
       if (!value || !value.length) return;
@@ -1376,7 +1377,7 @@ async function runFileTask(task, url, picked, tag, directUrl) {
     task.speed = 0;
     task.progress = 1;
     reportSuccess(task);
-    toast('已下载：' + task.filename, 2400);
+    toast(task.saveMode === 'native' ? '已下载完成，正在弹出浏览器保存…' : '已下载：' + task.filename, 2800);
   } catch (error) {
     if (sink) { try { await sink.abort(); } catch (e) { /* 忽略 */ } }
     if (task._cancel || (error && error.name === 'AbortError')) {
@@ -1951,7 +1952,7 @@ function statusMeta(task) {
     if (task.kind === 'text') return ['写入中', '', 'Writing'];
     return ['下载中', '', 'Downloading'];
   }
-  if (task.status === 'handed-off') return ['已移交浏览器', 'is-draft', 'Handed off'];
+  if (task.status === 'handed-off') return ['已弹出保存', 'is-draft', 'Saved'];
   if (task.status === 'awaiting-native-choice') return [task._pendingNativeUrl ? '待确认下载' : '链接刷新中', 'is-draft', 'Confirm'];
   if (task.status === 'done') return ['已完成', '', 'Done'];
   if (task.status === 'error') return ['失败', 'is-alert', 'Failed'];
@@ -1965,13 +1966,14 @@ function taskRowHtml(task) {
   const stateClass = meta[1];
   const en = meta[2];
   const isHanded = task.status === 'handed-off';
+  const isNativeDone = task.saveMode === 'native' && task.status === 'done';
   const pct = isHanded ? 100 : Math.max(0, Math.min(100, Math.round((task.progress || 0) * 100)));
   const running = !task.finishedAt;
   const sizeText = task.total > 0 ? fmtSize(task.loaded) + ' / ' + fmtSize(task.total) : (task.loaded > 0 ? fmtSize(task.loaded) : '—');
   const facts = [kindLabel(task.kind)];
   if (task.entries.length > 1) facts.push(task.entries.filter((entry) => entry.status === 'done').length + ' / ' + task.entries.length + ' 个文件');
   if (!isHanded) facts.push('大小 ' + sizeText);
-  if (task.saveMode === 'native') facts.push('原生保存');
+  if (task.saveMode === 'native') facts.push('浏览器保存');
   if (running && task.speed > 0) facts.push('速度 ' + fmtSpeed(task.speed));
   if (task.filename) facts.push(task.filename);
   const showEntries = task.entries.length > 1 || task.kind === 'zip' || task.kind === 'files';
@@ -1994,7 +1996,9 @@ function taskRowHtml(task) {
   let action = running
     ? '<button class="ef-btn small" type="button" data-cancel-task="' + esc(task.id) + '"' + (task._cancel ? ' disabled' : '') + '>' + (task._cancel ? '取消中' : '取消') + '</button>'
     : '';
-  if (isHanded) {
+  if (isNativeDone) {
+    action = task._lastBlobUrl ? '<button class="ef-btn small" type="button" data-native-reopen="' + esc(task.id) + '">重新弹出浏览器下载</button>' : '';
+  } else if (isHanded) {
     action = '<div class="bs-task-handoff-acts">' +
       '<button class="ef-btn small" type="button" data-native-retry="' + esc(task.id) + '">若未开始下载点此重试</button>' +
       '<button class="ef-btn small" type="button" data-task-copy-url="' + esc(task.id) + '">复制链接</button>' +
@@ -2005,7 +2009,7 @@ function taskRowHtml(task) {
   const feedbackBtn = task.status === 'error'
     ? '<button class="ef-btn small" type="button" data-task-feedback="' + esc(task.id) + '">一键反馈</button>'
     : '';
-  const progressLabel = isHanded ? '已移交浏览器' : (pct + '%');
+  const progressLabel = isHanded ? '已弹出保存' : (isNativeDone ? '已完成，浏览器下载弹窗已触发' : (pct + '%'));
   return '<li data-task-id="' + esc(task.id) + '">' +
     '<div class="bs-task-body">' +
       '<div class="bs-task-title"><span class="ef-state ' + stateClass + '">' + label + '</span><b>' + esc(task.title) + '</b></div>' +
@@ -2359,6 +2363,17 @@ export function initTasksView({ list, empty, summary, actions, clearBtn, onChang
         triggerNativeDownload(nativeTargetUrl({ url: task._pendingNativeUrl, directUrl: task.directUrl || task._directUrl }), task.filename);
         markTaskHandedOff(task, task._pendingNativeUrl, task.directUrl || task._directUrl);
         toast('已移交浏览器下载', 2400);
+      }
+      return;
+    }
+    const reopenBtn = event.target.closest('[data-native-reopen]');
+    if (reopenBtn) {
+      const task = tasks.find((item) => item.id === reopenBtn.dataset.nativeReopen);
+      if (task && task._lastBlobUrl) {
+        triggerNativeDownload(task._lastBlobUrl, task.filename);
+        toast('已重新触发浏览器保存', 2200);
+      } else {
+        toast('临时下载缓存已释放，请重新发起下载', 2800);
       }
       return;
     }

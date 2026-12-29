@@ -736,7 +736,7 @@ export function initNetease() {
 
     // 默认模式 & 兼容模式：若 auto 模式且有 showSaveFilePicker，在用户手势同步栈内先弹出保存位置选择！
     const saveFormat = getNeteaseSaveFormat();
-    const guessedTargetExt = mode === 'native' ? '' : getNeteaseSaveFormat();
+    const guessedTargetExt = getNeteaseSaveFormat();
     const levelDefaultExt = state.level === 'lossless' || state.level === 'hires' ? 'flac' : 'mp3';
     const guessedExt = guessedTargetExt && guessedTargetExt !== 'original' ? guessedTargetExt : levelDefaultExt;
     const guessedFilename = cleanTrackBase(song) + '.' + guessedExt;
@@ -755,20 +755,20 @@ export function initNetease() {
       const data = await fetchSongUrl(song);
       if (!data || !data.proxyUrl) throw new Error('该歌曲暂无可用音源（可能无版权或当前音质需要会员）');
       const sourceExt = audioExtOf(data.type, data.proxyUrl);
-      const target = resolveNeteaseTarget(sourceExt, mode === 'native' ? 'original' : saveFormat);
+      const target = resolveNeteaseTarget(sourceExt, saveFormat);
       let pickedToUse = prePicked || null;
       // 预估扩展名与实际目标扩展名不一致（如请求无损降级成了 mp3）：在拿到结果后重弹一次精确名称。
       if (earlyPicked && earlyPicked.filename && !earlyPicked.filename.toLowerCase().endsWith('.' + target.ext)) {
         const freshName = cleanTrackBase(song) + '.' + target.ext;
         pickedToUse = earlyPicked.mode === 'fs' ? pickFileToSave(freshName) : prePicked;
       }
-      const lyrics = mode === 'native' ? new Map() : await fetchNeteaseLyrics([song.id]);
+      const lyrics = await fetchNeteaseLyrics([song.id]);
       const lyric = lyrics.get(Number(song.id)) || null;
       const fallbackCover = (state.album && state.album.cover) || (state.playlist && state.playlist.cover) || '';
       const filename = cleanTrackBase(song) + '.' + target.ext;
-      const tag = mode === 'native' ? null : audioTagOf(song, lyric, fallbackCover);
+      const tag = audioTagOf(song, lyric, fallbackCover);
       const downgradeNote = qualityFallbackNote(data);
-      setNotice(notice, mode === 'native' && target.convert ? '浏览器兼容模式将保存原始音源，不进行格式转换与歌词封面写入。' : downgradeNote, mode === 'native' ? '兼容模式' : (downgradeNote ? '音质降级' : '提示'));
+      setNotice(notice, mode === 'native' ? '兼容模式：已加入下载任务，完成后自动弹出浏览器下载窗口（不选择保存位置）。' : downgradeNote, mode === 'native' ? '兼容模式' : (downgradeNote ? '音质降级' : '提示'));
       await startFileTask({
         title: '网易云 · ' + song.name + ' - ' + (song.artists || '未知歌手'),
         filename,

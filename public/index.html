@@ -367,18 +367,18 @@
         <p class="ef-field">选择单曲与视频保存到本机的方式。三种方式互不影响解析结果；设置只保存在当前浏览器。</p>
         <div class="bs-dl-mode-cards" role="radiogroup" aria-label="下载方式">
           <label><input type="radio" name="set-download-mode" id="set-dl-mode-auto" value="auto" checked /><span><b>默认模式</b><small>内置下载进度、格式转换、歌词封面标签、专辑/ZIP 与 B 站 DASH 合并</small></span></label>
-          <label><input type="radio" name="set-download-mode" id="set-dl-mode-native" value="native" /><span><b>浏览器兼容模式</b><small>原生下载（浏览器自带功能接管）。严格不支持专辑/歌单批量与 ZIP 打包</small></span></label>
+          <label><input type="radio" name="set-download-mode" id="set-dl-mode-native" value="native" /><span><b>浏览器兼容模式</b><small>先下载进任务列表（保留进度/转换/标签），完成后弹浏览器下载框。不支持专辑/批量与 ZIP</small></span></label>
           <label><input type="radio" name="set-download-mode" id="set-dl-mode-tool" value="tool" /><span><b>下载工具模式</b><small>交给 IDM 接管原生下载，或导出 aria2 清单/命令与推送本机 aria2</small></span></label>
         </div>
         <p class="bs-settings-status" id="set-download-mode-status" role="status" aria-live="polite"></p>
-        <p class="ef-field bs-hint"><strong>开启兼容模式后无法专辑下载</strong>，也会关闭 ZIP 打包入口；单曲仅保存原始音源（不进行格式转换与歌词封面写入）；B 站仅支持单文件/单分段 MP4（DASH 高清多流需切回默认模式合并或转下载工具模式，不擅自降到 720P）。网易云原生下载默认走本站签名 proxyUrl（含中文文件名与 Referer）。</p>
+        <p class="ef-field bs-hint"><strong>兼容模式工作原理</strong>：点击下载后照常进入下方「任务」列表开始下载（保留进度、直连加速、格式转换与标签），无需手动选保存位置，下载完成后自动弹出浏览器自带的保存下载弹窗。<strong>开启兼容模式后无法专辑下载</strong>（专辑/批量与 ZIP 打包入口关闭）。B 站支持单文件 MP4（含高清合并）。 </p>
         <div class="bs-opt-row">
           <label class="bs-check-line" for="set-download-ask-fallback"><input type="checkbox" id="set-download-ask-fallback" checked /><span>默认下载失败时询问开启兼容模式</span></label>
           <p class="bs-opt-help">仅在文件保存能力缺失、磁盘配额或写入权限等原生可解决问题时询问；网络 / 签名 / 转码失败不弹。</p>
         </div>
         <div class="bs-opt-row" id="set-native-302-row">
-          <label class="bs-check-line" for="set-native-302"><input type="checkbox" id="set-native-302" /><span>网易云原生优先 302 直连省流</span></label>
-          <p class="bs-opt-help">仅原生兼容模式生效：存在 directUrl 时浏览器直连上游 CDN，否则仍走 /api/proxy 代理链接。</p>
+          <label class="bs-check-line" for="set-native-302"><input type="checkbox" id="set-native-302" /><span>网易云优先直连省流（302 直连，失败回退代理）</span></label>
+          <p class="bs-opt-help">开启后单曲下载优先通过 302 直连上游 CDN，失败自动回退代理。</p>
         </div>
         <div class="bs-tool-pref" id="set-tool-options">
           <span class="ef-field">下载工具偏好（下载工具模式生效）</span>

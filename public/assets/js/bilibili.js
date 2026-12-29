@@ -1009,10 +1009,7 @@ export function initBilibili() {
   async function downloadMp4(button) {
     const mode = getDownloadMode();
     const requestedQn = Number(state.qn) || 0;
-    if (mode === 'native' && requestedQn > 64) {
-      promptBiliDashModeSwitch('当前选择 ' + biliQualityLabel(requestedQn) + '（DASH 高清多流），浏览器兼容模式无法自动合并为单个 MP4。请切回默认模式合并下载，或用下载工具模式导出。');
-      return;
-    }
+    // 浏览器兼容模式允许单文件 DASH 合并为 MP4 后走任务队列下载，下载完成弹出浏览器保存。
     if (mode === 'tool') {
       setBusy(button, true, '准备工具任务…');
       setNotice(qualityNote, '');

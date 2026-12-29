@@ -13,7 +13,7 @@ const KEY_RPC_SECRET = 'betterstudio.aria2.rpcSecret';
 
 export const DOWNLOAD_MODES = [
   { value: 'auto', label: '默认模式（内置下载 / 进度 / 转换与合并）' },
-  { value: 'native', label: '浏览器兼容模式（原生下载，不支持专辑与批量）' },
+  { value: 'native', label: '浏览器兼容模式（完成后弹浏览器下载，不支持专辑）' },
   { value: 'tool', label: '下载工具模式（IDM 接管 / aria2 清单与推送）' },
 ];
 export const ARIA2_DEFAULT_RPC_URL = 'ws://127.0.0.1:6800/jsonrpc';
@@ -244,7 +244,7 @@ function syncDownloadModeControls(mode) {
     packZipBtn.title = native ? tip : '';
   }
 
-  const bannerHtml = '<div class="bs-mode-banner-row"><strong>浏览器兼容模式已开启：</strong><span>不支持专辑/歌单批量下载与 ZIP 打包；单曲仅保存原始文件（不转码、不写标签，B 站高清 DASH 不合并）。</span><button class="ef-btn small" type="button" data-action="switch-auto-mode">切回默认模式</button></div>';
+  const bannerHtml = '<div class="bs-mode-banner-row"><strong>浏览器兼容模式已开启：</strong><span>单曲下载会进入任务列表，完成后弹出浏览器保存窗口（支持标签与格式转换）。不支持专辑/批量与 ZIP 打包。</span><button class="ef-btn small" type="button" data-action="switch-auto-mode">切回默认模式</button></div>';
   const neBulkAnchor = document.querySelector('[data-ne-bulk="zip"]') || document.getElementById('ne-result');
   upsertBanner(neBulkAnchor, 'ne-native-mode-banner', bannerHtml);
   const packAnchor = document.getElementById('pack-empty') || document.getElementById('pack-list');
@@ -306,7 +306,7 @@ export function initSettings() {
     if (!modeStatus) return;
     const mode = getDownloadMode();
     if (msg) { modeStatus.textContent = msg; return; }
-    if (mode === 'native') modeStatus.textContent = '当前：浏览器兼容模式。开启兼容模式后无法专辑下载、ZIP 打包、格式转换或 DASH 合并。';
+    if (mode === 'native') modeStatus.textContent = '当前：浏览器兼容模式。下载后直接进入任务列表，下载完成自动弹出浏览器保存窗口；不支持专辑与 ZIP。';
     else if (mode === 'tool') modeStatus.textContent = '当前：下载工具模式（' + (getToolKind() === 'idm' ? 'IDM 接管浏览器原生下载' : 'aria2 清单 / 本机 RPC') + '）。';
     else modeStatus.textContent = '当前：默认模式。支持单曲标签/转码、专辑批量与浏览器内 ZIP / DASH 合并。';
   };
