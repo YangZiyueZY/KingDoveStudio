@@ -401,8 +401,8 @@
                   <input type="checkbox" name="bilibiliDirect" aria-label="允许 B 站 302 直连">
                 </label>
                 <label class="ef-setting sett-check">
-                  <span><b>海外失败时回退家庭解析节点</b><small>需已配置 Worker 的 HOME_TUNNEL_URL 与 HOME_TUNNEL_SECRET。遇到大陆地域版权限制（如 -10403）或海外中转基础设施故障时，经 Cloudflare Tunnel 回退安徽家中独立账号/游客解析；未配置 Tunnel 时不会触发。</small></span>
-                  <input type="checkbox" name="bilibiliHomeNode" aria-label="回退家庭解析节点">
+                  <span><b>备用内网解析节点回退</b><small>可选高级功能，需另行配置自建内网节点与访问凭据后生效。未配置时完全不启用；开启后仅在主解析服务不可用时尝试调用自建备用节点。</small></span>
+                  <input type="checkbox" name="bilibiliHomeNode" aria-label="启用备用内网解析节点回退">
                 </label>
               </fieldset>
               <p class="ef-notice" id="settingsError" data-flag="出错" role="alert" hidden></p>

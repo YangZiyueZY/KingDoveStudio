@@ -103,7 +103,7 @@ npx wrangler secret put HOME_ACCESS_CLIENT_SECRET # 输入 Access Service Token 
 # npx wrangler secret put HOME_NODE_ENABLED   # 设为 'false' 立即停用（无需改代码）
 ```
 
-然后重新部署主站 Worker（`npx wrangler deploy`）。Worker 内置了 `*/1 * * * *` Cron 每分钟自动探测一次家中 `/internal/health` 并写入 KV `home:health`，无需额外配置。
+然后重新部署主站 Worker（`npx wrangler deploy`）。注意：仓库 `wrangler.jsonc` 默认【未开启】Cron 定时探测（避免无隧道时空跑 Worker）。未开启 Cron 时主站会在需要回退时按需检查节点健康状态并写入 KV `home:health`；若你以后配置了隧道并希望每分钟主动探活，可手动在 `wrangler.jsonc` 加回 `"triggers": { "crons": ["*/1 * * * *"] }` 再部署（Worker 的 `scheduled` 处理函数已内置）。
 
 ## 四、验证两端连通
 
