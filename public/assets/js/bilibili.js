@@ -941,6 +941,16 @@ export function initBilibili() {
     });
   }
 
+function rewriteBiliMirror(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    const h = u.hostname.toLowerCase();
+    if (h.endsWith('.bilivideo.com') && h.indexOf('cosov') < 0 && h.indexOf('mcdn') < 0) return u.toString();
+    u.protocol = 'https:';
+    u.hostname = 'upos-sz-mirrorcos.bilivideo.com';
+    return u.toString();
+  } catch (e) { return String(rawUrl || ''); }
+}
   // tool 模式下导出视频流（+音频流）的 aria2 清单 / 命令
   async function exportBiliToolMode(kindWanted) {
     const qn = state.qn;
@@ -968,34 +978,41 @@ export function initBilibili() {
     if (!built) throw new Error('没有可用的视频流');
     if (toolKind === 'idm') {
       const first = built.entries[0];
-      const targetUrl = first.upstreamUrl || first.url;
+      // IDM 通过浏览器扩展接管时会自动携带本站 Referer，而 B 站 CDN 只认 bilibili.com Referer（带本站 Referer 会 403）。
+      // 因此 IDM 接管默认必须使用本站签名 proxyUrl（Worker 服务端强制注入 Referer/Range/attachment，实测多线程 206 正常）。
       openToolModeDialog({
         kind: 'idm',
         title: 'IDM 下载 B 站视频 · ' + title,
-        idmUrl: targetUrl,
+        idmUrl: first.url,
         idmFilename: first.name,
-        idmNote: 'B 站单文件 MP4（durl）可直接通过浏览器原生 attachment 下载交给 IDM 接管。注意：DASH 视频轨裸直链带 Referer 校验，若 IDM 直接下上游地址报 403，请改用「Worker 转发代理链接」（复制链接）或切换到 aria2 清单（自动附 Referer: https://www.bilibili.com/）。' + (built.note ? '\n' + built.note : ''),
+        idmNote: '为什么 B 站 IDM 默认用本站代理链接？IDM 接管浏览器下载时会自动带上本站 Referer，而 B 站 CDN 防盗链会拒绝非 B 站 Referer（直接 403）。本站代理链接由服务器自动补全 B 站防盗链请求头并返回标准附件文件名，IDM 接管后多线程下载稳定可用。若想让 IDM 直连国内满速 CDN，请用下方「复制直连加速链接」后在 IDM 中手动新建任务并把「引用页(Referer)」改为 https://www.bilibili.com/ 。',
+        biliDirectUrl: first.upstreamUrl || '',
       });
-      // 额外展示代理链接复制按钮，避免上游 403
       setTimeout(() => {
         const body = document.getElementById('tool-dialog-body');
         if (body && !document.getElementById('bi-idm-proxy-row')) {
+          const proxyAbs = new URL(first.url, location.origin).href;
+          const directMirror = first.upstreamUrl ? rewriteBiliMirror(first.upstreamUrl) : '';
           const div = document.createElement('div');
           div.id = 'bi-idm-proxy-row';
           div.className = 'ef-notice';
-          div.setAttribute('data-flag', '防403');
-          const proxyAbs = new URL(first.url, location.origin).href;
-          div.innerHTML = '<p class="ef-field">若上游直链在 IDM 里返回 403（B 站防盗链），请用本站代理链接新建 IDM 任务（不需 Referer）：</p><p class="ef-actions"><button class="ef-btn small" type="button" id="bi-copy-proxy-link">复制本站代理链接</button><button class="ef-btn small" type="button" id="bi-use-proxy-native">用本站代理触发原生下载</button></p>';
+          div.setAttribute('data-flag', '高级');
+          div.innerHTML =
+            '<p class="ef-field"><b>手动让 IDM 直连国内镜像（可选加速，约 6MB/s）：</b>在 IDM 中点「新建任务」粘贴下面地址，并在任务属性里将「引用页 / Referer」设为 <code>https://www.bilibili.com/</code>（留空或本站 Referer 会 403）：</p>' +
+            '<p class="ef-actions"><button class="ef-btn small" type="button" id="bi-copy-mirror-link">复制国内直连加速链接</button></p>' +
+            '<p class="ef-field">复制本站签名代理地址（直接粘贴到 IDM 即可，无需改 Referer）：</p>' +
+            '<p class="ef-actions"><button class="ef-btn small" type="button" id="bi-copy-proxy-link">复制本站代理链接</button></p>';
           body.appendChild(div);
+          const cm = document.getElementById('bi-copy-mirror-link');
+          if (cm) cm.addEventListener('click', () => {
+            if (navigator.clipboard && directMirror) navigator.clipboard.writeText(directMirror).then(() => toast('已复制直连链接（在 IDM 中记得填 Referer）', 3200), () => toast('复制失败', 2000));
+          });
           const cp = document.getElementById('bi-copy-proxy-link');
-          if (cp) cp.addEventListener('click', () => { if (navigator.clipboard) navigator.clipboard.writeText(proxyAbs).then(() => toast('已复制代理链接', 1800)); });
-          const nt = document.getElementById('bi-use-proxy-native');
-          if (nt) nt.addEventListener('click', () => triggerNativeDownload(first.url, first.name));
+          if (cp) cp.addEventListener('click', () => { if (navigator.clipboard) navigator.clipboard.writeText(proxyAbs).then(() => toast('已复制本站代理链接（可直接交给 IDM）', 2600), () => toast('复制失败', 2000)); });
         }
       }, 30);
       return;
-    }
-    openToolModeDialog({
+    }    openToolModeDialog({
       kind: 'aria2',
       title: 'aria2 下载 B 站视频 · ' + title,
       tasks: buildBiliAriaTasksFromBuilt(built, title),
