@@ -5,7 +5,7 @@ import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } f
 import { signBiliProxyTargets } from '../lib/bili-proxy';
 import type { BiliProxyTarget } from '../lib/bili-proxy';
 import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
-import { recordStat } from '../stats';
+import { formatErrorDetail, recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
 import { BiliUpstreamError, isBiliStructuredError } from '../services/bilibili';
 import {
@@ -85,7 +85,14 @@ async function dispatch(
   const opHeader = (request.headers.get('x-op-id') || urlOpParam(request) || '').slice(0, 64);
   const opId = /^[a-zA-Z0-9_-]{1,64}$/.test(opHeader) ? opHeader : '';
   if (!methods.includes(request.method.toUpperCase())) {
-    recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: 'method_not_allowed' });
+    recordStat(env, ctx, {
+      service: SERVICE,
+      action,
+      ok: false,
+      outcome: 'client',
+      ms: Date.now() - started,
+      detail: 'method_not_allowed · 仅支持 ' + methods.join(' / ') + '，实际为 ' + request.method.toUpperCase(),
+    });
     return fail('请求方法不允许', 405, 'method_not_allowed');
   }
   const isTask = TASK_ACTIONS.has(action);
@@ -113,14 +120,17 @@ async function dispatch(
     // 服务停用是预期内的拒绝，不计入错误统计、最近活动与检测任务。
     if (code === 'service_disabled') return errorResponse(error);
     const errorMessage = error instanceof Error ? error.message : '未知错误';
+    const status = error instanceof HttpError ? error.status : Number((error as { status?: unknown })?.status || 500);
+    const baseDetail = isBiliStructuredError(error)
+      ? (error.kind + (error.biliCode ? ':' + error.biliCode : ''))
+      : code;
     recordStat(env, ctx, {
       service: SERVICE,
       action,
       ok: false,
+      outcome: status >= 400 && status < 500 ? 'client' : 'error',
       ms: Date.now() - started,
-      detail: isBiliStructuredError(error)
-        ? (error.kind + (error.biliCode ? ':' + error.biliCode : ''))
-        : code,
+      detail: formatErrorDetail(baseDetail, errorMessage),
       ...(opId ? { opId } : {}),
       ...(isTask ? { task: { input: taskInput, errorCode: code, errorMessage } } : {}),
     });

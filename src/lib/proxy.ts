@@ -218,7 +218,20 @@ export async function proxyFetch(
       }
     },
     cancel(reason) {
-      markDone(false, 'stream_cancel');
+      // 客户端主动取消流（切歌、关页面、下载器断开等）：单独标为 cancelled，不计入服务失败。
+      if (!finished) {
+        finished = true;
+        recordStat(env, ctx, {
+          service: target.service,
+          action,
+          ok: false,
+          outcome: 'cancelled',
+          ms: Date.now() - started,
+          bytes: bytesSent,
+          detail: `stream_cancel:${lastHost}:${bytesSent}`,
+          opId,
+        });
+      }
       return reader.cancel(reason).catch(() => undefined);
     },
   });

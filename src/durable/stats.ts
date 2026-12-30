@@ -63,7 +63,9 @@ export const BASE_SCHEMA: string[] = [
     bytes INTEGER NOT NULL DEFAULT 0,
     netease INTEGER NOT NULL DEFAULT 0,
     bilibili INTEGER NOT NULL DEFAULT 0,
-    proxy INTEGER NOT NULL DEFAULT 0
+    proxy INTEGER NOT NULL DEFAULT 0,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    client_rejected INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS actions (
     service TEXT NOT NULL,
@@ -71,6 +73,8 @@ export const BASE_SCHEMA: string[] = [
     count INTEGER NOT NULL DEFAULT 0,
     errors INTEGER NOT NULL DEFAULT 0,
     bytes INTEGER NOT NULL DEFAULT 0,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    client_rejected INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (service, action)
   )`,
   `CREATE TABLE IF NOT EXISTS recent (
@@ -80,7 +84,8 @@ export const BASE_SCHEMA: string[] = [
     action TEXT NOT NULL,
     ok INTEGER NOT NULL,
     ms INTEGER NOT NULL,
-    detail TEXT NOT NULL
+    detail TEXT NOT NULL,
+    outcome TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS parse_tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -225,12 +230,23 @@ export const CLIENT_ERROR_NEW_COLUMNS: Record<string, string> = {
 /** 纯函数：根据现有表的列集合计算需要补的 ALTER 语句，保证重复执行幂等。 */
 export function collectMigrationStatements(tableColumns: Record<string, Iterable<string>>): string[] {
   const out: string[] = [];
+  const usageNew: Record<string, string> = {
+    cancelled: 'cancelled INTEGER NOT NULL DEFAULT 0',
+    client_rejected: 'client_rejected INTEGER NOT NULL DEFAULT 0',
+  };
+  for (const table of ['daily', 'actions']) {
+    const cols = new Set(Array.from(tableColumns[table] || []).map(String));
+    for (const [col, ddl] of Object.entries(usageNew)) {
+      if (!cols.has(col)) out.push('ALTER TABLE ' + table + ' ADD COLUMN ' + ddl);
+    }
+  }
   const ceCols = new Set(Array.from(tableColumns.client_errors || []).map(String));
   for (const [col, ddl] of Object.entries(CLIENT_ERROR_NEW_COLUMNS)) {
     if (!ceCols.has(col)) out.push('ALTER TABLE client_errors ADD COLUMN ' + ddl);
   }
   const recentCols = new Set(Array.from(tableColumns.recent || []).map(String));
   if (!recentCols.has('op_id')) out.push('ALTER TABLE recent ADD COLUMN op_id TEXT NOT NULL DEFAULT ""'.replace(/""/g, "''"));
+  if (!recentCols.has('outcome')) out.push('ALTER TABLE recent ADD COLUMN outcome TEXT NOT NULL DEFAULT ""'.replace(/""/g, "''"));
   const taskCols = new Set(Array.from(tableColumns.parse_tasks || []).map(String));
   if (!taskCols.has('op_id')) out.push('ALTER TABLE parse_tasks ADD COLUMN op_id TEXT NOT NULL DEFAULT ""'.replace(/""/g, "''"));
   return out;
@@ -261,7 +277,7 @@ function parseColumnsFromCreateSql(createSql: string): string[] {
   if (current.trim()) parts.push(current.trim());
   const cols: string[] = [];
   for (const part of parts) {
-    const m = /^("?[a-zA-Z_][a-zA-Z0-9_]*"?)s+/.exec(part);
+    const m = /^("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+/.exec(part);
     if (!m) continue;
     const name = m[1].replace(/"/g, '');
     if (['PRIMARY', 'UNIQUE', 'CHECK', 'FOREIGN', 'CONSTRAINT'].includes(name.toUpperCase())) continue;
@@ -286,11 +302,11 @@ function readTableColumns(sql: SqlExecLike, table: string): string[] {
 export function runStatsMigration(sql: SqlExecLike): number {
   for (const stmt of BASE_SCHEMA) sql.exec(stmt);
   const tableColumns: Record<string, string[]> = {};
-  for (const table of ['client_errors', 'recent', 'parse_tasks']) {
+  for (const table of ['daily', 'actions', 'client_errors', 'recent', 'parse_tasks']) {
     tableColumns[table] = readTableColumns(sql, table);
   }
   // 若空库/极简驱动没解析出已有列，但 select * limit 0 返回了字段名，补充合并避免重复 ALTER。
-  for (const table of ['client_errors', 'recent', 'parse_tasks']) {
+  for (const table of ['daily', 'actions', 'client_errors', 'recent', 'parse_tasks']) {
     if (!tableColumns[table].length) {
       try {
         const probe = sql.exec('SELECT * FROM ' + table + ' LIMIT 0');
@@ -415,6 +431,21 @@ export interface AlertMetricsInput {
 
 function cleanText(value: unknown, max: number): string {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+
+type StatOutcome = 'success' | 'error' | 'client' | 'cancelled';
+
+/** 归一化单条统计的 outcome；兼容旧数据（outcome 为空）时按 ok + detail 前缀派生。 */
+export function deriveStatOutcome(rawOutcome: unknown, okFlag: number | boolean, detail: unknown): StatOutcome {
+  const ok = okFlag === true || Number(okFlag) === 1;
+  const d = String(detail || '').trim().toLowerCase();
+  if (ok) return 'success';
+  const raw = String(rawOutcome || '').trim();
+  if (raw === 'cancelled' || raw === 'client' || raw === 'error') return raw;
+  if (d.startsWith('stream_cancel')) return 'cancelled';
+  const codeHead = d.split(/[:： ·]/)[0] || '';
+  if (codeHead === 'method_not_allowed' || codeHead === 'bad_request' || codeHead === 'bad_json' || codeHead === 'bad_body') return 'client';
+  return 'error';
 }
 
 function toCount(value: unknown): number {
@@ -597,12 +628,16 @@ export class Stats implements DurableObject {
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - HOURLY_RETAIN_DAYS * DAY_MS);
   }
 
-  private async handleInc(request: Request): Promise<Response> {
+private async handleInc(request: Request): Promise<Response> {
     const body = await readObjectBody(request);
     if (!body) return badRequest('bad_json', '请求体不是合法的 JSON 对象');
     const service = cleanText(body.service, 40) || 'unknown';
     const action = cleanText(body.action, 60) || 'unknown';
     const okFlag = body.ok === false || body.ok === 0 || body.ok === 'false' ? 0 : 1;
+    const outcome = deriveStatOutcome(body.outcome, okFlag, body.detail);
+    const errorInc = outcome === 'error' ? 1 : 0;
+    const clientRejectedInc = outcome === 'client' ? 1 : 0;
+    const cancelledInc = outcome === 'cancelled' ? 1 : 0;
     const ms = toCount(body.ms);
     const bytes = toCount(body.bytes);
     const opId = cleanClientErrorId(body.opId);
@@ -619,8 +654,8 @@ export class Stats implements DurableObject {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
       sql.exec(
-        `INSERT INTO daily (day, requests, errors, downloads, bytes, netease, bilibili, proxy)
-         VALUES (?, 1, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO daily (day, requests, errors, downloads, bytes, netease, bilibili, proxy, client_rejected, cancelled)
+         VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(day) DO UPDATE SET
            requests = requests + 1,
            errors = errors + excluded.errors,
@@ -628,36 +663,45 @@ export class Stats implements DurableObject {
            bytes = bytes + excluded.bytes,
            netease = netease + excluded.netease,
            bilibili = bilibili + excluded.bilibili,
-           proxy = proxy + excluded.proxy`,
+           proxy = proxy + excluded.proxy,
+           client_rejected = client_rejected + excluded.client_rejected,
+           cancelled = cancelled + excluded.cancelled`,
         day,
-        okFlag ? 0 : 1,
+        errorInc,
         action === 'download' || action === 'redirect' ? 1 : 0,
         bytes,
         service === 'netease' ? 1 : 0,
         service === 'bilibili' ? 1 : 0,
         service === 'proxy' ? 1 : 0,
+        clientRejectedInc,
+        cancelledInc,
       );
       sql.exec(
-        `INSERT INTO actions (service, action, count, errors, bytes)
-         VALUES (?, ?, 1, ?, ?)
+        `INSERT INTO actions (service, action, count, errors, bytes, client_rejected, cancelled)
+         VALUES (?, ?, 1, ?, ?, ?, ?)
          ON CONFLICT(service, action) DO UPDATE SET
            count = count + 1,
            errors = errors + excluded.errors,
-           bytes = bytes + excluded.bytes`,
+           bytes = bytes + excluded.bytes,
+           client_rejected = client_rejected + excluded.client_rejected,
+           cancelled = cancelled + excluded.cancelled`,
         service,
         action,
-        okFlag ? 0 : 1,
+        errorInc,
         bytes,
+        clientRejectedInc,
+        cancelledInc,
       );
       sql.exec(
-        `INSERT INTO recent (ts, service, action, ok, ms, detail, op_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO recent (ts, service, action, ok, ms, detail, op_id, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         ts,
         service,
         action,
-        okFlag,
+        outcome === 'success' ? 1 : 0,
         ms,
         detail,
         opId,
+        outcome,
       );
       sql.exec(
         `DELETE FROM recent WHERE id < (SELECT COALESCE(MIN(id), 0) FROM (SELECT id FROM recent ORDER BY id DESC LIMIT 1 OFFSET ?))`,
@@ -1179,10 +1223,11 @@ export class Stats implements DurableObject {
       `SELECT * FROM client_errors WHERE operation_id = ? ORDER BY ts ASC, id ASC LIMIT 200`, opId,
     ).toArray().map((row) => this.mapClientErrorRow(row));
     const recent = sql.exec<Record<string, SqlStorageValue>>(
-      `SELECT id, ts, service, action, ok, ms, detail, op_id FROM recent WHERE op_id = ? ORDER BY ts ASC, id ASC LIMIT 200`, opId,
+      `SELECT id, ts, service, action, ok, ms, detail, op_id, outcome FROM recent WHERE op_id = ? ORDER BY ts ASC, id ASC LIMIT 200`, opId,
     ).toArray().map((row) => ({
       id: Number(row.id), ts: Number(row.ts), service: String(row.service || ''), action: String(row.action || ''),
       ok: Number(row.ok) === 1, ms: Number(row.ms), detail: String(row.detail || ''), opId: String(row.op_id || ''),
+      outcome: deriveStatOutcome(row.outcome, Number(row.ok), row.detail),
     }));
     const feedback = sql.exec<Record<string, SqlStorageValue>>(
       `SELECT * FROM feedback_reports WHERE operation_id = ? ORDER BY ts ASC LIMIT 50`, opId,
@@ -1294,13 +1339,14 @@ export class Stats implements DurableObject {
     sql.exec(`DELETE FROM visitor_days WHERE day < ?`, shiftDay(today, -(VISITOR_KEEP_DAYS - 1)));
 
     const totalRow = sql
-      .exec<{ requests: number; errors: number; downloads: number; bytes: number }>(
+      .exec<{ requests: number; errors: number; downloads: number; bytes: number; client_rejected: number; cancelled: number }>(
         `SELECT COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors,
-                COALESCE(SUM(downloads), 0) AS downloads, COALESCE(SUM(bytes), 0) AS bytes
+                COALESCE(SUM(downloads), 0) AS downloads, COALESCE(SUM(bytes), 0) AS bytes,
+                COALESCE(SUM(client_rejected), 0) AS client_rejected, COALESCE(SUM(cancelled), 0) AS cancelled
            FROM daily WHERE day >= ? AND day <= ?`, start, today,
       ).one();
     const rows = sql
-      .exec<DailyRowT>(`SELECT day, requests, errors, downloads, bytes, netease, bilibili, proxy FROM daily WHERE day >= ? AND day <= ? ORDER BY day ASC`, start, today)
+      .exec<DailyRowT>(`SELECT day, requests, errors, downloads, bytes, netease, bilibili, proxy, client_rejected, cancelled FROM daily WHERE day >= ? AND day <= ? ORDER BY day ASC`, start, today)
       .toArray();
     const byDay = new Map<string, DailyRowT>();
     for (const row of rows) byDay.set(String(row.day), row);
@@ -1311,6 +1357,7 @@ export class Stats implements DurableObject {
       daily.push({
         day, requests: Number(row?.requests ?? 0), errors: Number(row?.errors ?? 0), downloads: Number(row?.downloads ?? 0),
         bytes: Number(row?.bytes ?? 0), netease: Number(row?.netease ?? 0), bilibili: Number(row?.bilibili ?? 0), proxy: Number(row?.proxy ?? 0),
+        clientRejected: Number(row?.client_rejected ?? 0), cancelled: Number(row?.cancelled ?? 0),
       });
     }
     const dauRow = sql.exec<{ visitors: number; visits: number; toolUsers: number }>(
@@ -1331,12 +1378,12 @@ export class Stats implements DurableObject {
       const row = visitorsByDay.get(day);
       visitorsDaily.push({ day, visitors: Number(row?.visitors ?? 0), visits: Number(row?.visits ?? 0), toolUsers: Number(row?.toolUsers ?? 0) });
     }
-    const actions = sql.exec<{ service: string; action: string; count: number; errors: number; bytes: number }>(
-      `SELECT service, action, count, errors, bytes FROM actions ORDER BY count DESC, service ASC, action ASC LIMIT ?`, ACTION_LIMIT,
-    ).toArray().map((row) => ({ service: String(row.service), action: String(row.action), count: Number(row.count), errors: Number(row.errors), bytes: Number(row.bytes) }));
-    const recent = sql.exec<{ ts: number; service: string; action: string; ok: number; ms: number; detail: string }>(
-      `SELECT ts, service, action, ok, ms, detail FROM recent WHERE NOT (ok = 0 AND detail = 'service_disabled') ORDER BY ts DESC, id DESC LIMIT ?`, RECENT_LIMIT,
-    ).toArray().map((row) => ({ ts: Number(row.ts), service: String(row.service), action: String(row.action), ok: Number(row.ok) === 1, ms: Number(row.ms), detail: String(row.detail ?? '') }));
+    const actions = sql.exec<{ service: string; action: string; count: number; errors: number; bytes: number; client_rejected: number; cancelled: number }>(
+      `SELECT service, action, count, errors, bytes, client_rejected, cancelled FROM actions ORDER BY count DESC, service ASC, action ASC LIMIT ?`, ACTION_LIMIT,
+    ).toArray().map((row) => ({ service: String(row.service), action: String(row.action), count: Number(row.count), errors: Number(row.errors), bytes: Number(row.bytes), clientRejected: Number(row.client_rejected ?? 0), cancelled: Number(row.cancelled ?? 0) }));
+    const recent = sql.exec<{ ts: number; service: string; action: string; ok: number; ms: number; detail: string; outcome: string }>(
+      `SELECT ts, service, action, ok, ms, detail, outcome FROM recent WHERE NOT (ok = 0 AND detail = 'service_disabled') ORDER BY ts DESC, id DESC LIMIT ?`, RECENT_LIMIT,
+    ).toArray().map((row) => ({ ts: Number(row.ts), service: String(row.service), action: String(row.action), ok: Number(row.ok) === 1, ms: Number(row.ms), detail: String(row.detail ?? ''), outcome: deriveStatOutcome(row.outcome, Number(row.ok), row.detail) }));
 
     const states = this.runAlertEvaluation();
     const activeAlerts = states.filter((s) => s.status === 'firing');
@@ -1344,7 +1391,7 @@ export class Stats implements DurableObject {
       days,
       generatedAt: now,
       today,
-      totals: { requests: Number(totalRow?.requests ?? 0), errors: Number(totalRow?.errors ?? 0), downloads: Number(totalRow?.downloads ?? 0), bytes: Number(totalRow?.bytes ?? 0) },
+      totals: { requests: Number(totalRow?.requests ?? 0), errors: Number(totalRow?.errors ?? 0), downloads: Number(totalRow?.downloads ?? 0), bytes: Number(totalRow?.bytes ?? 0), clientRejected: Number(totalRow?.client_rejected ?? 0), cancelled: Number(totalRow?.cancelled ?? 0) },
       daily,
       visitors: { today, dau: Number(dauRow?.visitors ?? 0), dauYesterday: Number(yesterdayRow?.visitors ?? 0), wau: Number(wauRow?.visitors ?? 0), mau: Number(mauRow?.visitors ?? 0), visitsToday: Number(dauRow?.visits ?? 0), toolDau: Number(dauRow?.toolUsers ?? 0), toolWau: Number(toolWauRow?.visitors ?? 0), daily: visitorsDaily },
       actions,
@@ -1373,7 +1420,7 @@ export class Stats implements DurableObject {
   }
 }
 
-type DailyRowT = { day: string; requests: number; errors: number; downloads: number; bytes: number; netease: number; bilibili: number; proxy: number };
+type DailyRowT = { day: string; requests: number; errors: number; downloads: number; bytes: number; netease: number; bilibili: number; proxy: number; client_rejected: number; cancelled: number };
 
 const rateWindowStore = new WeakMap<object, Map<string, number[]>>();
 function getRateWindowMap(owner: object): Map<string, number[]> {

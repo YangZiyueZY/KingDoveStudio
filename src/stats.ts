@@ -4,6 +4,8 @@ export interface StatEvent {
   service: string;
   action: string;
   ok?: boolean;
+  /** 非服务故障的细分结果（取消 / 客户端拒绝）；缺省由 ok 推导为 success / error。 */
+  outcome?: StatOutcome;
   ms?: number;
   bytes?: number;
   detail?: string;
@@ -16,6 +18,33 @@ export interface StatEvent {
     errorCode?: string;
     errorMessage?: string;
   };
+}
+
+export type StatOutcome = 'success' | 'error' | 'client' | 'cancelled';
+
+/**
+ * 统一计算非成功请求的统计结果分类：
+ * - cancelled：客户端主动取消（如流被取消 stream_cancel）
+ * - client：请求方问题（HTTP 4xx，或明确的 bad_request / method_not_allowed 等客户端错误码）
+ * - error：服务端 / 上游故障（HTTP 5xx、502 上游错误、网络异常等）
+ */
+export function classifyFailureOutcome(opts: { cancelled?: boolean; status?: number; code?: string; detail?: string } = {}): StatOutcome {
+  if (opts.cancelled) return 'cancelled';
+  const status = Number(opts.status || 0);
+  if (status >= 400 && status < 500) return 'client';
+  const text = String(opts.code || opts.detail || '').trim().toLowerCase();
+  const codeHead = text.split(':')[0] || '';
+  if (codeHead === 'stream_cancel' || codeHead === 'cancelled' || codeHead === 'aborted') return 'cancelled';
+  if (codeHead === 'bad_request' || codeHead === 'method_not_allowed' || codeHead === 'bad_json' || codeHead === 'bad_body') return 'client';
+  return 'error';
+}
+
+/** 拼接「错误码 + 具体原因」详情，最多保留 200 字。 */
+export function formatErrorDetail(code: string, message: string, maxLen = 200): string {
+  const c = String(code || '').trim();
+  const m = String(message || '').replace(/\s+/g, ' ').trim();
+  if (!m || m === c) return c.slice(0, maxLen);
+  return (c + ' · ' + m).slice(0, maxLen);
 }
 
 /** 写入用量统计。失败不影响主流程；有 ctx 时放到 waitUntil。 */
@@ -32,6 +61,7 @@ export function recordStat(env: Env, ctx: ExecutionContext | undefined, event: S
     service: event.service,
     action: event.action,
     ok: event.ok !== false,
+    outcome: event.outcome || (event.ok !== false ? 'success' : classifyFailureOutcome({ detail: event.detail })),
     ms: Math.max(0, Math.round(event.ms || 0)),
     bytes: Math.max(0, Math.round(event.bytes || 0)),
     detail: (event.detail || '').slice(0, 200),

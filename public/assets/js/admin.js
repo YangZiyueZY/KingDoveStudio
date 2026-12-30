@@ -110,6 +110,16 @@ function rate(requests, errors) {
   if (req <= 0) return '—';
   return (Math.max(0, req - err) / req * 100).toFixed(1) + '%';
 }
+
+// 有效请求成功率：分母剔除主动取消与客户端拒绝（4xx），只衡量真实业务请求的成功率。
+function effectiveSuccessRate(requests, errors, clientRejected, cancelled) {
+  const req = num(requests);
+  const excluded = num(clientRejected) + num(cancelled);
+  const effective = req - excluded;
+  if (effective <= 0) return '—';
+  const err = num(errors);
+  return (Math.max(0, effective - err) / effective * 100).toFixed(1) + '%';
+}
 function compactNum(value) {
   const v = num(value);
   function trim(n) {
@@ -517,11 +527,13 @@ function loadingPanel(label) {
 }
 
 function sumDaily(daily) {
-  const sums = { requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 };
+  const sums = { requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0, clientRejected: 0, cancelled: 0 };
   (Array.isArray(daily) ? daily : []).forEach(function (d) {
     if (!d) return;
     sums.requests += num(d.requests);
     sums.errors += num(d.errors);
+    sums.clientRejected += num(d.clientRejected);
+    sums.cancelled += num(d.cancelled);
     sums.downloads += num(d.downloads);
     sums.bytes += num(d.bytes);
     sums.netease += num(d.netease);
@@ -603,18 +615,41 @@ function renderActions(actions) {
   }
   const rows = actions.map(function (a) {
     const errs = num(a && a.errors);
+    const rej = num(a && a.clientRejected);
+    const can = num(a && a.cancelled);
     return '<tr>' +
       '<td class="nowrap">' + esc(SERVICE_LABEL[a && a.service] || (a && a.service) || '—') + '</td>' +
       '<td><code>' + esc(actionLabel(a && a.action)) + '</code></td>' +
       '<td class="num">' + fmtNum(a && a.count) + '</td>' +
       '<td class="num">' + (errs > 0 ? '<span class="num-flag">' + fmtNum(errs) + '</span>' : '0') + '</td>' +
+      '<td class="num hide-sm">' + fmtNum(rej) + '</td>' +
+      '<td class="num hide-sm">' + fmtNum(can) + '</td>' +
       '<td class="num hide-sm">' + esc(formatBytes(a && a.bytes)) + '</td>' +
       '</tr>';
   }).join('');
   return '<div class="ef-table-wrap"><table class="ef-table">' +
-    '<caption class="sr-only">按服务和动作汇总的请求、失败与代理流量</caption>' +
-    '<thead><tr><th>服务</th><th>动作</th><th class="num">次数</th><th class="num">失败</th><th class="num hide-sm">代理流量</th></tr></thead>' +
+    '<caption class="sr-only">按服务和动作汇总的请求、服务失败、客户端拒绝、主动取消与代理流量</caption>' +
+    '<thead><tr><th>服务</th><th>动作</th><th class="num">次数</th><th class="num">失败</th><th class="num hide-sm">拒绝</th><th class="num hide-sm">取消</th><th class="num hide-sm">代理流量</th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table></div>';
+}
+
+function recentOutcome(item) {
+  const v = item && item.outcome;
+  if (v === 'success' || v === 'error' || v === 'client' || v === 'cancelled') return v;
+  if (!item || item.ok !== false) return 'success';
+  const d = String(item.detail || '').toLowerCase();
+  if (d.indexOf('stream_cancel') === 0) return 'cancelled';
+  const codeHead = d.split(/[:： ·]/)[0] || '';
+  if (codeHead === 'method_not_allowed' || codeHead === 'bad_request' || codeHead === 'bad_json' || codeHead === 'bad_body') return 'client';
+  return 'error';
+}
+
+function recentStateBadge(item) {
+  const o = recentOutcome(item);
+  if (o === 'success') return '<span class="ef-state">成功</span>';
+  if (o === 'cancelled') return '<span class="ef-state is-draft" title="客户端主动取消传输，不计入服务失败">已取消</span>';
+  if (o === 'client') return '<span class="ef-state is-muted" title="客户端请求方法或参数有误（4xx），不计入服务失败">客户端拒绝</span>';
+  return '<span class="ef-state is-alert">失败</span>';
 }
 
 function renderRecent(recent) {
@@ -623,24 +658,22 @@ function renderRecent(recent) {
   }
   const rows = recent.map(function (r) {
     const item = r || {};
-    const ok = item.ok !== false;
     const detail = item.detail ? String(item.detail) : '—';
     return '<tr>' +
       '<td class="nowrap">' + esc(fmtTs(item.ts)) + '</td>' +
       '<td class="nowrap hide-sm">' + esc(SERVICE_LABEL[item.service] || item.service || '—') + '</td>' +
       '<td><code>' + esc(actionLabel(item.action)) + '</code></td>' +
-      '<td class="nowrap">' + (ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>') + '</td>' +
+      '<td class="nowrap">' + recentStateBadge(item) + '</td>' +
       '<td class="num nowrap hide-sm">' + esc(fmtMs(item.ms)) + '</td>' +
       '<td class="detail-cell">' + esc(detail) + '</td>' +
       '</tr>';
   }).join('');
   const mobileItems = recent.map(function (r) {
     const item = r || {};
-    const ok = item.ok !== false;
     const detail = item.detail ? String(item.detail) : '—';
     return '<li>' +
       '<div class="recent-line"><time class="ef-field">' + esc(fmtTs(item.ts)) + '</time>' +
-        (ok ? '<span class="ef-state">成功</span>' : '<span class="ef-state is-alert">失败</span>') +
+        recentStateBadge(item) +
       '</div>' +
       '<div class="recent-line"><b class="recent-act"><code>' + esc(actionLabel(item.action)) + '</code></b>' +
         '<span class="ef-field">' + esc(SERVICE_LABEL[item.service] || item.service || '—') + ' │ ' + esc(fmtMs(item.ms)) + '</span>' +
@@ -663,13 +696,15 @@ function dailyTableHtml(daily) {
       '<td class="nowrap">' + esc(fmtDay(item.day)) + '</td>' +
       '<td class="num">' + fmtNum(item.requests) + '</td>' +
       '<td class="num">' + fmtNum(item.errors) + '</td>' +
+      '<td class="num hide-sm">' + fmtNum(item.clientRejected) + '</td>' +
+      '<td class="num hide-sm">' + fmtNum(item.cancelled) + '</td>' +
       '<td class="num">' + fmtNum(item.downloads) + '</td>' +
       '<td class="num">' + esc(formatBytes(item.bytes)) + '</td>' +
       '</tr>';
   }).join('');
   return '<table class="ef-table">' +
-    '<caption class="sr-only">每日请求、失败、下载与代理流量</caption>' +
-    '<thead><tr><th>日期</th><th class="num">请求</th><th class="num">失败</th><th class="num">下载</th><th class="num">代理流量</th></tr></thead>' +
+    '<caption class="sr-only">每日请求、服务失败、拒绝、取消、下载与代理流量</caption>' +
+    '<thead><tr><th>日期</th><th class="num">请求</th><th class="num">失败</th><th class="num hide-sm">拒绝</th><th class="num hide-sm">取消</th><th class="num">下载</th><th class="num">代理流量</th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table>';
 }
 
@@ -755,25 +790,29 @@ function renderOverview() {
   const snap = state.stats;
   const daily = Array.isArray(snap.daily) ? snap.daily : [];
   const today = daily.filter(function (d) { return d && d.day === snap.today; })[0] ||
-    { requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 };
+    { requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0, clientRejected: 0, cancelled: 0 };
   const sums = sumDaily(daily);
   const totals = snap.totals && typeof snap.totals === 'object' ? snap.totals : {};
   const rReq = totals.requests != null ? num(totals.requests) : sums.requests;
   const rErr = totals.errors != null ? num(totals.errors) : sums.errors;
+  const rRej = totals.clientRejected != null ? num(totals.clientRejected) : sums.clientRejected;
+  const rCan = totals.cancelled != null ? num(totals.cancelled) : sums.cancelled;
   const rDl = totals.downloads != null ? num(totals.downloads) : sums.downloads;
   const rBytes = totals.bytes != null ? num(totals.bytes) : sums.bytes;
   const days = num(snap.days) || state.statsDays;
   const tReq = num(today.requests);
   const tErr = num(today.errors);
+  const tRej = num(today.clientRejected);
+  const tCan = num(today.cancelled);
   const tDl = num(today.downloads);
   const tBytes = num(today.bytes);
 
   const todayFigs = figureHtml('今日请求', fmtNum(tReq), false) +
-    figureHtml('今日失败', fmtNum(tErr), tErr > 0) +
+    figureHtml('今日服务失败', fmtNum(tErr), tErr > 0) +
     figureHtml('今日下载', fmtNum(tDl), false) +
     figureHtml('今日代理流量', formatBytes(tBytes), false);
   const rangeFigs = figureHtml('区间请求', fmtNum(rReq), false) +
-    figureHtml('区间失败', fmtNum(rErr), rErr > 0) +
+    figureHtml('区间服务失败', fmtNum(rErr), rErr > 0) +
     figureHtml('区间下载', fmtNum(rDl), false) +
     figureHtml('区间代理流量', formatBytes(rBytes), false);
 
@@ -814,7 +853,8 @@ function renderOverview() {
       '<h2 id="ovTodayTitle"><span class="ef-pair"><span class="ef-eyebrow slash">Today</span><span>今日</span></span><small>' + esc(fmtDay(snap.today)) + '</small></h2>' +
       '<div class="ef-figs cols-4">' + todayFigs + '</div>' +
       '<ul class="ef-ledger ov-ledger">' +
-        '<li><span>成功率</span><span class="ef-field">' + esc(rate(tReq, tErr)) + '</span></li>' +
+        '<li><span>有效成功率</span><span class="ef-field">' + esc(effectiveSuccessRate(tReq, tErr, tRej, tCan)) + '</span></li>' +
+        '<li><span>客户端拒绝 / 主动取消</span><span class="ef-field">' + fmtNum(tRej) + ' / ' + fmtNum(tCan) + '</span></li>' +
         '<li><span>服务分布</span><span class="ef-field">' + serviceSplitHtml(today) + '</span></li>' +
       '</ul>' +
     '</section>' +
@@ -823,7 +863,8 @@ function renderOverview() {
       '<div class="ef-figs cols-4">' + rangeFigs + '</div>' +
       '<ul class="ef-ledger ov-ledger">' +
         '<li><span>日均请求</span><span class="ef-field">' + fmtNum(Math.round(rReq / Math.max(1, days))) + '</span></li>' +
-        '<li><span>成功率</span><span class="ef-field">' + esc(rate(rReq, rErr)) + '</span></li>' +
+        '<li><span>有效成功率</span><span class="ef-field">' + esc(effectiveSuccessRate(rReq, rErr, rRej, rCan)) + '</span></li>' +
+        '<li><span>客户端拒绝 / 主动取消</span><span class="ef-field">' + fmtNum(rRej) + ' / ' + fmtNum(rCan) + '</span></li>' +
         '<li><span>服务分布</span><span class="ef-field">' + serviceSplitHtml(sums) + '</span></li>' +
       '</ul>' +
     '</section>' +
@@ -1467,7 +1508,11 @@ async function showOperationTrace(opId) {
     const recent = data && Array.isArray(data.recent) ? data.recent : [];
     const events = [];
     clientErrors.forEach(function (e) { events.push({ ts: e.ts, type: '前端事件', text: e.message || '', extra: (e.stage ? '阶段 ' + e.stage + ' · ' : '') + (e.biz_code !== undefined ? 'code ' + e.biz_code : '') }); });
-    recent.forEach(function (r) { events.push({ ts: r.ts, type: '服务端请求', text: (r.service || '') + '/' + (r.action || '') + (r.ok === false ? ' 失败' : ' 成功'), extra: (r.ms ? r.ms + ' ms' : '') }); });
+    recent.forEach(function (r) {
+      const o = recentOutcome(r);
+      const label = o === 'success' ? ' 成功' : (o === 'cancelled' ? ' 已取消' : (o === 'client' ? ' 客户端拒绝' : ' 失败'));
+      events.push({ ts: r.ts, type: '服务端请求', text: (r.service || '') + '/' + (r.action || '') + label, extra: (r.ms ? r.ms + ' ms' : '') });
+    });
     events.sort(function (a, b) { return toMs(a.ts) - toMs(b.ts); });
     let html = '<p class="ef-field">operation_id：<code>' + esc(opId) + '</code></p>';
     if (events.length) {
@@ -1875,7 +1920,8 @@ function setTrendActive(index) {
   const d = geom.daily[idx] || {};
   const readout = $('#trendReadout');
   if (readout) {
-    readout.textContent = fmtDay(d.day) + ' │ 请求 ' + fmtNum(d.requests) + ' │ 失败 ' + fmtNum(d.errors) +
+    readout.textContent = fmtDay(d.day) + ' │ 请求 ' + fmtNum(d.requests) + ' │ 服务失败 ' + fmtNum(d.errors) +
+      ' │ 拒绝/取消 ' + fmtNum(d.clientRejected) + '/' + fmtNum(d.cancelled) +
       ' │ 下载 ' + fmtNum(d.downloads) + ' │ 代理流量 ' + formatBytes(d.bytes);
   }
 }

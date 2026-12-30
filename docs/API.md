@@ -175,14 +175,15 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 - `GET https://stats/snapshot?days=14` → 返回（不要包 `ok`）：
   ```ts
   { days, generatedAt, today: 'YYYY-MM-DD',
-    totals: { requests, errors, downloads, bytes },
-    daily: [{ day:'YYYY-MM-DD', requests, errors, downloads, bytes, netease, bilibili, proxy }],
+    totals: { requests, errors, downloads, bytes, clientRejected, cancelled },
+    daily: [{ day:'YYYY-MM-DD', requests, errors, downloads, bytes, netease, bilibili, proxy, clientRejected, cancelled }],
     visitors: { today:'YYYY-MM-DD', dau, dauYesterday, wau, mau, visitsToday, toolDau, toolWau,
                 daily: [{ day:'YYYY-MM-DD', visitors, visits, toolUsers }] },
-    actions: [{ service, action, count, errors, bytes }],
-    recent: [{ ts, service, action, ok, ms, detail }] }
+    actions: [{ service, action, count, errors, bytes, clientRejected, cancelled }],
+    recent: [{ ts, service, action, ok, outcome, ms, detail }] }
   ```
-- `requests` = 所有 inc 的次数；`errors` = ok=false 的次数；`downloads` = `action === 'download' || action === 'redirect'` 的次数（`redirect` 表示已发出 302 直连，未经过 Worker 传输字节，`bytes` 记 0）；`bytes` = 字节总数（直接由 inc 的 bytes 累加，不要重复算）。`netease`/`bilibili`/`proxy` 为该服务请求数。
+- `requests` = 所有 inc 的次数；每条 inc 归一化为 `outcome`：`success`（ok=true）、`error`（服务端/上游故障，计入 `errors`）、`client`（HTTP 4xx、`method_not_allowed`、`bad_request` 等请求方拒绝，计入 `clientRejected`，不计入 `errors`）、`cancelled`（如 `stream_cancel` 客户端主动取消流，计入 `cancelled`，不计入 `errors`）。后台“有效成功率” = (requests - clientRejected - cancelled - errors) / (requests - clientRejected - cancelled)。历史 `daily.errors` 保留旧口径不重算，新 `recent.outcome` 对空值会按 `detail` 前缀兼容派生（如旧 `stream_cancel` 显示为“已取消”）。
+- `detail` 对失败请求记录「错误码 · 具体原因」（如 `method_not_allowed · 仅支持 POST，实际为 GET`、`netease_error · 获取播放地址失败：网易云返回 HTTP 502`），最多 200 字。上游流中途读取失败（`stream_abort`）仍归为服务端/上游故障计入 `errors`。
 - `visitors`（访客活跃，全部为 number）：`today` 为上海日；`dau` = 当天 `visitor_days` 行数（每个 visitor 一行），`dauYesterday` = 昨天行数，`wau` = 最近 7 天（含今天，`today-6..today`）的 `COUNT(DISTINCT visitor)`，`mau` = 最近 30 天（`today-29..today`）的 `COUNT(DISTINCT visitor)`；`visitsToday` = 当天 `SUM(visits)`；`toolDau` = 当天 `uses > 0` 的行数，`toolWau` = 最近 7 天 `uses > 0` 的 `COUNT(DISTINCT visitor)`；`visitors.daily` 覆盖 `[start, today]`，`visitors=COUNT(*)`、`visits=SUM(visits)`、`toolUsers=SUM(CASE WHEN uses>0 THEN 1 ELSE 0 END)`，无数据补 0，按日期升序。`visitor_days` 只保留 90 天（`day < today-89` 的行在读取 snapshot 时清理）；不保存原始访客 ID 与 IP。
 - 日期按 `Asia/Shanghai`（UTC+8）切日；`daily` 必须补齐最近 `days` 天的空格子（从 `today-(days-1)` 到 today），按日期升序。`days` 限制 1–90。
 - `actions` 按 count 倒序，最多 30 行。`recent` 为最近 50 条，时间倒序。`recent` 表只保留最近 500 行。

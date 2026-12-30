@@ -3,7 +3,7 @@ import { NETEASE_LEVELS, type NeteaseLevel } from '../types';
 import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
 import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
 import { isAllowedDirectHost } from '../lib/proxy';
-import { recordStat } from '../stats';
+import { classifyFailureOutcome, formatErrorDetail, recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
 import {
   getNeteaseAlbum,
@@ -78,7 +78,14 @@ async function dispatch(
   const opHeader = (request.headers.get('x-op-id') || urlOpParam(request) || '').slice(0, 64);
   const opId = /^[a-zA-Z0-9_-]{1,64}$/.test(opHeader) ? opHeader : '';
   if (!methods.includes(request.method.toUpperCase())) {
-    recordStat(env, ctx, { service: SERVICE, action, ok: false, ms: Date.now() - started, detail: 'method_not_allowed' });
+    recordStat(env, ctx, {
+      service: SERVICE,
+      action,
+      ok: false,
+      outcome: 'client',
+      ms: Date.now() - started,
+      detail: 'method_not_allowed · 仅支持 ' + methods.join(' / ') + '，实际为 ' + request.method.toUpperCase(),
+    });
     return fail('请求方法不允许', 405, 'method_not_allowed');
   }
   const isTask = TASK_ACTIONS.has(action);
@@ -106,8 +113,12 @@ async function dispatch(
       service: SERVICE,
       action,
       ok: false,
+      outcome: classifyFailureOutcome({
+        status: error instanceof HttpError ? error.status : 500,
+        code,
+      }),
       ms: Date.now() - started,
-      detail: code,
+      detail: formatErrorDetail(code, errorMessage),
       ...(opId ? { opId } : {}),
       ...(isTask ? { task: { input: taskInput, errorCode: code, errorMessage } } : {}),
     });

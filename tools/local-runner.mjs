@@ -160,7 +160,14 @@ function makeStats() {
       }
       if (u.pathname === '/inc') {
         const e = JSON.parse(init.body);
-        rows.push({ ts: Date.now(), service: e.service, action: e.action, ok: e.ok !== false, ms: e.ms || 0, bytes: e.bytes || 0, detail: e.detail || '' });
+        const detail = e.detail || '';
+        const okFlag = e.ok !== false;
+        const outcome = !okFlag
+          ? (['success', 'error', 'client', 'cancelled'].includes(e.outcome) && e.outcome !== 'success' ? e.outcome
+            : (detail.startsWith('stream_cancel') ? 'cancelled'
+              : (['method_not_allowed', 'bad_request', 'bad_json', 'bad_body'].includes(detail.split(/[:： ·]/)[0]) ? 'client' : 'error')))
+          : 'success';
+        rows.push({ ts: Date.now(), service: e.service, action: e.action, ok: okFlag, outcome, ms: e.ms || 0, bytes: e.bytes || 0, detail });
         if (rows.length > 500) rows.splice(0, rows.length - 500);
         return Response.json({ ok: true });
       }
@@ -286,7 +293,7 @@ function makeStats() {
         const dayList = [];
         for (let i = days - 1; i >= 0; i--) {
           const d = new Date(Date.parse(today + 'T00:00:00Z') - i * 86400000).toISOString().slice(0, 10);
-          dayList.push({ day: d, requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0 });
+          dayList.push({ day: d, requests: 0, errors: 0, downloads: 0, bytes: 0, netease: 0, bilibili: 0, proxy: 0, clientRejected: 0, cancelled: 0 });
         }
         const byDay = new Map(dayList.map((d) => [d.day, d]));
         // 访客活跃汇总：90 天保留、DAU/WAU/MAU 与 tool 用户同真实 DO。
@@ -323,18 +330,23 @@ function makeStats() {
         const actions = new Map();
         for (const r of rows) {
           const d = byDay.get(dayOf(r.ts));
+          const isErr = !r.ok && (r.outcome || 'error') === 'error';
+          const isClient = !r.ok && r.outcome === 'client';
+          const isCancel = !r.ok && r.outcome === 'cancelled';
           if (d) {
-            d.requests++; if (!r.ok) d.errors++; if (r.action === 'download' || r.action === 'redirect') d.downloads++; d.bytes += r.bytes;
+            d.requests++; if (isErr) d.errors++; if (isClient) d.clientRejected++; if (isCancel) d.cancelled++; if (r.action === 'download' || r.action === 'redirect') d.downloads++; d.bytes += r.bytes;
             if (r.service === 'netease') d.netease++; if (r.service === 'bilibili') d.bilibili++; if (r.service === 'proxy') d.proxy++;
           }
           const key = r.service + '|' + r.action;
-          const a = actions.get(key) || { service: r.service, action: r.action, count: 0, errors: 0, bytes: 0 };
-          a.count++; if (!r.ok) a.errors++; a.bytes += r.bytes;
+          const a = actions.get(key) || { service: r.service, action: r.action, count: 0, errors: 0, bytes: 0, clientRejected: 0, cancelled: 0 };
+          a.count++; if (isErr) a.errors++; if (isClient) a.clientRejected++; if (isCancel) a.cancelled++; a.bytes += r.bytes;
           actions.set(key, a);
         }
         const rangeTotals = {
           requests: dayList.reduce((sum, d) => sum + d.requests, 0),
           errors: dayList.reduce((sum, d) => sum + d.errors, 0),
+          clientRejected: dayList.reduce((sum, d) => sum + d.clientRejected, 0),
+          cancelled: dayList.reduce((sum, d) => sum + d.cancelled, 0),
           downloads: dayList.reduce((sum, d) => sum + d.downloads, 0),
           bytes: dayList.reduce((sum, d) => sum + d.bytes, 0),
         };

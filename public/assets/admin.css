@@ -1037,3 +1037,6 @@ html { scrollbar-color: var(--ef-rule) transparent; }
   .fb-meta-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
   .fb-meta-wide { grid-column: 1 / -1; }
 }
+
+/* 客户端拒绝（4xx）徽章：不计入服务失败，用低对比虚线样式与故障红区分 */
+.ef-state.is-muted { color: var(--ef-ink-2); border-style: dotted; }
