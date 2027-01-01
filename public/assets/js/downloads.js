@@ -249,13 +249,21 @@ export function shouldOfferNativeFallback(err, taskMeta) {
 
 export function createDownloadError(message, options = {}) {
   const opts = options || {};
-  const err = opts.cause instanceof Error ? opts.cause : new Error(message || (opts.cause && opts.cause.message) || '下载失败');
-  if (message && err.message !== message) err.message = message;
-  if (opts.name) err.name = opts.name;
+  const cause = opts.cause;
+  const causeIsError = cause instanceof Error;
+  const causeMessage = cause && typeof cause.message === 'string' ? cause.message : '';
+  const causeName = cause && typeof cause.name === 'string' ? cause.name : '';
+  // 始终新建普通 Error，不直接改写 cause 本体：DOMException 的 name/message 是只读 getter，
+  // 严格模式下赋值会抛 "Cannot set property name of which has only a getter"，把真实失败原因
+  // 盖成 TypeError，还会让 shouldOfferNativeFallback 丢失 name（兼容模式回退失效）。
+  const err = new Error(message || causeMessage || '下载失败');
+  if (opts.name) err.name = String(opts.name);
+  else if (causeName) err.name = causeName;
   else if (!err.name) err.name = 'Error';
   if (opts.code) err.code = opts.code;
+  else if (causeIsError && cause.code !== undefined && cause.code !== null && cause.code !== '') err.code = cause.code;
   if (opts.phase) err.phase = opts.phase;
-  if (opts.cause && opts.cause !== err) err.cause = opts.cause;
+  if (cause) err.cause = cause;
   if (opts.httpStatus !== undefined) err.httpStatus = opts.httpStatus;
   if (opts.bizCode !== undefined) err.bizCode = opts.bizCode;
   if (opts.upstreamStatus !== undefined) err.upstreamStatus = opts.upstreamStatus;

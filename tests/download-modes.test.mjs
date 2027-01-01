@@ -98,6 +98,26 @@ test('shouldOfferNativeFallback 反例：取消 / 多文件 / ZIP / transform / 
   assert.equal(dl.shouldOfferNativeFallback({ name: 'NotAllowedError', phase: 'fetch-http', httpStatus: 200 }, base), false);
 });
 
+test('createDownloadError 不复用 DOMException：只读 name/message 不抛 TypeError 且保留真实错误名', () => {
+  const quota = new DOMException('磁盘空间不足', 'QuotaExceededError');
+  const err = dl.createDownloadError('写入文件失败', { name: quota.name, phase: 'write-sink', cause: quota });
+  assert.equal(err.name, 'QuotaExceededError');
+  assert.equal(err.message, '写入文件失败');
+  assert.equal(err.phase, 'write-sink');
+  assert.equal(err.cause, quota);
+  assert.equal(quota.name, 'QuotaExceededError', '原始 DOMException 不应被改写');
+  assert.equal(dl.shouldOfferNativeFallback(err, { isZip: false, isMulti: false, transform: false }), true);
+  // 未传 name 时也要继承 cause 的 name（例如 AbortError / NotAllowedError）
+  const denied = dl.createDownloadError('写入被拒', { cause: new DOMException('权限不足', 'NotAllowedError') });
+  assert.equal(denied.name, 'NotAllowedError');
+  assert.equal(denied.message, '写入被拒');
+  // 普通 Error 的既有字段仍按原样保留
+  const plain = dl.createDownloadError('失败', { name: 'DownloadHttpError', code: 'http_502', phase: 'fetch-http', httpStatus: 502, cause: new Error('origin') });
+  assert.equal(plain.code, 'http_502');
+  assert.equal(plain.httpStatus, 502);
+  assert.equal(plain.phase, 'fetch-http');
+});
+
 test('buildAria2ListText 格式与 CRLF 注入清洗、目录清洗与 proxy 绝对地址', () => {
   const evilOut = '01-歌名' + String.fromCharCode(13, 10) + '  dir=/evil' + String.fromCharCode(10) + 'http://evil';
   const text = dl.buildAria2ListText([
