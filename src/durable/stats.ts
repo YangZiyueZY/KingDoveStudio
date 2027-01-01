@@ -190,12 +190,6 @@ export const BASE_SCHEMA: string[] = [
     message TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL DEFAULT 0
   )`,
-  // 汽水音乐每日全站解析配额：一天一行，used 原子自增（见 /soda-quota/take）。
-  `CREATE TABLE IF NOT EXISTS soda_quota (
-    day TEXT PRIMARY KEY,
-    used INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL DEFAULT 0
-  )`,
 ];
 
 export const INDEX_STATEMENTS: string[] = [
@@ -566,10 +560,6 @@ export class Stats implements DurableObject {
           return request.method === 'GET' ? this.handleTasks() : methodNotAllowed();
         case '/visit':
           return request.method === 'POST' ? this.handleVisit(request) : methodNotAllowed();
-        case '/soda-quota/take':
-          return request.method === 'POST' ? this.handleSodaQuotaTake(request) : methodNotAllowed();
-        case '/soda-quota/get':
-          return request.method === 'GET' ? this.handleSodaQuotaGet(url) : methodNotAllowed();
         case '/client-error':
           return request.method === 'POST' ? this.handleClientErrorWrite(request) : methodNotAllowed();
         case '/client-errors':
@@ -636,8 +626,6 @@ export class Stats implements DurableObject {
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - 14 * DAY_MS);
     sql.exec(`DELETE FROM feedback_rate_limits WHERE ts < ?`, now - FEEDBACK_RATE_WINDOW_MS * 2);
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - HOURLY_RETAIN_DAYS * DAY_MS);
-    // 汽水音乐配额只需保留最近 30 天，更早的自然日不会再被用到。
-    sql.exec(`DELETE FROM soda_quota WHERE day < ?`, shiftDay(shanghaiDay(now), -30));
   }
 
 private async handleInc(request: Request): Promise<Response> {
@@ -779,57 +767,6 @@ private async handleInc(request: Request): Promise<Response> {
       }
     });
     return json({ ok: true, day });
-  }
-
-  /** 校验汽水音乐配额用的日期键：必须是 YYYY-MM-DD（北京时间日期字符串）。 */
-  private static isQuotaDay(value: string): boolean {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-    const [year, month, date] = value.split('-').map((part) => Number.parseInt(part, 10));
-    const probe = new Date(Date.UTC(year, (month || 1) - 1, date || 1));
-    return probe.toISOString().slice(0, 10) === value;
-  }
-
-  /**
-   * 原子占用一次汽水音乐每日解析配额：单条 INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING。
-   * 只有 used 还没到上限时更新才会成功并 RETURNING 到行；没 RETURNING 到行说明已超限，再查一次 used 返回。
-   */
-  private async handleSodaQuotaTake(request: Request): Promise<Response> {
-    const body = await readObjectBody(request);
-    if (!body) return badRequest('bad_json', '请求体不是合法的 JSON 对象');
-    const day = cleanText(body.day, 10);
-    if (!Stats.isQuotaDay(day)) return badRequest('bad_day', 'day 必须是 YYYY-MM-DD 格式的日期');
-    const limitRaw = Number(body.limit);
-    if (!Number.isFinite(limitRaw) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 1000) {
-      return badRequest('bad_limit', 'limit 必须是 1 到 1000 之间的整数');
-    }
-    const limit = limitRaw;
-    const rows = this.ctx.storage.sql.exec(
-      `INSERT INTO soda_quota (day, used, updated_at) VALUES (?, 1, ?)
-       ON CONFLICT(day) DO UPDATE SET used = used + 1, updated_at = excluded.updated_at
-       WHERE soda_quota.used < ?
-       RETURNING used`,
-      day,
-      Date.now(),
-      limit,
-    ).toArray();
-    const taken = Number(rows[0]?.used);
-    if (rows.length > 0 && Number.isFinite(taken)) {
-      return json({ ok: true, allowed: true, used: taken, limit });
-    }
-    const current = this.ctx.storage.sql.exec(`SELECT used FROM soda_quota WHERE day = ?`, day).toArray();
-    const usedRaw = Number(current[0]?.used);
-    const used = Number.isFinite(usedRaw) && usedRaw > 0 ? usedRaw : 0;
-    return json({ ok: true, allowed: false, used, limit });
-  }
-
-  /** 读取某天已用的汽水音乐解析配额（不扣次数）。 */
-  private async handleSodaQuotaGet(url: URL): Promise<Response> {
-    const day = cleanText(url.searchParams.get('day'), 10);
-    if (!Stats.isQuotaDay(day)) return badRequest('bad_day', 'day 必须是 YYYY-MM-DD 格式的日期');
-    const rows = this.ctx.storage.sql.exec(`SELECT used FROM soda_quota WHERE day = ?`, day).toArray();
-    const usedRaw = Number(rows[0]?.used);
-    const used = Number.isFinite(usedRaw) && usedRaw > 0 ? usedRaw : 0;
-    return json({ ok: true, used });
   }
 
   /** DO 内滑动窗口限流：按 rateKey 哈希在 60 秒内最多 30 次（按事件条数计）。返回该批允许写入的最大条数。 */

@@ -530,26 +530,6 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
     }
     patch.netease = next;
   }
-  if (body.soda !== undefined) {
-    const raw = body.soda;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      return fail('soda 设置格式不正确', 400, 'bad_settings');
-    }
-    const input = raw as Record<string, unknown>;
-    const next: { enabled?: boolean; dailyLimit?: number } = {};
-    if (input.enabled !== undefined) {
-      if (typeof input.enabled !== 'boolean') return fail('soda.enabled 必须为布尔值', 400, 'bad_settings');
-      next.enabled = input.enabled;
-    }
-    if (input.dailyLimit !== undefined) {
-      const rawLimit = input.dailyLimit;
-      if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 500) {
-        return fail('soda.dailyLimit 必须是 1 到 500 之间的整数', 400, 'bad_settings');
-      }
-      next.dailyLimit = rawLimit;
-    }
-    patch.soda = next;
-  }
   if (body.bilibili !== undefined) {
     const raw = body.bilibili;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {

@@ -4,7 +4,7 @@ import { sanitizeFilename } from './http';
 
 export interface ProxyTarget {
   url: string;
-  service: 'netease' | 'bilibili' | 'soda';
+  service: 'netease' | 'bilibili';
   kind: 'audio' | 'video' | 'file';
   filename?: string;
   download?: boolean;
@@ -46,7 +46,7 @@ export function directUrlFromProxyUrl(proxyUrl: string): string {
 
 export async function verifyProxyUrl(env: Env, url: URL): Promise<{
   url: string;
-  service: 'netease' | 'bilibili' | 'soda';
+  service: 'netease' | 'bilibili';
   kind: string;
   filename: string;
   download: boolean;
@@ -62,7 +62,7 @@ export async function verifyProxyUrl(env: Env, url: URL): Promise<{
   const sig = url.searchParams.get('sig') || '';
   const exp = Number(expText);
   if (!u || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return null;
-  if (svc !== 'netease' && svc !== 'bilibili' && svc !== 'soda') return null;
+  if (svc !== 'netease' && svc !== 'bilibili') return null;
   const expected = await hmacSha256Hex(proxySecret(env), [u, expText, dl, fn, kind, svc, bk].join('|'));
   if (!timingSafeEqual(sig, expected)) return null;
   let targetUrl = '';

@@ -2834,7 +2834,7 @@ function showSettingsLoadError(message) {
 }
 
 function setSettingsControlsDisabled(disabled) {
-  ['#settingsFieldset', '#settingsFieldsetBili', '#settingsFieldsetSoda'].forEach(function (sel) {
+  ['#settingsFieldset', '#settingsFieldsetBili'].forEach(function (sel) {
     const el = $(sel);
     if (el) el.disabled = !!disabled;
   });
@@ -2910,21 +2910,14 @@ function normalizeSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const ne = d.netease && typeof d.netease === 'object' ? d.netease : {};
   const bl = d.bilibili && typeof d.bilibili === 'object' ? d.bilibili : {};
-  const sd = d.soda && typeof d.soda === 'object' ? d.soda : {};
   const an = d.announcement && typeof d.announcement === 'object' ? d.announcement : {};
   const qn = Number(bl.defaultQn);
-  const sdLimit = Number(sd.dailyLimit);
   return {
     site: d.site && typeof d.site === 'object' ? d.site : {},
     netease: {
       enabled: ne.enabled !== false,
       defaultLevel: typeof ne.defaultLevel === 'string' && ne.defaultLevel ? ne.defaultLevel : 'lossless',
       direct: ne.direct === true
-    },
-    // 汽水音乐：开关 + 全站每日解析上限（后端校验 1-500 的整数）。
-    soda: {
-      enabled: sd.enabled !== false,
-      dailyLimit: Number.isInteger(sdLimit) && sdLimit >= 1 && sdLimit <= 500 ? sdLimit : 50
     },
     bilibili: {
       enabled: bl.enabled !== false,
@@ -2983,10 +2976,6 @@ function fillSettingsForm(settings) {
   const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
   if (blDirect) blDirect.checked = settings.bilibili.biliDirect === true;
   if (blHomeNode) blHomeNode.checked = !settings.bilibili.homeNode || settings.bilibili.homeNode.enabled !== false;
-  const sdEnabled = form.querySelector('[name="sodaEnabled"]');
-  const sdLimit = form.querySelector('[name="sodaDailyLimit"]');
-  if (sdEnabled) sdEnabled.checked = settings.soda.enabled !== false;
-  if (sdLimit) sdLimit.value = String(settings.soda.dailyLimit);
 }
 
 async function loadSettings() {
@@ -3052,14 +3041,10 @@ async function onSettingsSubmit(event) {
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
   const blProxyUrl = form.querySelector('[name="bilibiliProxyUrl"]');
-  const sdEnabled = form.querySelector('[name="sodaEnabled"]');
-  const sdLimitInput = form.querySelector('[name="sodaDailyLimit"]');
   hideNotice(notice);
   const level = neLevel ? neLevel.value : '';
   const qn = blQn ? Number(blQn.value) : NaN;
   const proxyUrl = blProxyUrl ? String(blProxyUrl.value || '').trim() : '';
-  const sodaLimitText = sdLimitInput ? String(sdLimitInput.value || '').trim() : '';
-  const sodaLimit = Number(sodaLimitText);
   if (!Object.prototype.hasOwnProperty.call(NETEASE_LEVEL_LABEL, level)) {
     showNotice(notice, '请选择有效的默认音质。', '出错');
     if (neLevel) neLevel.focus();
@@ -3087,13 +3072,6 @@ async function onSettingsSubmit(event) {
       return;
     }
   }
-  if (sdLimitInput) {
-    if (!/^\d+$/.test(sodaLimitText) || !Number.isInteger(sodaLimit) || sodaLimit < 1 || sodaLimit > 500) {
-      showNotice(notice, '汽水音乐每日解析上限必须是 1 到 500 之间的整数。', '出错');
-      sdLimitInput.focus();
-      return;
-    }
-  }
   if (button.getAttribute('aria-busy') === 'true') return;
   button.setAttribute('aria-busy', 'true');
   const blDirect = form.querySelector('[name="bilibiliDirect"]');
@@ -3105,18 +3083,13 @@ async function onSettingsSubmit(event) {
     homeNode: { enabled: !!(blHomeNode && blHomeNode.checked) }
   };
   if (blProxyUrl) bilibiliSettings.proxyUrl = proxyUrl;
-  // 汽水音乐：只提交表单里实际存在的字段，后端按 DeepPartial 合并。
-  const sodaSettings = {};
-  if (sdEnabled) sodaSettings.enabled = !!sdEnabled.checked;
-  if (sdLimitInput) sodaSettings.dailyLimit = sodaLimit;
   let done = false;
   try {
     const data = await api('/api/admin/settings', {
       method: 'POST',
       body: {
         netease: { enabled: !!(neEnabled && neEnabled.checked), defaultLevel: level, direct: !!(neDirect && neDirect.checked) },
-        bilibili: bilibiliSettings,
-        soda: sodaSettings
+        bilibili: bilibiliSettings
       }
     });
     state.settings = normalizeSettings(data);

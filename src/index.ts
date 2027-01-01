@@ -5,7 +5,6 @@ import { handleProxyRoutes } from './routes/proxy';
 import { handleDlRoutes } from './routes/dl';
 import { handleAdminRoutes } from './routes/admin';
 import { handleNeteaseRoutes } from './routes/netease';
-import { handleSodaRoutes } from './routes/soda';
 import { handleBilibiliRoutes } from './routes/bilibili';
 import { handleVisitRoutes } from './routes/visit';
 import { handleInternalRoutes } from './routes/internal';
@@ -52,16 +51,11 @@ export default {
                 defaultQn: settings.bilibili.defaultQn,
                 biliDirect: settings.bilibili.biliDirect === true,
               },
-              // 汽水音乐：只暴露开关与每日配额，上游地址/卡密永不外泄。
-              soda: {
-                enabled: settings.soda.enabled,
-                dailyLimit: settings.soda.dailyLimit,
-              },
             },
           }, { headers: { 'cache-control': 'no-store' } });
         }
 
-        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleSodaRoutes, handleVisitRoutes, handleClientErrorRoutes, handleFeedbackRoutes, handleDiagRoutes];
+        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes, handleClientErrorRoutes, handleFeedbackRoutes, handleDiagRoutes];
         for (const handler of handlers) {
           const response = await handler(request, env, ctx, url);
           if (response) return response;

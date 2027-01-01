@@ -62,7 +62,6 @@
     </a>
     <nav class="bs-nav" aria-label="工作区">
       <a href="#netease" data-view="netease" aria-current="page">网易云<small>Music</small></a>
-      <a href="#soda" data-view="soda">汽水音乐<small>Soda</small></a>
       <a href="#bilibili" data-view="bilibili">B 站<small>Video</small></a>
       <a href="#pack" data-view="pack">打包<small>Package</small><span class="count" id="nav-pack-count" hidden>0</span></a>
       <a href="#tasks" data-view="tasks">任务<small>Tasks</small><span class="count" id="nav-task-count" hidden>0</span></a>
@@ -77,7 +76,7 @@
   <main class="bs-main" id="top">
     <header class="ef-head bs-head">
       <h1><span id="view-heading">网易云解析工作台</span> <small>Workbench</small></h1>
-      <p>KingDove Studio 工作台：网易云音乐与哔哩哔哩的搜索、解析、试听、下载与浏览器打包。管理后台开启「下载 302 直连」后，网易云下载与打包音频优先 302 直连、失败自动回退 /api/proxy；B 站与试听仍走代理；ZIP 在浏览器内流式生成。汽水音乐页只按 vid 转发下载，音频直链由第三方外部接口提供、非本项目维护，本站不存储音频，并按全站共享的每日配额计数。</p>
+      <p>KingDove Studio 工作台：网易云音乐与哔哩哔哩的搜索、解析、试听、下载与浏览器打包。管理后台开启「下载 302 直连」后，网易云下载与打包音频优先 302 直连、失败自动回退 /api/proxy；B 站与试听仍走代理；ZIP 在浏览器内流式生成。</p>
     </header>
 
     <p class="ef-notice" id="config-notice" data-flag="配置" role="status" hidden></p>
@@ -224,37 +223,6 @@
             </details>
           </section>
         </aside>
-      </div>
-    </div>
-
-    <!-- ================= 汽水音乐 ================= -->
-    <div id="view-soda" class="bs-view" hidden>
-      <section class="ef-panel bs-console" aria-labelledby="soda-form-title">
-        <h2 id="soda-form-title"><span class="ef-pair"><span class="ef-eyebrow">Soda Music</span><span>汽水音乐</span></span><span class="ef-field">vid 解析</span></h2>
-        <p class="ef-notice" id="soda-source-notice" data-flag="外部来源" role="note"><span>音频直链由<b>第三方外部接口</b>提供，<b>非本项目维护</b>，不保证可用与稳定；本站只做转发与配额计数，<b>不存储音频</b>。第三方接口鉴权失败、限流或改版时解析会直接失败。</span></p>
-        <form class="ef-form bs-parse" id="soda-form" autocomplete="off" novalidate>
-          <div class="bs-parse-row">
-            <label class="ef-search bs-parse-input">
-              <input id="soda-input" name="vid" type="text" inputmode="text" spellcheck="false" placeholder="v10ad6g50000da5sbdfog65llf93093g" aria-label="汽水音乐 vid" />
-            </label>
-            <button class="ef-btn go" type="submit" id="soda-parse-btn">解析</button>
-          </div>
-          <p class="ef-field bs-hint">vid 是汽水音乐的歌曲编号，以 <code>v</code> 开头（例如 <code>v10ad6g50000da5sbdfog65llf93093g</code>）。在汽水音乐里复制歌曲链接，或打开歌曲页后从链接里的 <code>vid=</code> 取这一段；直接粘贴歌曲链接也可以，后端只认这段 vid。</p>
-          <p class="ef-field bs-hint"><span id="soda-quota" role="status">今日配额读取中…</span> <button class="ef-btn small" type="button" id="soda-quota-refresh">刷新配额</button></p>
-          <p class="ef-notice" id="soda-service-notice" data-flag="已停用" role="status" hidden></p>
-          <p class="ef-notice" id="soda-notice" data-flag="提示" role="status" hidden></p>
-        </form>
-      </section>
-
-      <div class="bs-bi-output">
-        <div class="ef-panel bs-loading" id="soda-loading" hidden>
-          <span class="ef-skeleton line" style="width: 32%"></span>
-          <span class="ef-skeleton line" style="width: 72%"></span>
-          <span class="ef-skeleton line" style="width: 50%"></span>
-          <p class="ef-field" data-loading-label>正在请求汽水音乐解析（第三方外部接口）…</p>
-        </div>
-        <p class="ef-empty" id="soda-empty">还没有解析结果。填入汽水音乐 vid 后点「解析」，外部接口返回的每个档位都会列出下载按钮。</p>
-        <div id="soda-result" class="bs-result" hidden></div>
       </div>
     </div>
 
@@ -478,7 +446,6 @@
 
   <nav class="ef-tabbar bs-tabbar" aria-label="移动端主导航">
     <a href="#netease" data-view="netease" aria-current="page"><small>Music</small><span class="bs-tab-label">网易云</span></a>
-    <a href="#soda" data-view="soda"><small>Soda</small><span class="bs-tab-label">汽水</span></a>
     <a href="#bilibili" data-view="bilibili"><small>Video</small><span class="bs-tab-label">B 站</span></a>
     <a href="#pack" data-view="pack"><small>Package</small><span class="bs-tab-label">打包<span class="bs-tab-count" id="tab-pack-count" hidden>0</span></span></a>
     <a href="#tasks" data-view="tasks"><small>Tasks</small><span class="bs-tab-label">任务<span class="bs-tab-count" id="tab-task-count" hidden>0</span></span></a>
@@ -526,8 +493,8 @@
     </div>
   </dialog>
 
-  <script type="module" src="/assets/js/app.js?v=4"></script>
-  <script nomodule src="/assets/js/app.legacy.js?v=4"></script>
+  <script type="module" src="/assets/js/app.js?v=3"></script>
+  <script nomodule src="/assets/js/app.legacy.js?v=3"></script>
   <script>window.__bsFallbackLegacy && window.__bsFallbackLegacy('/assets/js/app.legacy.js');</script>
 </body>
 </html>
