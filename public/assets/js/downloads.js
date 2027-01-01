@@ -312,8 +312,21 @@ function emitSoon() {
   }, 140);
 }
 
+// 读取响应声明的文件总大小：优先 content-length；代理返回流式响应时 Cloudflare 会去掉
+// content-length，但 206 响应的 content-range（bytes start-end/total）里仍带有总大小。
+export function responseTotalBytes(response) {
+  const headers = response && response.headers;
+  if (!headers || typeof headers.get !== 'function') return 0;
+  const len = Number(headers.get('content-length') || 0);
+  if (Number.isFinite(len) && len > 0) return len;
+  const range = String(headers.get('content-range') || '');
+  const m = /\/\s*(\d+)\s*$/.exec(range);
+  const total = m ? Number(m[1]) : 0;
+  return Number.isFinite(total) && total > 0 ? total : 0;
+}
+
 async function readResponseBlob(response, onProgress) {
-  const total = Number(response.headers.get('content-length') || 0);
+  const total = responseTotalBytes(response);
   const type = response.headers.get('content-type') || 'application/octet-stream';
   if (response.body) {
     const reader = response.body.getReader();
@@ -592,7 +605,8 @@ function touchSpeed(task) {
 }
 
 // 整体进度：大小都已知时按字节；有未知大小的流时按已完成条目数 + 当前条目已知比例估算。
-function recompute(task) {
+// 注意：只要还有条目大小未知，就不能把“已知条目的合计”当 task.total（例如只剩说明.txt 的几百字节）。
+export function recompute(task) {
   const entries = task.entries;
   if (!entries.length) {
     task.progress = 0;
@@ -617,6 +631,7 @@ function recompute(task) {
   task.loaded = loaded;
   if (doneCount === entries.length) {
     task.progress = 1;
+    if (allKnown && knownTotal > 0) task.total = knownTotal;
     return;
   }
   if (allKnown && knownTotal > 0) {
@@ -630,7 +645,8 @@ function recompute(task) {
     else if (entry.status === 'running' && entry.total > 0) frac += Math.max(0, Math.min(1, (entry.loaded || 0) / entry.total));
   }
   task.progress = Math.max(0, Math.min(0.999, frac / entries.length));
-  if (knownTotal > 0) task.total = knownTotal;
+  // 有未知大小时不显示“部分合计”，清 0 让界面只显示已下载量，等大小齐全后再显示总和。
+  task.total = 0;
 }
 
 function acceptFor(filename) {
@@ -1364,7 +1380,7 @@ async function runFileTask(task, url, picked, tag, directUrl) {
       onFallback: (info) => reportRecoveredFallback(info, task),
     });
     if (!response.ok) throw await httpDownloadError(response, '下载失败');
-    const headerLen = Number(response.headers.get('content-length') || 0);
+    const headerLen = responseTotalBytes(response);
     if (headerLen > 0) entry.total = headerLen;
     if (!response.body && typeof response.arrayBuffer !== 'function') {
       throw createDownloadError('当前浏览器不支持流式读取响应', { name: 'NotSupportedError', code: 'capability_missing', phase: 'capability' });
@@ -1728,7 +1744,7 @@ async function runFilesTask(task, picked, prepare) {
           const response = await fetchWithDirectFallback({ directUrl: file.directUrl, proxyUrl: file.url, signal: controller.signal, onFallback: (info) => reportRecoveredFallback(info, task) });
           if (!response.ok) throw await httpDownloadError(response, ui.name);
           sink = await openSink(ui.name);
-          const headerLen = Number(response.headers.get('content-length') || 0);
+          const headerLen = responseTotalBytes(response);
           if (headerLen > 0) ui.total = headerLen;
           const options = { filename: file.name, tag: file.tag, signal: controller.signal };
           if (response.body) {
@@ -1901,7 +1917,7 @@ async function runZipTask(task, picked, prepare) {
           // 必须在 zip.add(pass) 之前完成请求、校验与回退；一旦开始写入条目，失败就保持整包失败，不重试。
           const response = await fetchWithDirectFallback({ directUrl: src.directUrl, proxyUrl: url, signal: controller.signal, onFallback: (info) => reportRecoveredFallback(info, task) });
           if (!response.ok) throw await httpDownloadError(response, ui.name);
-          const headerLen = Number(response.headers.get('content-length') || 0);
+          const headerLen = responseTotalBytes(response);
           if (headerLen > 0) ui.total = headerLen;
           const pass = new ZipPassThrough(ui.name);
           zip.add(pass);

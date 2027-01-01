@@ -118,6 +118,42 @@ test('createDownloadError 不复用 DOMException：只读 name/message 不抛 Ty
   assert.equal(plain.phase, 'fetch-http');
 });
 
+test('responseTotalBytes：优先 content-length，缺失时从 content-range 解析总大小', () => {
+  assert.equal(dl.responseTotalBytes(new Response(null, { headers: { 'content-length': '1024' } })), 1024);
+  assert.equal(dl.responseTotalBytes(new Response(null, { status: 206, headers: { 'content-range': 'bytes 0-1023/117358894' } })), 117358894);
+  assert.equal(dl.responseTotalBytes(new Response(null, { status: 206, headers: { 'content-range': 'bytes */12345' } })), 12345);
+  assert.equal(dl.responseTotalBytes(new Response(null)), 0);
+  assert.equal(dl.responseTotalBytes(null), 0);
+});
+
+test('recompute：存在未知大小的条目时不把已知小计当总大小，大小齐全后显示各文件之和', () => {
+  const task = {
+    entries: [
+      { name: 'v.m4s', loaded: 9300000, total: 0, status: 'running' },
+      { name: 'a.m4a', loaded: 0, total: 0, status: 'queued' },
+      { name: '说明.txt', loaded: 0, total: 498, status: 'queued' },
+    ],
+    loaded: 0, total: 0, progress: 0,
+  };
+  dl.recompute(task);
+  assert.equal(task.total, 0, '视频/音频大小未知时不应把说明.txt 的 498 B 当总大小');
+  // 视频从 content-range 得到总大小：进度可用，但音频仍未知，继续不显示部分合计
+  task.entries[0].total = 10000000;
+  dl.recompute(task);
+  assert.equal(task.total, 0);
+  assert.ok(task.progress > 0 && task.progress < 1, '已知大小的当前条目应参与进度估算');
+  // 音频大小也得到后：总和 = 三个文件之和
+  task.entries[1].total = 2000000;
+  dl.recompute(task);
+  assert.equal(task.total, 12000498);
+  // 全部完成时保持总和
+  task.entries.forEach((entry) => { entry.status = 'done'; entry.loaded = entry.total; });
+  dl.recompute(task);
+  assert.equal(task.total, 12000498);
+  assert.equal(task.loaded, 12000498);
+  assert.equal(task.progress, 1);
+});
+
 test('buildAria2ListText 格式与 CRLF 注入清洗、目录清洗与 proxy 绝对地址', () => {
   const evilOut = '01-歌名' + String.fromCharCode(13, 10) + '  dir=/evil' + String.fromCharCode(10) + 'http://evil';
   const text = dl.buildAria2ListText([
