@@ -3,6 +3,7 @@ try { window.__BS_BOOTED__ = true; } catch (error) { /* 兼容旧内核 */ }
 import { wireTheme, wireDialogs, wireReadouts } from '/assets/endfield/fx.js';
 import { $, $$, apiJSON, setNotice, toast, neteaseLevelMeta, biliQualityLabel, fmtDateTime } from './common.js';
 import { initNetease } from './netease.js';
+import { initSoda } from './soda.js';
 import { initBilibili } from './bilibili.js';
 import { initPackView, packCount, subscribePack } from './pack.js';
 import { initTasksView, subscribeTasks, activeCount, taskList } from './downloads.js';
@@ -46,11 +47,14 @@ wireReadouts(document);
 // 匿名访客统计：仅在工作台入口上报一次 open，失败静默忽略、不阻塞页面。
 initVisitTracking();
 
-const VIEWS = ['netease', 'bilibili', 'pack', 'tasks', 'settings'];
+const VIEWS = ['netease', 'soda', 'bilibili', 'pack', 'tasks', 'settings'];
 const FALLBACK_VIEW_META = { title: '解析工作台', heading: '解析工作台' };
+// seo-meta.js 由 tools/build-seo.mjs 从 seo/routes.mjs 生成，还没收录汽水音乐时这里兜底标题。
+const VIEW_META_EXTRA = { soda: { title: '汽水音乐解析工作台', heading: '汽水音乐解析工作台' } };
 let currentView = 'netease';
 
 const netease = initNetease();
+const soda = initSoda();
 const bilibili = initBilibili();
 initSettings();
 enhanceSelects(document);
@@ -73,7 +77,7 @@ function applyView(name, { scroll = false } = {}) {
     if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  const viewMeta = HOME_VIEW_META[view] || FALLBACK_VIEW_META;
+  const viewMeta = HOME_VIEW_META[view] || VIEW_META_EXTRA[view] || FALLBACK_VIEW_META;
   document.title = (viewMeta.title || viewMeta.heading || '解析工作台') + ' · KingDove Studio';
   const viewHeading = document.getElementById('view-heading');
   if (viewHeading) viewHeading.textContent = viewMeta.heading || viewMeta.title || '解析工作台';
@@ -169,6 +173,7 @@ function applyConfig(cfg) {
   if (foot) foot.textContent = 'KingDove Studio v' + (cfg.version || '—');
   setNotice(document.getElementById('config-notice'), '');
   netease.applyConfig(cfg);
+  soda.applyConfig(cfg);
   bilibili.applyConfig(cfg);
   showAnnouncement(cfg && cfg.announcement);
 }
@@ -189,6 +194,7 @@ async function loadConfig() {
     if (foot) foot.textContent = 'KingDove Studio · 服务配置读取失败：' + message;
     setNotice(document.getElementById('config-notice'), '读取服务配置失败（' + message + '）。页面仍可使用，若接口持续失败请检查后端部署或稍后刷新。', '配置');
     netease.applyConfig(null);
+    soda.applyConfig(null);
     bilibili.applyConfig(null);
   }
 }

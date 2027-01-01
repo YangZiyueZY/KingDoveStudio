@@ -1,6 +1,6 @@
 # KingDove Studio
 
-KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，整合**网易云音乐**与**哔哩哔哩（B 站）**的解析、搜索、试听 / 预览、下载与浏览器内打包能力。它不依赖传统服务器：静态页面由 Workers Assets 提供，接口、代理与用量统计运行在 Cloudflare 边缘，音视频文件不落服务端，ZIP 打包与部分格式转换在浏览器内完成。
+KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，整合**网易云音乐**、**哔哩哔哩（B 站）**与**汽水音乐（第三方外部直链接口）**的解析、搜索、试听 / 预览、下载与浏览器内打包能力。它不依赖传统服务器：静态页面由 Workers Assets 提供，接口、代理与用量统计运行在 Cloudflare 边缘，音视频文件不落服务端，ZIP 打包与部分格式转换在浏览器内完成。
 
 > 本项目仅供个人学习与备份自己有权访问的内容使用。请遵守网易云音乐、哔哩哔哩的用户协议与当地法律，不要用于公开分发或商业用途。本项目不提供绕过付费 / 会员权限的能力，解析结果受账号权限与上游接口限制。
 
@@ -22,6 +22,14 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 - 单个 1080P 及以上视频可在浏览器内把 DASH 音视频轨重封装为 MP4（不重新编码）；批量高清使用 DASH ZIP 并附带 ffmpeg 合并说明。
 - 可选 EdgeOne 海外中转，降低 B 站 API 的 412 风控概率。
 - 可选独立下载代理：B 站视频 / 音频 / 字幕的代理下载可拆到独立 Worker 子项目（[`bili-proxy/`](bili-proxy/)）运行；在管理后台「设置 → B 站下载代理接口」填写其地址后，主项目通过 API 签发下载链接，未配置或调用失败时回退本站 `/api/proxy`。
+
+### 汽水音乐（外部接口，非本项目维护）
+
+- 工作台新增「汽水音乐」页（`#soda`）：输入汽水音乐歌曲 vid（`v` 开头，例如 `v10ad6g50000da5sbdfog65llf93093g`），返回多档直链并按档位下载。
+- **直链由第三方外部接口提供，不是本项目维护的能力**：上游随时可能失效或调整，页面顶部有醒目声明；本项目只做转发与配额计数，不存储音频、不缓存直链。
+- **全站每日 50 次解析配额**：用量在 Durable Object 中按北京时间自然日原子计数，默认上限 50（管理后台可调 1~500）；页面常显「今日已用 / 上限 / 剩余」，用完当天不再请求上游。非法 vid、服务停用等情况不消耗配额。
+- 上游地址与卡密**只存在 Worker 端**（`SODA_API_URL` / `SODA_API_KEY` 两个 secret），代码与前端都不出现；接口只返回本站签名链接（`/api/proxy...`），既不暴露上游 API 地址也不暴露 CDN 直链，下载全部走本站中转。
+- 档位映射：`original` / `lossless` → FLAC，`highest` / `higher` / `medium` / `low` → M4A（上游 CDN 的实际容器）。
 
 ### 通用
 
@@ -95,11 +103,15 @@ npx wrangler kv namespace create KV
 npx wrangler secret put ADMIN_PASSWORD
 npx wrangler secret put SESSION_SECRET
 npx wrangler secret put PROXY_SECRET
+# 可选：启用「汽水音乐」页需要这两个 secret（不配置则该服务返回 503）
+npx wrangler secret put SODA_API_URL   # 上游完整地址，例如 http://<host>:<port>/
+npx wrangler secret put SODA_API_KEY   # 上游卡密
 ```
 
 - `ADMIN_PASSWORD`：管理后台登录密码（必填，未配置时管理接口不可用）
 - `SESSION_SECRET`：会话 / 签名密钥，至少 32 位随机串
 - `PROXY_SECRET`：代理签名密钥；不设置时回退到 `SESSION_SECRET`
+- `SODA_API_URL` / `SODA_API_KEY`：汽水音乐外部直链接口的地址与卡密；两者缺一不可，未配置时 `/api/soda/*` 返回 503 `soda_not_configured`
 
 本地开发可复制 `.dev.vars.example` 为 `.dev.vars` 后填写同名变量。
 
@@ -286,6 +298,7 @@ BetterStudio/
 | 公共 | `GET /api/health`、`GET /api/config`、`POST /api/client-error`（前端错误上报，匿名限流） |
 | 网易云 | `POST /api/netease/search`、`POST /api/netease/parse`、`POST /api/netease/url`、`POST /api/netease/urls`、`POST /api/netease/lyrics`、`GET /api/netease/lyric` |
 | 哔哩哔哩 | `POST /api/bilibili/resolve`、`GET /api/bilibili/playinfo`、`GET /api/bilibili/search`、`GET /api/bilibili/collections`、`GET /api/bilibili/subtitles`、`GET /api/bilibili/danmaku` |
+| 汽水音乐 | `POST /api/soda/url`（vid → 多档签名链接，消耗 1 次每日配额）、`GET /api/soda/quota`（今日用量，不消耗配额） |
 | 代理 | `GET /api/dl`（网易云 302 直连，签名）、`GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
 | 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET /api/admin/diagnostics`、`GET/DELETE /api/admin/client-errors`、`GET /api/admin/client-errors/export`、`GET/POST /api/admin/settings` |
 | 内部 | `POST /api/internal/bili-proxy/stat`（独立下载代理的用量回传，HMAC 认证） |

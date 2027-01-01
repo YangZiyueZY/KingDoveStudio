@@ -405,6 +405,17 @@
                   <input type="checkbox" name="bilibiliHomeNode" aria-label="启用备用内网解析节点回退">
                 </label>
               </fieldset>
+              <fieldset class="sett-block" id="settingsFieldsetSoda" disabled>
+                <legend class="ef-pair"><span class="ef-eyebrow slash">Soda Music</span><span>汽水音乐</span></legend>
+                <label class="ef-setting">
+                  <span><b>启用汽水音乐服务</b><small>关闭后工作台的汽水音乐解析请求会被拒绝（接口返回 503），配额不变。</small></span>
+                  <input class="ef-switch" type="checkbox" role="switch" name="sodaEnabled">
+                </label>
+                <label class="ef-setting">
+                  <span><b>每日解析上限</b><small>全站共享的每日配额，北京时间 0 点重置；必须是 1 到 500 之间的整数，默认 50。音频直链由第三方外部接口提供，非本项目维护。</small></span>
+                  <input class="sett-url-input" type="number" name="sodaDailyLimit" min="1" max="500" step="1" inputmode="numeric" placeholder="50" aria-label="汽水音乐每日解析上限" style="flex: 0 1 8rem; width: 8rem; min-width: 6rem">
+                </label>
+              </fieldset>
               <p class="ef-notice" id="settingsError" data-flag="出错" role="alert" hidden></p>
               <p class="ef-actions">
                 <button class="ef-btn go" id="settingsSave" type="submit">保存设置</button>
@@ -508,8 +519,8 @@
   </dialog>
 
   <noscript><p class="noscript">管理后台需要启用 JavaScript 才能登录和读取数据。</p></noscript>
-  <script type="module" src="/assets/js/admin.js?v=3"></script>
-  <script nomodule src="/assets/js/admin.legacy.js?v=3"></script>
-  <script>window.__bsFallbackLegacy && window.__bsFallbackLegacy('/assets/js/admin.legacy.js?v=3');</script>
+  <script type="module" src="/assets/js/admin.js?v=4"></script>
+  <script nomodule src="/assets/js/admin.legacy.js?v=4"></script>
+  <script>window.__bsFallbackLegacy && window.__bsFallbackLegacy('/assets/js/admin.legacy.js?v=4');</script>
 </body>
 </html>

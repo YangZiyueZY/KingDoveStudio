@@ -394,3 +394,39 @@ visitors: {
 2. **上游**：cloudsearch/pc 一次只搜一类，body `s,type,limit`，数字 `type`：`1` 单曲 → `result.songs`、`10` 专辑 → `result.albums`、`1000` 歌单 → `result.playlists`。公开接口的字符串 `type` 与上游数字 `type` 是两个字段，`all` 由路由层拆成三次请求。
 3. **服务导出**：新增 `NeteaseSearchType`、`NeteaseAlbumSummary`（`id,name,cover,artist,songCount,publishTime,company`）、`NeteasePlaylistSummary`（`id,name,cover,creator,trackCount,playCount`）、`searchNeteaseAlbums`、`searchNeteasePlaylists`；`searchNeteaseSongs` 保留。字段来源：专辑 `cover` 取 `picUrl` 或 `picId_str` / `pic` 加密拼接、`artist` 兼容 `artist[]` / `artist` / `artists[]`、`songCount` 取 `size`；歌单 `cover` 取 `coverImgUrl`、`creator` 取 `creator.nickname`；`id <= 0` 的条目丢弃。
 4. **前端**：搜索类型单选（综合 / 单曲 / 专辑 / 歌单，默认综合）与解析类型（`ne-kind`）相互独立；请求 `limit` 为综合 20、单曲 100、专辑 30、歌单 30；结果按单曲 / 专辑 / 歌单分块展示并带数量（空分类不显示）；专辑 / 歌单行点「查看专辑」「查看歌单」时以 `https://music.163.com/<album|playlist>?id=<id>` 调用 `/api/netease/parse`（带 `kind`）载入曲目。
+
+---
+
+## 汽水音乐（外部直链接口，2027.01.01 新增）
+
+工作台新增 `#soda` 页。**重要口径**：直链由第三方外部接口提供，**非本项目维护**，不保证可用性；本项目只做转发与配额计数，不存储音频、不缓存直链。
+
+### 密钥与配置
+- Worker secret：`SODA_API_URL`（上游完整地址）、`SODA_API_KEY`（上游卡密）。两者缺一 → 该服务 503 `soda_not_configured`「汽水音乐服务未配置（缺少 SODA_API_KEY / SODA_API_URL）」。**代码、响应与前端都不出现上游地址与卡密。**
+- `Settings.soda = { enabled: boolean, dailyLimit: number }`，默认 `{ enabled: true, dailyLimit: 50 }`；管理后台保存时校验 `dailyLimit` 必须是 1~500 的整数（非法 400 `bad_settings`）。
+
+### 上游调用（`src/services/soda.ts`）
+- `GET <SODA_API_URL>?songid=<vid>&platform=qs`，头 `Authorization: bearer <SODA_API_KEY>`，超时 15s，走 `fetchUpstream`。
+- **不看 HTTP 状态码**（上游恒为 200），按响应体判定：空/全空白 → 502 `soda_auth`；非 JSON → 502 `soda_error`；`{"msg":...}` → 400 `soda_bad_param`（message 用上游原文）；`{"url":[...],"ekey":""}` → 成功，`url` 为空数组表示「该曲目暂无可用直链」（仍算成功、仍已扣配额）。
+- vid 校验：`^v[0-9A-Za-z]{10,64}$`，非法 → 400 `bad_vid`（不扣配额、不请求上游）。
+- 档位映射（`quality` → 中文 label + 扩展名）：`original`→原始音质/flac、`lossless`→无损音质/flac、`highest`→极高音质/m4a、`higher`→较高音质/m4a、`medium`→标准音质/m4a、`low`→流畅音质/m4a；未知档位 label 用原样字符串、ext=m4a。
+
+### 路由（`src/routes/soda.ts`，注册在 `src/index.ts` 的 handlers）
+- `POST /api/soda/url`，body `{ vid: string }` → `ok({ vid, tiers:[{quality,label,ext,proxyUrl}], quota:{day,used,limit,remaining} })`。
+- `GET /api/soda/quota` → `ok({ day,used,limit,dailyLimit,remaining,enabled })`；只读，不扣配额、不打上游。
+- 失败：`bad_vid`(400)、`soda_bad_param`(400)、`service_disabled`(503)、`soda_not_configured`(503)、`quota_unavailable`(503，Stats DO 不可达时宁可拒绝也不打上游)、`soda_auth`(502)、`soda_error`(502)、`quota_exceeded`(429)。
+- **下载只给本站签名中转链接**：`proxyUrl = signProxyUrl(env, { url, service:'soda', kind:'audio', filename:'汽水音乐_<vid>_<quality>.<ext>', download:true })`，只签 `https://` 档位；响应不含上游 API 地址、卡密与上游 CDN 直链。
+- 统计：`recordStat` 的 `service` 用 `'soda'`，`action` 为 `url` / `quota`。
+
+### 每日全站配额（Stats Durable Object，`src/durable/stats.ts`）
+- 表：`CREATE TABLE IF NOT EXISTS soda_quota (day TEXT PRIMARY KEY, used INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`；`cleanupRetention` 顺带清理 30 天前的行。
+- `POST /soda-quota/take`（DO 内路由）body `{day, limit}` → `{allowed, used, limit}`；用**单条原子语句** `INSERT ... ON CONFLICT(day) DO UPDATE SET used = used + 1, updated_at = excluded.updated_at WHERE soda_quota.used < ? RETURNING used`，没 `RETURNING` 到行即超限。
+- `GET /soda-quota/get?day=YYYY-MM-DD` → `{used}`。
+- `day` 用**北京时间**（UTC+8）日期字符串分桶，不是 UTC 日期。
+- 配额在调用上游**之前**扣；上游失败也已扣；vid 非法 / 服务停用 / 未配置都不扣。超限直接 429，不再请求上游。
+
+### 代理白名单与签名
+- `isAllowedProxyHost` 增加 `soda` → `douyinstatic.com`；`proxyFetch` 对 soda 使用 `Referer: https://www.douyin.com/`。
+- `src/lib/sign.ts`：`ProxyTarget.service` 与 `verifyProxyUrl` 的 svc 白名单加入 `'soda'`（其余校验不变）。
+- `/api/config` 的 `services` 增加 `soda: { enabled, dailyLimit }`。
+

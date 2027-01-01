@@ -17,6 +17,8 @@ export function isAllowedProxyHost(host: string, service: string): boolean {
       'mountaintoys.cn', 'acgvideo.com',
     ]);
   }
+  // 汽水音乐直链落在抖音 CDN（*.douyinstatic.com）；只有签名校验通过后才会走到这里。
+  if (service === 'soda') return hostMatches(h, ['douyinstatic.com']);
   return false;
 }
 
@@ -74,7 +76,11 @@ export async function proxyFetch(
   const action = target.download ? 'download' : 'stream';
   const headers = new Headers();
   headers.set('user-agent', UA_PC);
-  headers.set('referer', target.service === 'netease' ? 'https://music.163.com/' : 'https://www.bilibili.com/');
+  headers.set('referer', target.service === 'netease'
+    ? 'https://music.163.com/'
+    : target.service === 'soda'
+      ? 'https://www.douyin.com/'
+      : 'https://www.bilibili.com/');
   headers.set('accept', '*/*');
   const range = request.headers.get('range');
   if (range) headers.set('range', range);

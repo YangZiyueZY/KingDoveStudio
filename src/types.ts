@@ -67,6 +67,8 @@ export interface Announcement {
 export interface Settings {
   site: { title: string };
   netease: { enabled: boolean; defaultLevel: NeteaseLevel; direct: boolean };
+  /** 汽水音乐外部直链接口：开关 + 全站每日解析配额（北京时间自然日）。 */
+  soda: { enabled: boolean; dailyLimit: number };
   bilibili: {
     enabled: boolean;
     defaultQn: number;
@@ -82,6 +84,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   site: { title: 'KingDove Studio' },
   netease: { enabled: true, defaultLevel: 'lossless', direct: false },
+  soda: { enabled: true, dailyLimit: 50 },
   bilibili: { enabled: true, defaultQn: 80, proxyUrl: '', biliDirect: false, homeNode: { enabled: true } },
   announcement: { title: '', content: '', active: false, updatedAt: 0 },
 };

@@ -21,4 +21,8 @@ export interface Env {
   HOME_ACCESS_CLIENT_SECRET?: string;
   /** 家中回退开关：'false' 强制关闭；未设置或 'true' 时由 settings.bilibili.homeNode.enabled 决定。 */
   HOME_NODE_ENABLED?: string;
+  /** 汽水音乐外部直链接口卡密（Worker secret，代码里不写死）。 */
+  SODA_API_KEY?: string;
+  /** 汽水音乐外部直链接口完整地址（Worker secret，形如 http://host:port/，代码里不写死）。 */
+  SODA_API_URL?: string;
 }
