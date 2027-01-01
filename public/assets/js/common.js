@@ -114,14 +114,24 @@ export async function apiJSON(path, options = {}, legacyOpId) {
   const upstreamHeader = response.headers && response.headers.get ? response.headers.get('x-upstream-status') : '';
   const upstreamStatus = upstreamHeader && Number.isFinite(Number(upstreamHeader)) ? Number(upstreamHeader) : undefined;
   let payload = null;
+  let bodyText = '';
   try {
-    payload = await response.json();
+    bodyText = await response.text();
+    payload = bodyText ? JSON.parse(bodyText) : null;
   } catch (error) {
     payload = null;
   }
   if (!response.ok || !payload || payload.ok !== true) {
     const detail = payload && payload.error;
-    const message = (detail && detail.message) || '请求失败（HTTP ' + response.status + '）';
+    let message = (detail && detail.message) || '';
+    if (!message) {
+      message = '请求失败（HTTP ' + response.status + '）';
+      // 非 JSON 响应（例如 Cloudflare 边缘 / Worker 运行时的 503 错误页）带上正文摘要，便于判断是谁返回的。
+      if (!payload) {
+        const snippet = String(bodyText || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+        if (snippet) message += '：' + snippet;
+      }
+    }
     throw new ApiError(message, (detail && detail.code) || '', response.status, {
       upstreamStatus,
       opId: opId || (response.headers && response.headers.get ? (response.headers.get('x-op-id') || '') : ''),
