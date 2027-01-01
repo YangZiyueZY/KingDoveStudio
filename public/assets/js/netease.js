@@ -281,7 +281,8 @@ export function initNetease() {
   function initLevels(defaultLevel) {
     levelSelect.innerHTML = NETEASE_LEVELS.map((item) => {
       const suffix = item.tier === 'vip' ? '（VIP）' : (item.tier === 'svip' ? '（SVIP）' : '');
-      return '<option value="' + item.value + '">' + esc(item.label + suffix) + '</option>';
+      const hint = item.hint ? ' · ' + item.hint : '';
+      return '<option value="' + item.value + '">' + esc(item.label + suffix + hint) + '</option>';
     }).join('');
     let saved = '';
     try { saved = localStorage.getItem('bs-ne-level') || ''; } catch (error) { /* 无存储权限 */ }
@@ -1392,6 +1393,8 @@ export function initNetease() {
   levelSelect.addEventListener('change', () => {
     state.level = levelSelect.value;
     try { localStorage.setItem('bs-ne-level', state.level); } catch (error) { /* 忽略 */ }
+    const picked = neteaseLevelMeta(state.level);
+    setNotice(notice, picked.hint ? picked.label + '：' + picked.hint : '', picked.hint ? '播放要求' : '提示');
   });
 
   playModeInputs.forEach((input) => {

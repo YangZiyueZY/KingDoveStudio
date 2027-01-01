@@ -388,7 +388,8 @@ export const NETEASE_LEVELS = [
   { value: 'jyeffect', label: '高清环绕声', short: '环绕', tier: 'vip' },
   { value: 'sky', label: '沉浸环绕声', short: '沉浸', tier: 'svip' },
   { value: 'jymaster', label: '超清母带', short: '母带', tier: 'svip' },
-  { value: 'dolby', label: '杜比全景声', short: '杜比', tier: 'svip' },
+  // 上游对 dolby 返回的是 AC-4 编码的 MP4（12 声道），多数播放器解不了，这里给出标注。
+  { value: 'dolby', label: '杜比全景声', short: '杜比', tier: 'svip', hint: '需支持 AC-4 的播放器' },
 ];
 
 export function neteaseLevelMeta(value) {

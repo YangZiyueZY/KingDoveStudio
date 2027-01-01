@@ -144,7 +144,7 @@
               <select id="ne-level" class="bs-select" aria-label="选择网易云音质"></select>
             </label>
           </div>
-          <p class="ef-field bs-hint">链接或纯数字 ID 点「解析」，其他关键词点「搜索」（回车会自动判断）；搜索类型可选「综合 / 单曲 / 专辑 / 歌单」，专辑与歌单结果点「查看」载入曲目。歌单与专辑会展开全部曲目，可勾选后下载或 ZIP 打包；声音节目/电台链接会解析成单条音频。SVIP 档位（沉浸环绕声 / 超清母带 / 杜比全景声）需要黑胶 SVIP 账号且曲目有对应音源，否则会自动降级为实际可用音质。</p>
+          <p class="ef-field bs-hint">链接或纯数字 ID 点「解析」，其他关键词点「搜索」（回车会自动判断）；搜索类型可选「综合 / 单曲 / 专辑 / 歌单」，专辑与歌单结果点「查看」载入曲目。歌单与专辑会展开全部曲目，可勾选后下载或 ZIP 打包；声音节目/电台链接会解析成单条音频。SVIP 档位（沉浸环绕声 / 超清母带 / 杜比全景声）需要黑胶 SVIP 账号且曲目有对应音源，否则会自动降级为实际可用音质。其中<b>杜比全景声</b>上游给的是 <b>AC-4</b> 编码的 MP4（12 声道），<b>需要支持 AC-4 的播放器</b>，多数播放器与 ffmpeg 无法解码；想直接播放请选无损 / 超清母带。</p>
           <p class="ef-field bs-hint">转发下载保存格式：<b id="ne-format-value">原始格式</b> · <a href="#settings" data-view="settings">在设置中修改</a></p>
           <p class="ef-notice" id="ne-notice" data-flag="提示" role="status" hidden></p>
         </form>
