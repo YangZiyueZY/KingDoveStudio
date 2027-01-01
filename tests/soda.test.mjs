@@ -308,7 +308,7 @@ test('上游返回非 JSON → 502 soda_error', async () => {
     const result = await callUrl(h, { vid: TEST_VID });
     assert.equal(result.status, 502, result.text);
     assert.equal(result.body.error.code, 'soda_error');
-    assert.equal(result.body.error.message, '外部汽水接口返回了无法解析的数据');
+    assert.ok(result.body.error.message.startsWith('外部汽水接口返回了无法解析的数据（HTTP 200，响应：'), result.body.error.message);
   });
 });
 

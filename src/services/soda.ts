@@ -118,7 +118,13 @@ export async function fetchSodaUrls(env: Env, vid: string): Promise<SodaUpstream
   try {
     data = JSON.parse(text);
   } catch {
-    throw new HttpError('外部汽水接口返回了无法解析的数据', 502, 'soda_error');
+    // 带上状态码与响应片段，便于排查上游返回了 HTML / 拦截页之类的情况；URL 一律打码。
+    const snippet = text.replace(/https?:\/\/\S+/gi, '<url>').replace(/\s+/g, ' ').trim().slice(0, 120);
+    throw new HttpError(
+      '外部汽水接口返回了无法解析的数据（HTTP ' + response.status + '，响应：' + snippet + '）',
+      502,
+      'soda_error',
+    );
   }
   const record = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
   const msg = str(record.msg);
