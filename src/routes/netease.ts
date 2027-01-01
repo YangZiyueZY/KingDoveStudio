@@ -187,13 +187,19 @@ async function resolveLevel(env: Env, raw: unknown): Promise<NeteaseLevel> {
   return level as NeteaseLevel;
 }
 
+// 上游会在个别档位回来自定义 level（如杜比全景声请求返回 vivid），这里补上中文标签。
+const EXTRA_LEVEL_LABELS: Record<string, string> = { vivid: '杜比全景声（AC-4）' };
+// 上游返回的封装类型不完全等于扩展名：vivid 给的是 av3a，实际是 MP4 容器，落盘必须用 .mp4。
+const TYPE_EXT_ALIASES: Record<string, string> = { av3a: 'mp4' };
+
 function qualityLabelOf(level: string): string {
-  return NETEASE_LEVELS.find((item) => item.value === level)?.label || level;
+  return NETEASE_LEVELS.find((item) => item.value === level)?.label || EXTRA_LEVEL_LABELS[level] || level;
 }
 
 /** 下载文件名：基础名做安全清洗，扩展名按上游返回的 type 追加。 */
 function buildAudioFilename(requestedName: string, id: number, type: string): string {
-  const ext = /^[a-z0-9]+$/i.test(type) ? type.toLowerCase() : 'mp3';
+  const rawExt = /^[a-z0-9]+$/i.test(type) ? type.toLowerCase() : 'mp3';
+  const ext = TYPE_EXT_ALIASES[rawExt] || rawExt;
   let base = sanitizeFilename(requestedName || `netease_${id}`, `netease_${id}`)
     .replace(AUDIO_EXT_RE, '')
     .trim();

@@ -1,5 +1,5 @@
 import type { Env } from '../env';
-import { HttpError, str } from '../lib/http';
+import { HttpError, sleep, str } from '../lib/http';
 import { aesEcbEncrypt, md5Bytes, md5Hex, toHex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
 import { fetchUpstream, getSetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
@@ -109,6 +109,10 @@ const EAPI_ORIGIN = 'https://interface3.music.163.com';
 const EAPI_AES_KEY = 'e82ckenh8dichen8';
 const EAPI_SEPARATOR = '-36cd479b6b5-';
 const NETEASE_REFERER = 'https://music.163.com/';
+// 网易云风控码：-460 网络环境存在风险、-352 风控拦截、-509 限流。都是瞬时的，退避后重试通常能恢复。
+const NETEASE_RISK_CODES = new Set([-460, -352, -509]);
+// 每次重试前等待的毫秒数（最多重试 2 次）。
+const NETEASE_RISK_RETRY_DELAYS = [400, 900];
 const SEARCH_API = 'https://music.163.com/api/cloudsearch/pc';
 const PLAYLIST_API = 'https://music.163.com/api/v6/playlist/detail';
 const SONG_DETAIL_API = 'https://interface3.music.163.com/api/v3/song/detail';
@@ -181,7 +185,24 @@ function ensureApiOk(label: string, data: unknown, notFoundMessage?: string): vo
   throw upstreamError(label, data);
 }
 
+/** 上游返回的是否为风控码（-460 等）：这类失败是瞬时的，可以退避重试。 */
+function isRiskLimited(data: unknown): boolean {
+  const code = Number((data as { code?: unknown } | null)?.code);
+  return NETEASE_RISK_CODES.has(code);
+}
+
 async function requestJson<T = any>(label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    const data = await requestJsonOnce<T>(label, url, init, timeoutMs);
+    if (isRiskLimited(data) && attempt < NETEASE_RISK_RETRY_DELAYS.length) {
+      await sleep(NETEASE_RISK_RETRY_DELAYS[attempt]);
+      continue;
+    }
+    return data;
+  }
+}
+
+async function requestJsonOnce<T = any>(label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<T> {
   let response: Response;
   try {
     response = await fetchUpstream(url, init, timeoutMs);
@@ -230,18 +251,25 @@ interface EapiResponse {
 /** 发送 eapi 请求并返回解析后的 JSON 与响应头（响应头用于扫码登录取 MUSIC_U）。 */
 async function eapiCall(label: string, path: string, payload: unknown, cookie = ''): Promise<EapiResponse> {
   const params = await encryptEapiParams(path, payload);
-  const response = await requestRaw(label, `${EAPI_ORIGIN}${path}`, {
-    method: 'POST',
-    headers: { ...baseHeaders(cookie, true), Origin: NETEASE_REFERER.replace(/\/$/, '') },
-    body: `params=${params}`,
-  });
-  let data: any;
-  try {
-    data = await readJsonResponse(response);
-  } catch {
-    throw new HttpError(`${label}失败：网易云返回了无法解析的数据`, 502, 'netease_error');
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await requestRaw(label, `${EAPI_ORIGIN}${path}`, {
+      method: 'POST',
+      headers: { ...baseHeaders(cookie, true), Origin: NETEASE_REFERER.replace(/\/$/, '') },
+      body: `params=${params}`,
+    });
+    let data: any;
+    try {
+      data = await readJsonResponse(response);
+    } catch {
+      throw new HttpError(`${label}失败：网易云返回了无法解析的数据`, 502, 'netease_error');
+    }
+    // -460 这类风控是瞬时的：退避后重试，失败几次才把原始报错抛给调用方。
+    if (isRiskLimited(data) && attempt < NETEASE_RISK_RETRY_DELAYS.length) {
+      await sleep(NETEASE_RISK_RETRY_DELAYS[attempt]);
+      continue;
+    }
+    return { data, headers: response.headers };
   }
-  return { data, headers: response.headers };
 }
 
 async function requestRaw(label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<Response> {
