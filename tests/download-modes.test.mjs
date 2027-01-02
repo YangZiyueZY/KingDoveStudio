@@ -299,3 +299,35 @@ test('streamResumable：首个响应提前结束 → 用 Range 续传补齐（�
   assert.equal(res.loaded, total);
   assert.ok(ranges.includes('bytes=3000-'), 'Range 头应带已读偏移：' + JSON.stringify(ranges));
 });
+
+test('openResumableReader：带标签下载（网易云 FLAC）流被掐断后按 Range 续传到读满', async () => {
+  installDomStubs();
+  const dl = await loadBrowserModule('public/assets/js/downloads.js');
+  const payload = new TextEncoder().encode('abcdefghij'.repeat(1000));
+  const total = payload.length;
+  const ranges = [];
+  globalThis.fetch = async (url, init) => {
+    const h = (init && init.headers) || {};
+    const range = h.Range || h.range || '';
+    ranges.push(range);
+    const from = Number(/bytes=(\d+)-/.exec(range)[1]);
+    const stream = new ReadableStream({ start(c) { c.enqueue(payload.slice(from)); c.close(); } });
+    return new Response(stream, { status: 206, headers: { 'content-range': 'bytes ' + from + '-' + (total - 1) + '/' + total } });
+  };
+  // 首个响应：只给前 2500 字节就以「正常结束」收尾（无 content-length 可校验），总量由接口 size 给出
+  const truncated = new ReadableStream({ start(c) { c.enqueue(payload.slice(0, 2500)); c.close(); } });
+  const first = new Response(truncated, { status: 206, headers: { 'content-range': 'bytes 0-2499/' + total } });
+  const src = dl.openResumableReader({ url: 'https://studio.sumuxi.cfd/api/proxy?u=x', firstResponse: first, signal: undefined, total });
+  const reader = src.getReader();
+  const out = [];
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    out.push(step.value);
+  }
+  const joined = Buffer.concat(out.map((c) => Buffer.from(c)));
+  assert.equal(joined.length, total, '续传后应读满 total');
+  assert.equal(joined.toString(), Buffer.from(payload).toString());
+  assert.ok(ranges.includes('bytes=2500-'), 'Range 应从已读偏移续传: ' + JSON.stringify(ranges));
+  assert.equal(src.loaded, total);
+});

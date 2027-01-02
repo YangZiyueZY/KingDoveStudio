@@ -1389,6 +1389,107 @@ async function fetchStartWithRetry(factory, signal, prefix) {
 // 可续传的流读取：代理/网络在长连接上被中途掐断（响应没有 content-length 可校验）时，
 // 用 Range: bytes=<已读>- 续传同一个 URL，直到读满 total（最多 maxResume 次）。
 // firstResponse 是已经拿到的首个成功响应；onChunk 负责消费每个字节块。
+// 可续传的「响应读取器」：只实现 getReader()（与 ReadableStreamDefaultReader 同形），
+// 供带标签写入（streamAudioWithTags / pipeTaggedStream）等按 body.getReader() 消费的路径使用。
+// 流被提前掐断（读到的字节数 < 声明的 total）时，用 Range: bytes=<已读>- 续传同一链接，
+// 直到读满（最多 maxResume 次），避免「下载不完整：只收到 X / Y 字节」。
+export function openResumableReader(options) {
+  const opts = options || {};
+  const signal = opts.signal;
+  const baseUrl = String(opts.url || '');
+  const limit = Number(opts.maxResume) > 0 ? Number(opts.maxResume) : 40;
+  let expected = Number(opts.total) > 0 ? Number(opts.total) : 0;
+  const first = opts.firstResponse || null;
+  if (!expected && first) expected = responseTotalBytes(first);
+  let loaded = 0;
+  let resumes = 0;
+  let reader = first && first.body ? first.body.getReader() : null;
+  let finished = false;
+
+  const fetchRange = async () => {
+    const resumeUrl = withOpQuery(baseUrl, getActiveOperationId());
+    let lastErr = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      let res = null;
+      try {
+        res = await fetch(resumeUrl, { credentials: 'same-origin', headers: { Range: 'bytes=' + loaded + '-' }, signal: signal });
+      } catch (error) {
+        if (signal && signal.aborted) throw abortError();
+        lastErr = error;
+        res = null;
+      }
+      if (res) {
+        if (res.status === 416) return 'done';
+        if (res.ok) return res;
+        if (res.status === 429 || res.status >= 500) {
+          if (res.body) { try { await res.body.cancel(); } catch (error) { /* 忽略 */ } }
+          lastErr = new Error('HTTP ' + res.status);
+        } else {
+          throw await httpDownloadError(res, '续传');
+        }
+      }
+      await sleepMs(800 * (attempt + 1));
+    }
+    throw createDownloadError('续传请求失败（已下载 ' + loaded + ' 字节）：' + (lastErr && lastErr.message ? lastErr.message : '网络错误'), {
+      name: (lastErr && lastErr.name) || 'Error', code: 'network', phase: 'fetch-network', cause: lastErr,
+    });
+  };
+
+  const cancel = async () => {
+    finished = true;
+    if (reader) { try { await reader.cancel(); } catch (error) { /* 忽略 */ } }
+  };
+
+  const read = async () => {
+    for (;;) {
+      if (signal && signal.aborted) throw abortError();
+      if (reader) {
+        let out;
+        try {
+          out = await reader.read();
+        } catch (error) {
+          if (signal && signal.aborted) throw abortError();
+          out = { done: true }; // 断流：交给下面的续传判断
+        }
+        if (!out.done) {
+          if (out.value && out.value.length) loaded += out.value.length;
+          return out;
+        }
+        reader = null;
+      }
+      if (finished) return { done: true };
+      // 流结束：大小未知或已读满就收尾，否则按 Range 续传
+      if (expected <= 0 || loaded >= expected) { finished = true; return { done: true }; }
+      resumes += 1;
+      if (resumes > limit) {
+        throw createDownloadError('下载多次中断仍未读完整（已读 ' + loaded + ' / ' + expected + ' 字节），请稍后重试', {
+          phase: 'stream-body', code: 'stream_incomplete',
+        });
+      }
+      if (typeof opts.onResume === 'function') opts.onResume(loaded, expected, resumes);
+      await sleepMs(500);
+      const res = await fetchRange();
+      if (res === 'done') { finished = true; return { done: true }; }
+      if (!expected) {
+        const t = responseTotalBytes(res);
+        if (t > 0) {
+          expected = t;
+          if (typeof opts.onTotal === 'function') opts.onTotal(t);
+        }
+      }
+      reader = res.body ? res.body.getReader() : null;
+      if (!reader) { finished = true; return { done: true }; }
+    }
+  };
+
+  return {
+    getReader() { return { read: read, cancel: cancel }; },
+    get loaded() { return loaded; },
+    get total() { return expected; },
+    get resumes() { return resumes; },
+  };
+}
+
 export async function streamResumable(options) {
   const { firstResponse, signal, onChunk, onProgress, onResume, maxResume } = options || {};
   const baseUrl = String(options && options.url || '');
@@ -1567,7 +1668,15 @@ async function runFileTask(task, url, picked, tag, directUrl) {
     const options = { filename: task.filename, tag, signal: controller.signal };
     if (response.body) {
       if (tag) {
-        await pipeTaggedStream(response.body, options, writeChunk);
+        // 写标签的路径同样要断点续传：把响应流包成可续传读取器（按 Range 续到读满）。
+        const resumable = openResumableReader({
+          url: url,
+          firstResponse: response,
+          signal: controller.signal,
+          total: entry.total,
+          onTotal: (total2) => { if (total2 > 0) entry.total = total2; },
+        });
+        await pipeTaggedStream(resumable, options, writeChunk);
       } else {
         await streamResumable({
           url: url,
@@ -1917,14 +2026,22 @@ async function runFilesTask(task, picked, prepare) {
           const options = { filename: file.name, tag: file.tag, signal: controller.signal };
           if (response.body) {
             if (file.tag) {
-              await pipeTaggedStream(response.body, options, writeChunk);
+              const resumable = openResumableReader({
+                url: file.url,
+                firstResponse: response,
+                signal: controller.signal,
+                total: ui.total,
+                onTotal: (total2) => { if (total2 > 0) ui.total = total2; },
+              });
+              await pipeTaggedStream(resumable, options, writeChunk);
             } else {
-              const reader = response.body.getReader();
-              for (;;) {
-                const readOut = await readChunkSafe(reader); const { done, value } = readOut;
-                if (done) break;
-                await writeChunk(value);
-              }
+              await streamResumable({
+                url: file.url,
+                firstResponse: response,
+                signal: controller.signal,
+                total: ui.total,
+                onChunk: writeChunk,
+              });
             }
           } else {
             const buf = new Uint8Array(await response.arrayBuffer());
