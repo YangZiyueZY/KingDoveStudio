@@ -141,34 +141,56 @@ const VERIFY_LEVEL = 'lossless';
 const SONG_DETAIL_BATCH = 100;
 const URL_BATCH = 100;
 
-// 设备指纹（v6 P1）：模块级随机固定值，同一 Worker isolate 内保持不变，模拟真实 PC 客户端。
+// 设备指纹：模块级随机固定值，同一 Worker isolate 内保持不变，模拟真实 PC 客户端。
 // 旧的 deviceId:'pyncm!' 是第三方库特征，已被网易云风控重点识别，这里彻底去掉。
+// 注意：Workers 不允许在模块顶层生成随机数（deploy 校验 10021），因此**惰性初始化**（首次使用时生成）。
 const DEVICE_OS = 'pc';
 const DEVICE_APPVER = '8.9.70';
 const DEVICE_OSVER = '10.0.19045';
 const DEVICE_CHANNEL = 'netease';
 const DEVICE_WEVNSM = '1.0.0';
-const DEVICE_ID = randomToken(8); // 16 位 hex
-const NMTID = randomToken(16); // 32 位 hex
-const NTES_NUID = randomToken(16); // 32 位 hex
-// _ntes_nnid 的兼容写法：nuid + 毫秒时间戳（两个值用逗号分隔）。
-const NTES_NNID = `${NTES_NUID},${Date.now()}`;
-const WNMCID = randomToken(8); // 16 位 hex 会话 id
 
-// 请求默认附带的客户端 Cookie 字段（账号 Cookie 缺失时补齐；账号自带的值优先）。
-// 完整设备集：os / appver / osver / deviceId / NMTID / _ntes_nuid / _ntes_nnid / WNMCID / WEVNSM / channel。
-const BASE_COOKIE: Record<string, string> = {
-  os: DEVICE_OS,
-  appver: DEVICE_APPVER,
-  osver: DEVICE_OSVER,
-  deviceId: DEVICE_ID,
-  NMTID,
-  _ntes_nuid: NTES_NUID,
-  _ntes_nnid: NTES_NNID,
-  WNMCID,
-  WEVNSM: DEVICE_WEVNSM,
-  channel: DEVICE_CHANNEL,
-};
+interface NeteaseDeviceProfile {
+  deviceId: string;
+  nmtid: string;
+  ntesNuid: string;
+  ntesNnid: string;
+  wnmcid: string;
+}
+
+let deviceProfileCache: NeteaseDeviceProfile | null = null;
+
+function deviceProfile(): NeteaseDeviceProfile {
+  if (!deviceProfileCache) {
+    const nuid = randomToken(16); // 32 位 hex
+    deviceProfileCache = {
+      deviceId: randomToken(8), // 16 位 hex
+      nmtid: randomToken(16), // 32 位 hex
+      ntesNuid: nuid,
+      // _ntes_nnid 的兼容写法：nuid + 毫秒时间戳（逗号分隔）。
+      ntesNnid: `${nuid},${Date.now()}`,
+      wnmcid: randomToken(8), // 16 位 hex 会话 id
+    };
+  }
+  return deviceProfileCache;
+}
+
+/** 请求默认附带的客户端 Cookie 字段（账号 Cookie 缺失时补齐；账号自带的值优先）。 */
+function deviceCookie(): Record<string, string> {
+  const d = deviceProfile();
+  return {
+    os: DEVICE_OS,
+    appver: DEVICE_APPVER,
+    osver: DEVICE_OSVER,
+    deviceId: d.deviceId,
+    NMTID: d.nmtid,
+    _ntes_nuid: d.ntesNuid,
+    _ntes_nnid: d.ntesNnid,
+    WNMCID: d.wnmcid,
+    WEVNSM: DEVICE_WEVNSM,
+    channel: DEVICE_CHANNEL,
+  };
+}
 const TEXT_ENCODER = new TextEncoder();
 
 // ===== 通用工具 ===== //
@@ -182,19 +204,19 @@ function uuidLikeRequestId(): string {
 
 /** eapi 请求里的 header 字段（字符串形式的 JSON）。 */
 function eapiHeader(): string {
-  // appver / osver / deviceId 必须与 BASE_COOKIE 完全一致，否则 eapi 指纹与 Cookie 对不上。
+  // appver / osver / deviceId 必须与 deviceCookie() 完全一致，否则 eapi 指纹与 Cookie 对不上。
   return JSON.stringify({
     os: DEVICE_OS,
     appver: DEVICE_APPVER,
     osver: DEVICE_OSVER,
-    deviceId: DEVICE_ID,
+    deviceId: deviceProfile().deviceId,
     requestId: uuidLikeRequestId(),
   });
 }
 
 /** 账号 Cookie 与默认客户端字段合并后的请求 Cookie（只在出站请求里使用，绝不回传）。 */
 function buildRequestCookie(rawCookie: string): string {
-  const merged: Record<string, string> = { ...BASE_COOKIE, ...parseCookieString(rawCookie || '') };
+  const merged: Record<string, string> = { ...deviceCookie(), ...parseCookieString(rawCookie || '') };
   return cookieString(merged);
 }
 
