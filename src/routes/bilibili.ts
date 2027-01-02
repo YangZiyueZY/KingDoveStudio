@@ -146,6 +146,9 @@ async function dispatch(
       const kind = (error as { kind?: string }).kind;
       headers.set('x-biz-code', biliCode ? String(biliCode) : (headers.get('x-biz-code') || ''));
       if (kind) headers.set('x-error-kind', kind);
+      // 诊断：标出这次失败命中的 API 节点（relay 节点 id / direct / direct-fallback），便于排查节点或密钥问题。
+      const node = (error as { node?: string }).node;
+      if (node) headers.set('x-api-node', node);
       return new Response(response.body, { status: response.status, headers });
     }
     return response;

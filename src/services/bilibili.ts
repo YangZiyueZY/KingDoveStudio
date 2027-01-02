@@ -495,7 +495,8 @@ function nextRelayAfterNode(nodes: ApiNode[], nodeId: string): number {
  * - 网络异常 / 5xx → 内层最多 2 次尝试（指数退避 + 抖动）。
  */
 async function biliRawResponse(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? 5000;
+  // 中转链路（CF → EdgeOne → B 站）比直连慢，默认给 8s；直连兜底单独用更短的 directTimeoutMs。
+  const timeoutMs = options.timeoutMs ?? 8000;
   const maxAttempts = options.retry === false ? 1 : 2;
   const method = options.method === 'POST' ? 'POST' : 'GET';
   const body = method === 'POST' ? (options.body ?? '') : undefined;
@@ -530,6 +531,17 @@ async function biliRawResponse(env: Env, url: string, headers: Headers, options:
         if (nextIndex >= 0) {
           index = nextIndex;
           continue;
+        }
+        const fallbackDirect = responseNode(res) === 'direct-fallback';
+        if (fallbackDirect) {
+          // 中转节点全部失败（网络/超时/5xx）后回退直连，而 Cloudflare 直连被 B 站 412：根因通常是中转不可用或配置错误。
+          throw new BiliUpstreamError(-352, '中转线路不可用，已回退直连但被 B 站风控拦截，请检查后台「API 代理」节点地址与密钥', {
+            kind: 'risk',
+            code: 'bilibili_risk',
+            httpStatus: 412,
+            retryable: false,
+            node: 'direct-fallback',
+          });
         }
         throw new BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', {
           kind: 'risk',
