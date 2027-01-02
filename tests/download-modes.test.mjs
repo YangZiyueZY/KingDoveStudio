@@ -265,3 +265,37 @@ test('settings.js 下载模式持久化与事件派发（内存 localStorage）'
   assert.ok(events.some((e) => e.type === 'bs-settings-change' && e.detail && e.detail.downloadMode === 'native'));
   assert.ok(events.some((e) => e.type === 'bs-download-mode-change'));
 });
+
+test('streamResumable：首个响应提前结束 → 用 Range 续传补齐（大文件断流回归）', async () => {
+  installDomStubs();
+  const dl = await loadBrowserModule('public/assets/js/downloads.js');
+  const payload = new TextEncoder().encode('0123456789'.repeat(1000));
+  const total = payload.length;
+  const ranges = [];
+  globalThis.fetch = async (url, init) => {
+    const h = (init && init.headers) || {};
+    const range = h.Range || h.range || '';
+    ranges.push(range);
+    if (!range) {
+      // 模拟被掐断的首个响应：只给前 3000 字节就正常结束（无 content-length 可校验）
+      const stream = new ReadableStream({ start(c) { c.enqueue(payload.slice(0, 3000)); c.close(); } });
+      return new Response(stream, { status: 206, headers: { 'content-range': 'bytes 0-2999/' + total } });
+    }
+    const from = Number(/bytes=(\d+)-/.exec(range)[1]);
+    const stream = new ReadableStream({ start(c) { c.enqueue(payload.slice(from)); c.close(); } });
+    return new Response(stream, { status: 206, headers: { 'content-range': 'bytes ' + from + '-' + (total - 1) + '/' + total } });
+  };
+  const first = await globalThis.fetch('https://studio.sumuxi.cfd/api/proxy?u=x', {});
+  const chunks = [];
+  const res = await dl.streamResumable({
+    url: 'https://studio.sumuxi.cfd/api/proxy?u=x',
+    firstResponse: first,
+    total: 0,
+    onChunk: async (v) => { chunks.push(v); },
+  });
+  const joined = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+  assert.equal(joined.length, total, '续传后应拿到完整字节');
+  assert.equal(joined.toString(), Buffer.from(payload).toString());
+  assert.equal(res.loaded, total);
+  assert.ok(ranges.includes('bytes=3000-'), 'Range 头应带已读偏移：' + JSON.stringify(ranges));
+});

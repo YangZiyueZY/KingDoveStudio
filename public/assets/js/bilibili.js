@@ -7,7 +7,7 @@ import {
 } from './common.js';
 import {
   startFileTask, startTextFileTask, startZipTask, subscribeTasks,
-  triggerNativeDownload, openToolModeDialog, showNativeLimitPrompt,
+  triggerNativeDownload, openToolModeDialog, showNativeLimitPrompt, fetchResumableBlob,
 } from './downloads.js';
 import { addPackItem } from './pack.js';
 import { getDownloadMode, getToolKind, applyDownloadModeUI } from './settings.js';
@@ -1080,32 +1080,12 @@ export function initBilibili() {
   }
 
   async function fetchMediaBlob(url, onProgress) {
-    const res = await fetch(url, { credentials: 'same-origin' });
-    if (!res.ok) {
-      let detail = '';
-      try { detail = (await res.text()).slice(0, 120); } catch (error) { /* 忽略 */ }
-      throw new Error('下载音视频轨失败（HTTP ' + res.status + '）' + (detail ? '：' + detail : ''));
+    // 复用 downloads.js 的可续传读取：长连接被掐断时用 Range 续传，避免音视频轨被静默截断。
+    try {
+      return await fetchResumableBlob(url, { onProgress: onProgress });
+    } catch (error) {
+      throw new Error('下载音视频轨失败：' + (error && error.message ? error.message : String(error)));
     }
-    const total = Number(res.headers.get('content-length') || 0);
-    const type = res.headers.get('content-type') || 'application/octet-stream';
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      const chunks = [];
-      let loaded = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.length) {
-          chunks.push(value);
-          loaded += value.length;
-          if (typeof onProgress === 'function') onProgress(loaded, total);
-        }
-      }
-      return new Blob(chunks, { type });
-    }
-    const buf = await res.arrayBuffer();
-    if (typeof onProgress === 'function') onProgress(buf.byteLength, total);
-    return new Blob([buf], { type });
   }
 
   async function downloadMp4Remux(button) {

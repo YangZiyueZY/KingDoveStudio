@@ -649,3 +649,6 @@ export async function clientIpHash(request: Request): Promise<string>; // sha256
 
 - 审计 H1 的「公开业务接口全局限流 + 批量上限收敛 + Cloudflare WAF Rate Limiting」**尚未落地**：`MAX_URL_IDS` 仍是 500、`MAX_LYRIC_IDS` 仍是 200，`/api/netease/*` 与 `/api/bilibili/*` 目前只有出口侧保护（网易云 1.2s 自限速 + 风控退避 + KV 短缓存；B 站节点切换 + 熔断）。Worker 内限流目前只覆盖 `/api/visit` 与 `/api/img`。
 - M5（`__Host-` Cookie 前缀、GET 副作用改 POST / Origin 校验）、M6（relay nonce 重放保护）、M7（`names` / `filenames` 整体上限）与其余 L 项未做。
+
+
+- **断流检测与续传**：上游在 `content-length` / `content-range` 声明的字节数读完之前就结束时，`/api/proxy` 不再当作成功，而是以流错误结束（统计记 `stream_truncated`）；前端对同一签名链接用 `Range: bytes=<已读>-` 续传直到读满，若多次续传仍不完整则明确报 `stream_incomplete`，绝不静默产出截断文件。

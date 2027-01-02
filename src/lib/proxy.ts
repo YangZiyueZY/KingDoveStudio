@@ -272,6 +272,20 @@ export async function proxyFetch(
     return new Response(null, { status: upstream.status, headers: out });
   }
 
+  // 期望的响应体字节数（用于检测「上游提前断流」）：优先 content-length，其次 content-range 的区间长度。
+  // 上游带 content-encoding 时长度不可信（我们会删掉 content-length），此时不校验。
+  let expectedBytes = 0;
+  if (!upstream.headers.get('content-encoding')) {
+    const cl = Number(upstream.headers.get('content-length') || 0);
+    if (Number.isFinite(cl) && cl > 0) expectedBytes = cl;
+    else {
+      const cr = /^bytes\s+(\d+)-(\d+)\/(?:\d+|\*)$/i.exec(String(upstream.headers.get('content-range') || '').trim());
+      if (cr) {
+        const len = Number(cr[2]) - Number(cr[1]) + 1;
+        if (Number.isFinite(len) && len > 0) expectedBytes = len;
+      }
+    }
+  }
   // 流式读取直到上游真正结束才记成功；中断或客户端取消分别记失败，避免 content-length 提前记 ok。
   const reader = upstream.body.getReader();
   const kindLabel = target.kind || 'file';
@@ -295,6 +309,12 @@ export async function proxyFetch(
       try {
         const { done, value } = await reader.read();
         if (done) {
+          // 上游提前结束（常见于 CDN / 长连接被中间层掐断）：不应静默当成功，否则客户端会拿到截断文件。
+          if (expectedBytes > 0 && bytesSent < expectedBytes) {
+            markDone(false, 'stream_truncated');
+            controller.error(new Error('upstream stream truncated'));
+            return;
+          }
           markDone(true, '');
           controller.close();
           return;

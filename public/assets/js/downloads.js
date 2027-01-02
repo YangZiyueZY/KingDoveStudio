@@ -358,6 +358,11 @@ async function readResponseBlob(response, onProgress) {
         if (typeof onProgress === 'function') onProgress(loaded, total);
       }
     }
+    if (total > 0 && loaded < total) {
+      throw createDownloadError('下载不完整：只收到 ' + loaded + ' / ' + total + ' 字节，请重试', {
+        phase: 'stream-body', code: 'stream_incomplete',
+      });
+    }
     return new Blob(chunks, { type });
   }
   let rawBuf;
@@ -1350,6 +1355,107 @@ async function readChunkSafe(reader) {
   }
 }
 
+function sleepMs(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+// 可续传的流读取：代理/网络在长连接上被中途掐断（响应没有 content-length 可校验）时，
+// 用 Range: bytes=<已读>- 续传同一个 URL，直到读满 total（最多 maxResume 次）。
+// firstResponse 是已经拿到的首个成功响应；onChunk 负责消费每个字节块。
+export async function streamResumable(options) {
+  const { firstResponse, signal, onChunk, onProgress, onResume, maxResume } = options || {};
+  const baseUrl = String(options && options.url || '');
+  const limit = Number(maxResume) > 0 ? Number(maxResume) : 40;
+  let loaded = 0;
+  let expected = Number(options && options.total) > 0 ? Number(options.total) : 0;
+  let response = firstResponse || null;
+  let resumes = 0;
+  for (;;) {
+    if (!response) {
+      const resumeUrl = withOpQuery(baseUrl, getActiveOperationId());
+      let res;
+      try {
+        res = await fetch(resumeUrl, { credentials: 'same-origin', headers: { Range: 'bytes=' + loaded + '-' }, signal: signal });
+      } catch (error) {
+        if (signal && signal.aborted) throw abortError();
+        throw createDownloadError('续传请求失败（已下载 ' + loaded + ' 字节）：' + (error && error.message ? error.message : 'NetworkError'), {
+          name: (error && error.name) || 'TypeError', code: 'network', phase: 'fetch-network', cause: error,
+        });
+      }
+      if (res.status === 416) return { loaded: loaded, total: expected };
+      if (!res.ok) throw await httpDownloadError(res, '续传');
+      response = res;
+    }
+    if (!expected) {
+      const t = responseTotalBytes(response);
+      if (t > 0) {
+        expected = t;
+        if (typeof options.onTotal === 'function') options.onTotal(t);
+      }
+    }
+    if (response.body) {
+      const reader = response.body.getReader();
+      for (;;) {
+        let out;
+        try {
+          out = await reader.read();
+        } catch (error) {
+          if (signal && signal.aborted) throw abortError();
+          break; // 断流：交给下面的续传逻辑
+        }
+        if (out.done) break;
+        const value = out.value;
+        if (value && value.length) {
+          await onChunk(value);
+          loaded += value.length;
+          if (typeof onProgress === 'function') onProgress(loaded, expected);
+        }
+      }
+    } else {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.length) {
+        await onChunk(buf);
+        loaded += buf.length;
+        if (typeof onProgress === 'function') onProgress(loaded, expected);
+      }
+    }
+    response = null;
+    if (expected <= 0) return { loaded: loaded, total: 0 }; // 大小未知：以流结束为准
+    if (loaded >= expected) return { loaded: loaded, total: expected };
+    resumes += 1;
+    if (resumes > limit) {
+      throw createDownloadError('下载多次中断仍未读完整（已读 ' + loaded + ' / ' + expected + ' 字节），请稍后重试', {
+        phase: 'stream-body', code: 'stream_incomplete',
+      });
+    }
+    if (typeof onResume === 'function') onResume(loaded, expected, resumes);
+    await sleepMs(500);
+  }
+}
+
+// 带续传的整段下载（返回 Blob）：供“浏览器内重封装 MP4”等一次性读取场景复用。
+export async function fetchResumableBlob(url, options) {
+  const opts = options || {};
+  const res = await fetch(url, { credentials: 'same-origin', signal: opts.signal });
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.text()).slice(0, 120); } catch (error) { /* 忽略 */ }
+    throw new Error('下载失败（HTTP ' + res.status + '）' + (detail ? '：' + detail : ''));
+  }
+  const type = res.headers.get('content-type') || 'application/octet-stream';
+  const chunks = [];
+  await streamResumable({
+    url: url,
+    firstResponse: res,
+    signal: opts.signal,
+    total: responseTotalBytes(res),
+    onChunk: async (value) => { chunks.push(value); },
+    onProgress: opts.onProgress,
+  });
+  return new Blob(chunks, { type: type });
+}
+
+
 async function closeSinkSafe(sink) {
   try {
     await sink.close();
@@ -1419,12 +1525,14 @@ async function runFileTask(task, url, picked, tag, directUrl) {
       if (tag) {
         await pipeTaggedStream(response.body, options, writeChunk);
       } else {
-        const reader = response.body.getReader();
-        for (;;) {
-          const out = await readChunkSafe(reader);
-          if (out.done) break;
-          await writeChunk(out.value);
-        }
+        await streamResumable({
+          url: url,
+          firstResponse: response,
+          signal: controller.signal,
+          total: entry.total,
+          onChunk: writeChunk,
+          onTotal: (total2) => { if (total2 > 0) entry.total = total2; },
+        });
       }
     } else {
       const buf = new Uint8Array(await response.arrayBuffer());
@@ -1437,6 +1545,11 @@ async function runFileTask(task, url, picked, tag, directUrl) {
       }
     }
     if (task._cancel) throw abortError();
+    if (entry.total > 0 && entry.loaded < entry.total) {
+      throw createDownloadError('下载不完整：只收到 ' + entry.loaded + ' / ' + entry.total + ' 字节，请重试', {
+        phase: 'stream-body', code: 'stream_incomplete',
+      });
+    }
     await closeSinkSafe(sink);
     if (!entry.total || entry.loaded > entry.total) entry.total = entry.loaded;
     entry.loaded = entry.total;
@@ -1790,6 +1903,11 @@ async function runFilesTask(task, picked, prepare) {
           }
         }
         if (task._cancel) throw abortError();
+        if (ui.total > 0 && ui.loaded < ui.total) {
+          throw createDownloadError('下载不完整：只收到 ' + ui.loaded + ' / ' + ui.total + ' 字节，请重试', {
+            phase: 'stream-body', code: 'stream_incomplete',
+          });
+        }
         await sink.close();
         if (!ui.total || ui.loaded > ui.total) ui.total = ui.loaded;
         ui.loaded = ui.total;
@@ -1941,12 +2059,14 @@ async function runZipTask(task, picked, prepare) {
             if (!ui.total) ui.total = buf.length;
             ui.status = 'done';
           } else {
-            const reader = response.body.getReader();
-            for (;;) {
-              const readOut = await readChunkSafe(reader); const { done: end, value } = readOut;
-              if (end) break;
-              if (task._cancel) throw abortError();
-              if (value && value.length) {
+            // 长连接可能被边缘/网络在中途掐断（响应无 content-length 可校验）→ 用 Range 续传到读满。
+            await streamResumable({
+              url: url,
+              firstResponse: response,
+              signal: controller.signal,
+              total: ui.total,
+              onChunk: async (value) => {
+                if (task._cancel) throw abortError();
                 pass.push(value, false);
                 ui.loaded += value.length;
                 recompute(task);
@@ -1955,8 +2075,10 @@ async function runZipTask(task, picked, prepare) {
                 await writeChain;
                 if (zipErr) throw zipErr;
                 if (task._cancel) throw abortError();
-              }
-            }
+              },
+              onTotal: (total2) => { if (total2 > 0) ui.total = total2; },
+              onResume: (loaded2, total2) => { if (total2 > 0) ui.total = total2; emitSoon(); },
+            });
             pass.push(new Uint8Array(0), true);
             ui.status = 'done';
             if (!ui.total) ui.total = ui.loaded;
