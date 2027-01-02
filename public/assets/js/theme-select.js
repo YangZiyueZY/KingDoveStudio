@@ -5,7 +5,6 @@ let menu = null;
 let openState = null;
 let globalsBound = false;
 let suppressClickUntil = 0;
-const pointerOpenedAt = new WeakMap();
 
 function ensureMenu() {
   if (menu) return menu;
@@ -24,6 +23,13 @@ function bindGlobal() {
   document.addEventListener('pointerdown', (event) => {
     if (!openState) return;
     if (menu.contains(event.target) || event.target === openState.select) return;
+    // 命中 select 区域（或它的父容器 / 关联 label）时不在这里关闭：交给点击逻辑做开/关切换，
+    // 否则「菜单打开时再点一次下拉框」会先关后开，看起来像关不掉。
+    if (pointHitsSelect(openState.select, event)) return;
+    const host = openState.select.parentElement;
+    if (host && event.target && host.contains(event.target)) return;
+    const label = event.target && event.target.closest ? event.target.closest('label[for]') : null;
+    if (label && openState.select.id && label.getAttribute('for') === openState.select.id) return;
     closeMenu(false);
   }, true);
   window.addEventListener('resize', () => { if (openState) closeMenu(false); });
@@ -216,6 +222,62 @@ function onKeyDown(event) {
   else if (key === 'Tab') { closeMenu(false); }
 }
 
+// 指针落点是否落在 select 的矩形内：select 自身已 pointer-events:none，点击实际命中父元素。
+function pointHitsSelect(select, event) {
+  if (!event || typeof event.clientX !== 'number' || typeof event.clientY !== 'number') return false;
+  const rect = select.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  return event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+}
+
+function toggleFromPointer(select) {
+  if (!select || select.disabled) return;
+  try { select.focus({ preventScroll: true }); } catch (error) { select.focus(); }
+  if (openState && openState.select === select) {
+    closeMenu(false);
+    suppressClickUntil = performance.now() + 500;
+  } else {
+    openMenu(select, 'selected');
+  }
+}
+
+// 移动端（Android Chrome / 国产内核）只拦 pointerdown、mousedown、click 的默认行为拦不住系统原生选择器：
+// 触摸时系统菜单照样弹出，与主题菜单同时出现。所以原生 select 只保留「值 + 键盘」职责
+// （CSS：pointer-events: none），指针交互改由父元素上的命中测试接管；<label for> 与包裹用的 <label>
+// 会把点击转发给 select 并唤出系统选择器，这里一并拦下并打开主题菜单。
+function bindHitArea(select) {
+  if (select.dataset.efHit === '1') return;
+  const host = select.parentElement;
+  if (!host) return;
+  select.dataset.efHit = '1';
+  host.classList.add('ef-select-host');
+  host.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target === select) return;
+    if (target && target !== host && target.closest && target.closest('button, a, input, textarea, select, [role="button"]')) return;
+    const inLabel = host.tagName === 'LABEL';
+    if (!pointHitsSelect(select, event) && !inLabel) return;
+    event.preventDefault();
+    toggleFromPointer(select);
+  }, true);
+  // <label for="id"> 形式的外部标签：点击同样会激活原生 select。
+  const id = select.id;
+  if (id) {
+    const labels = document.querySelectorAll('label[for="' + id.replace(/"/g, '') + '"]');
+    for (let i = 0; i < labels.length; i += 1) {
+      const label = labels[i];
+      if (label.dataset.efHit === '1') continue;
+      label.dataset.efHit = '1';
+      label.classList.add('ef-select-host');
+      label.addEventListener('click', (event) => {
+        event.preventDefault();
+        toggleFromPointer(select);
+      }, true);
+    }
+  }
+}
+
 function enhanceSelect(select) {
   if (!(select instanceof HTMLSelectElement) || select.multiple || select.size > 1) return;
   if (select.dataset.efSelect === '1') return;
@@ -225,26 +287,15 @@ function enhanceSelect(select) {
   select.setAttribute('aria-controls', MENU_ID);
   select.setAttribute('aria-expanded', 'false');
   ensureMenu();
+  bindHitArea(select);
+  // 键盘（Tab 聚焦后用方向键 / 回车 / 空格）仍然直接作用于原生 select。
+  select.addEventListener('keydown', onKeyDown);
+  // 兜底：万一某个内核不给表单控件应用 pointer-events:none，仍拦住系统选择器并打开主题菜单。
   select.addEventListener('pointerdown', (event) => {
     if (select.disabled) return;
     if (event.button !== undefined && event.button !== 0) return;
     event.preventDefault();
-    pointerOpenedAt.set(select, performance.now());
-    try { select.focus({ preventScroll: true }); } catch (error) { select.focus(); }
-    if (openState && openState.select === select) {
-      closeMenu(false);
-      suppressClickUntil = performance.now() + 500;
-    } else {
-      openMenu(select, 'selected');
-    }
-  });
-  select.addEventListener('mousedown', (event) => {
-    if (select.disabled) return;
-    if (event.button !== undefined && event.button !== 0) return;
-    event.preventDefault();
-    if (performance.now() - (pointerOpenedAt.get(select) || 0) < 500) return;
-    if (openState && openState.select === select) closeMenu(false);
-    else openMenu(select, 'selected');
+    toggleFromPointer(select);
   });
   select.addEventListener('click', (event) => {
     if (select.disabled) { event.preventDefault(); return; }
@@ -254,7 +305,6 @@ function enhanceSelect(select) {
     try { select.focus({ preventScroll: true }); } catch (error) { select.focus(); }
     openMenu(select, 'selected');
   });
-  select.addEventListener('keydown', onKeyDown);
 }
 
 export function enhanceSelects(root = document) {

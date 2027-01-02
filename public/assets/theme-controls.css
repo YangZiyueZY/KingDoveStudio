@@ -35,6 +35,16 @@ select.ef-select,
     color 0.12s;
 }
 
+/* 原生 select 只负责值与键盘（Tab / 方向键）：指针事件交给父元素的命中测试（见 theme-select.js）。
+   否则部分移动端浏览器（Android Chrome / 国产内核）触摸时仍会弹出系统原生选择器，
+   与主题菜单同时出现。 */
+select.ef-select { pointer-events: none; }
+
+/* 命中区域（select 的父容器 / 关联 label）与 :hover 视觉由它们代管 */
+.ef-select-host { cursor: pointer; }
+.ef-select-host:hover > select.ef-select:not(:disabled),
+.ef-select-host:hover select.ef-select:not(:disabled) { background-color: var(--ef-chip); }
+
 select.ef-select::-ms-expand { display: none; }
 
 select.ef-select:hover:not(:disabled) {

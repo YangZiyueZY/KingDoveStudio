@@ -1,7 +1,7 @@
 import type { Env } from '../env';
 import { json, fail } from '../lib/http';
 
-const DIAG_VERSION = '2.1.2';
+const DIAG_VERSION = '2.1.3';
 
 /** 公开轻量诊断辅助：GET /api/diag/edge 返回机房/国家/服务端时间（不泄露 IP），GET /api/diag/ping 返回 204。 */
 export async function handleDiagRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response | null> {
