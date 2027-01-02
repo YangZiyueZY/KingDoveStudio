@@ -10,6 +10,11 @@ export interface ProxyTarget {
   download?: boolean;
   /** 备用上游地址（同一文件的其它 CDN 节点），主地址失败时由 /api/proxy 依次尝试。 */
   backups?: string[];
+  /**
+   * 'tv'：B 站 TV 端（去水印）DASH 直链。缺省为 Web 代理，
+   * 仅 TV 目标的签名载荷追加第 8 段 |tv，代理请求改用 TV UA 且不带 Referer。
+   */
+  src?: 'tv';
 }
 
 export function proxySecret(env: Env): string {
@@ -27,10 +32,14 @@ export async function signProxyUrl(env: Env, target: ProxyTarget): Promise<strin
     .filter((item) => typeof item === 'string' && /^https?:\/\//i.test(item))
     .slice(0, 3);
   const bk = backups.length ? base64UrlEncode(JSON.stringify(backups)) : '';
-  const payload = [u, String(exp), dl, fn, target.kind, target.service, bk].join('|');
+  const segments = [u, String(exp), dl, fn, target.kind, target.service, bk];
+  // TV 目标在 7 段载荷末尾追加第 8 段 |tv；Web 目标仍为老 7 段，签名逐字节不变。
+  if (target.src === 'tv') segments.push('tv');
+  const payload = segments.join('|');
   const sig = await hmacSha256Hex(proxySecret(env), payload);
   const query = new URLSearchParams({ u, exp: String(exp), dl, fn, kind: target.kind, svc: target.service, sig });
   if (bk) query.set('bk', bk);
+  if (target.src === 'tv') query.set('src', 'tv');
   return `/api/proxy?${query.toString()}`;
 }
 
@@ -51,6 +60,7 @@ export async function verifyProxyUrl(env: Env, url: URL): Promise<{
   filename: string;
   download: boolean;
   backups: string[];
+  src: 'tv' | undefined;
 } | null> {
   const u = url.searchParams.get('u') || '';
   const expText = url.searchParams.get('exp') || '';
@@ -63,8 +73,14 @@ export async function verifyProxyUrl(env: Env, url: URL): Promise<{
   const exp = Number(expText);
   if (!u || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return null;
   if (svc !== 'netease' && svc !== 'bilibili') return null;
-  const expected = await hmacSha256Hex(proxySecret(env), [u, expText, dl, fn, kind, svc, bk].join('|'));
-  if (!timingSafeEqual(sig, expected)) return null;
+  const payload = [u, expText, dl, fn, kind, svc, bk].join('|');
+  const expected = await hmacSha256Hex(proxySecret(env), payload);
+  const expectedTv = await hmacSha256Hex(proxySecret(env), `${payload}|tv`);
+  // 先认 8 段（TV），再认老 7 段（Web）；src 只由签名决定，不信任 query 里的 src 参数，
+  // 所以给老 7 段链接手加 &src=tv 只按 Web 处理（不会切到 TV 分支）。
+  let src: 'tv' | undefined;
+  if (timingSafeEqual(sig, expectedTv)) src = 'tv';
+  else if (!timingSafeEqual(sig, expected)) return null;
   let targetUrl = '';
   try {
     targetUrl = new TextDecoder().decode(base64UrlDecode(u));
@@ -85,5 +101,5 @@ export async function verifyProxyUrl(env: Env, url: URL): Promise<{
       return null;
     }
   }
-  return { url: targetUrl, service: svc, kind, filename: fn, download: dl === '1', backups };
+  return { url: targetUrl, service: svc, kind, filename: fn, download: dl === '1', backups, src };
 }

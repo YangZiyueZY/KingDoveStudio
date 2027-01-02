@@ -1,14 +1,14 @@
 # KingDove Studio 接口契约（团队协作基准）
 
-KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`）；网易云下载另有 302 直连入口（`/api/dl`）优先、失败回退 `/api/proxy`；B 站媒体下载默认走本站 `/api/proxy`，配置「B 站下载代理接口」后可改由独立 Worker 子项目（`bili-proxy/`）代理，未配置或失败时回退本站，合集由浏览器打包 ZIP。
+KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态前端（Workers Assets） + JSON API + KV 账号库 + 一个 SQLite Durable Object 做用量统计。没有服务器本地文件，所有「下载」要么走浏览器直链，要么走 Worker 流式转发（`/api/proxy`）；网易云下载另有 302 直连入口（`/api/dl`）优先、失败回退 `/api/proxy`；B 站媒体下载默认走本站 `/api/proxy`，合集由浏览器打包 ZIP。
 
 ## 目录与分工（写作用域）
 
 | 范围 | 文件 |
 | --- | --- |
-| 负责人（lead） | `src/index.ts` `src/env.ts` `src/types.ts` `src/store.ts` `src/auth.ts` `src/stats.ts` `src/lib/*` `src/routes/proxy.ts` `src/routes/internal.ts` `docs/*` `README.md` `wrangler.jsonc` `package.json` |
+| 负责人（lead） | `src/index.ts` `src/env.ts` `src/types.ts` `src/store.ts` `src/auth.ts` `src/stats.ts` `src/lib/*` `src/routes/proxy.ts` `docs/*` `README.md` `wrangler.jsonc` `package.json` |
 | NetEase 后端 | `src/services/netease.ts` `src/routes/netease.ts` |
-| Bilibili 后端 | `src/services/bilibili.ts` `src/routes/bilibili.ts` `src/lib/bili-proxy.ts` `bili-proxy/` |
+| Bilibili 后端 | `src/services/bilibili.ts` `src/routes/bilibili.ts` |
 | 管理后端 | `src/durable/stats.ts` `src/routes/admin.ts` |
 | 主工作台前端 | `public/index.html` `public/assets/app.css` `public/assets/js/*`（不动 `admin*` 与 `vendor/`） |
 | 管理后台前端 | `public/admin.html` `public/assets/admin.css` `public/assets/js/admin.js` |
@@ -28,10 +28,9 @@ KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态
 - 密钥从 `env` 读取，绝不硬编码、绝不写入日志或返回给浏览器。
 - 每个公开 API 处理完成后调用 `recordStat(env, ctx, { service, action, ok, ms, bytes?, detail? })`（`src/stats.ts`）。`service` 取 `'netease'` / `'bilibili'`；失败也算一次，`ok:false`。`ms` 用 `Date.now() - started`。
 - 下载/流代理由 `src/routes/proxy.ts` 统计（`action: 'download' | 'stream'`）；网易云 302 直连由 `src/routes/dl.ts` 在发出 302 时记 `action: 'redirect'`、`bytes: 0`（仅 GET 成功时），业务路由不用重复记 bytes。
-- 独立 B 站下载代理的代理请求由子项目处理；若子项目配置 `STATS_URL`，会回传 `POST /api/internal/bili-proxy/stat`，由 `src/routes/internal.ts` 记入同一 Stats（`service:'bilibili'`）。
 - 公开业务路由始终使用「默认启用账号」的 Cookie：`const cookie = await getDefaultCookie(env, 'netease')`（`src/store.ts`）。没有账号也要返回清晰错误（例如 `fail('尚未配置网易云账号，请到管理后台添加', 503, 'no_account')`），游客可用的接口（B 站搜索/解析/低清）无 Cookie 也能继续。
 - 编解码用 `src/lib/crypto.ts`：`md5Hex`、`aesEcbEncrypt`、`toHex`、`hmacSha256Hex`、`base64UrlEncode/Decode`。
-- 代理链接（下载）必须用 `signProxyUrl`（`src/lib/sign.ts`）；B 站目标经 `signBiliProxyTargets`（`src/lib/bili-proxy.ts`）在配置了独立代理时由子项目 `/api/issue` 签发，未配置 / 失败时回退 `signProxyUrl`。不要把未签名的上游 URL 暴露成下载入口。下载直连入口 `/api/dl` 复用同一签名 query，由 `directUrlFromProxyUrl(proxyUrl)` 从签名代理链接派生（`/api/proxy?` → `/api/dl?`），不额外暴露未签名 URL。
+- 代理链接（下载）必须用 `signProxyUrl`（`src/lib/sign.ts`）。不要把未签名的上游 URL 暴露成下载入口。下载直连入口 `/api/dl` 复用同一签名 query，由 `directUrlFromProxyUrl(proxyUrl)` 从签名代理链接派生（`/api/proxy?` → `/api/dl?`），不额外暴露未签名 URL。
 - 类型可用 `src/types.ts` 的 `NeteaseLevel`、`NETEASE_LEVELS`、`BILI_QUALITY_LABELS`、`BILI_QUALITY_SHORT`。
 
 ## NetEase 后端（`src/services/netease.ts` + `src/routes/netease.ts`）
@@ -107,18 +106,7 @@ export function parseNeteaseSource(source: string, kind?: 'song'|'playlist'|'alb
 7. 不返回 CORS 头、不读写 Cookie、不打印 token。
 
 `/api/proxy` 与 `/api/img` 的行为不变；直连只影响网易云下载（单文件下载与 ZIP 打包的音频条目），试听/播放与 B 站仍走 `/api/proxy`。
-`/api/proxy` 与 `/api/img` 的行为不变；直连只影响网易云下载（单文件下载与 ZIP 打包的音频条目），试听/播放仍走本站 `/api/proxy`；B 站媒体下载默认走本站 `/api/proxy`，配置独立代理后改走子项目 `/api/proxy`（见下节）。
-
-### 独立 B 站下载代理（`bili-proxy/`，可选）
-
-`src/lib/bili-proxy.ts` 负责连接独立部署的 B 站下载代理 Worker（源码 `bili-proxy/`）：
-
-- `signBiliProxyTargets(env, proxyBase, targets)`：`settings.bilibili.proxyUrl` 非空时，调用 `POST ${proxyBase}/api/issue`（请求头 `x-bili-proxy-ts` / `x-bili-proxy-sig`，签名 `HMAC-SHA256(secret, ts + "\n" + 原始请求体)`，`secret` 取 `BILI_PROXY_SECRET || PROXY_SECRET || SESSION_SECRET || ADMIN_PASSWORD`）批量换取 2 小时有效的 `/api/proxy?...` 链接；未配置、响应异常或数量不匹配时逐项回退 `signProxyUrl(env, { …target, service: 'bilibili' })`（本站 `/api/proxy`）。
-- 返回的 `proxyUrl` 可能是绝对地址（指向子项目 Worker）或相对 `/api/proxy?...`；前端按 URL 使用，不依赖相对路径。
-- 管理接口写入 `settings.bilibili.proxyUrl`（见下方管理后端），只允许 http(s)、≤300 字、无 userinfo/query/hash，保存时去掉末尾斜杠；路径只接受 Worker 根地址，粘贴 `/api/proxy` 或 `/api/issue` 结尾的完整接口地址时会还原为根地址。
-- 子项目 API：`GET /api/health`；`POST /api/issue`（HMAC）；`GET/HEAD /api/proxy?...`（验签 + B 站 CDN 白名单 + Range + CORS）。子项目代理响应带 `Access-Control-Allow-Origin: *` 并暴露 `Content-Length` / `Content-Range` / `Content-Disposition` 等头，供跨域 fetch（ZIP、重封装、下载进度）读取。
-- 可选用量回传：子项目若配置 `STATS_URL`，每次代理结束向 `POST /api/internal/bili-proxy/stat` 发送 `{ action:'download'|'stream', ok, ms, bytes, detail }`（同样 HMAC 认证）；主项目校验后调用 `recordStat(env, ctx, { service:'bilibili', ... })`。未配置则外部代理流量不计入主项目统计。
-- 详细部署与请求/响应示例见 [`bili-proxy/README.md`](../bili-proxy/README.md)。
+`/api/proxy` 与 `/api/img` 的行为不变；直连只影响网易云下载（单文件下载与 ZIP 打包的音频条目），试听/播放与 B 站媒体下载仍走本站 `/api/proxy`。
 
 ## Bilibili 后端（`src/services/bilibili.ts` + `src/routes/bilibili.ts`）
 
@@ -155,14 +143,15 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 | 方法 | 路径 | 参数 | 成功 `data` |
 | --- | --- | --- | --- |
 | POST | `/api/bilibili/resolve` | body `{ source }` | 归一化详情（`kind` 区分） |
-| GET | `/api/bilibili/playinfo` | query `bvid,cid,qn,kind,ep_id,format=dash|mp4,title?` | playinfo 结构 + 每个 stream 的 `proxyUrl` 与 `qualityShort`；durl 每项也有 `proxyUrl` |
+| GET | `/api/bilibili/playinfo` | query `bvid,cid,qn,kind,ep_id,format=dash|mp4,title?,channel=web|tv,aid?` | playinfo 结构 + 每个 stream 的 `proxyUrl` 与 `qualityShort`；durl 每项也有 `proxyUrl`。`channel=tv` 为「去水印解析」（见文末「去水印解析」一节） |
 | GET | `/api/bilibili/search` | query `keyword,type=video|bangumi|pgc,page,order?,duration?` | `{page,pages,total,items}` |
 | GET | `/api/bilibili/collections` | query `kind=...` 及其参数 | 对应归一化结果 |
-| GET | `/api/bilibili/subtitles` | query `aid,cid,bvid?` | `{needLogin,loggedIn,items:[{id,lan,lanDoc,type,aiStatus,url,proxyUrl}]}`；`proxyUrl` 经 `signBiliProxyTargets` 签发（`kind:'file', filename:<lan>.json`），格式与 playinfo 相同 |
+| GET | `/api/bilibili/subtitles` | query `aid,cid,bvid?` | `{needLogin,loggedIn,items:[{id,lan,lanDoc,type,aiStatus,url,proxyUrl}]}`；`proxyUrl` 经 `signProxyUrl` 签发（`kind:'file', filename:<lan>.json`），格式与 playinfo 相同 |
 | GET | `/api/bilibili/danmaku` | query `cid` | `{ xml:string }` |
 
-- `playinfo` 与 `subtitles` 的 `proxyUrl` 统一经 `signBiliProxyTargets(env, settings.bilibili.proxyUrl, targets)` 生成：配置了「B 站下载代理接口」时为子项目 `proxyUrl`，否则为本站 `/api/proxy?...`；每个目标都会附带 `backups`（最多 3 个）。
+- `playinfo` 与 `subtitles` 的 `proxyUrl` 统一经 `signProxyUrl(env, { ...target, service: 'bilibili' })` 生成本站 `/api/proxy?...`；每个目标都会附带 `backups`（最多 3 个）。
 - `title` query 只用于文件名，必须 `sanitizeFilename`。`qn` 默认取 `getSettings(env).bilibili.defaultQn`（缺省 80）。
+- `channel` 缺省 `web`（老链路逐字不变）；只有显式 `channel=tv` 才走「去水印解析」，见文末「去水印解析（TV 源）」。
 - 注意：B 站 `search` 返回的 `type` 映射（`video`→`video`，`bangumi`→`media_bangumi`，`pgc`→`media_ft`）与原项目一致。
 
 ## 管理后端（`src/durable/stats.ts` + `src/routes/admin.ts`）
@@ -207,15 +196,14 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 - `DELETE /api/admin/accounts/:service/:id` → `deleteAccount`；`ok({id})` 或 404。
 
 扫码登录：
-- `POST /api/admin/qr/:service/create` → 网易云：`createNeteaseQr(env)` + `renderQrSvg(url)`；B 站：`createBiliQr(env)`（已带 `qrSvg`）。返回 `ok({ key, url, qrSvg, expiresIn: 200 })`。
-- `GET /api/admin/qr/:service/poll?key=` → 调对应 `pollNeteaseQr` / `pollBiliQr`。成功时（网易云拿到 `cookie`；B 站拿到 `cookie` + `profile`）保存账号：网易云用 `getNeteaseProfile` 拿资料 + `upsertAccount`；B 站直接 `upsertAccount(..., profile)`；随后返回 `ok({ state:'success', message, account })`。未成功返回 `ok({ state, message })`。**绝不返回 cookie**。
+- `POST /api/admin/qr/:service/create` → 网易云：`createNeteaseQr(env)` + `renderQrSvg(url)`；B 站：`createBiliQr(env)`（已带 `qrSvg`）。返回 `ok({ key, url, qrSvg, expiresIn: 200 })`。B 站支持 `?mode=tv|web`，**缺省 `tv`**（TV 端双登二维码，`expiresIn: 180`，多返回 `mode:'tv'`），见文末「去水印解析（TV 源）」。
+- `GET /api/admin/qr/:service/poll?key=`（B 站可加 `&mode=tv|web`，缺省 `tv`）→ 调对应 `pollNeteaseQr` / `pollBiliQr` / `pollBiliTvQr`。成功时（网易云拿到 `cookie`；B 站拿到 `cookie` + `profile`）保存账号：网易云用 `getNeteaseProfile` 拿资料 + `upsertAccount`；B 站直接 `upsertAccount(..., profile)`；随后返回 `ok({ state:'success', message, account })`。未成功返回 `ok({ state, message })`。**绝不返回 cookie**。
 
 用量与设置：
 - `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`；`snapshot` 现已包含 `visitors`（见上文 DO 契约与文末「访客活跃统计」）。
 - `GET /api/admin/settings` → `ok(await getSettings(env))`，包含 `announcement: { title, content, active, updatedAt }`。
-- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string, direct?:boolean }, bilibili?: { enabled?:boolean, defaultQn?:number, proxyUrl?:string }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`direct` 必须为布尔值，`defaultQn` 必须为正整数；`proxyUrl` 为空或 http(s) URL、≤300 字、无 userinfo/query/hash，保存时去掉末尾斜杠；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`（含 `netease.direct`、`bilibili.proxyUrl`）。公告内容/状态变化时 `updatedAt` 递增，记录最后更新时间（工作台每次进入都会显示当前生效公告）。
-- `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`），以及 `services.netease: { enabled, defaultLevel, direct }`、`services.bilibili: { enabled, defaultQn }`。
-- `POST /api/internal/bili-proxy/stat`：独立 B 站下载代理的用量回传，要求请求头 `x-bili-proxy-ts` / `x-bili-proxy-sig`（`HMAC-SHA256(secret, ts + "\n" + 原始请求体)`，`secret` 同 `signBiliProxyTargets`，±5 分钟时间戳），body `{ action:'download'|'stream', ok:boolean, ms:number, bytes:number, detail?:string }`；校验后 `recordStat` 记 `service:'bilibili'`，返回 `ok({ recorded:true })`。未配置密钥 503，验签失败 401。
+- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string, direct?:boolean }, bilibili?: { enabled?:boolean, defaultQn?:number, proxyUrl?:string, biliDirect?:boolean, unwatermark?:boolean, homeNode?:{enabled?:boolean} }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`direct` 必须为布尔值，`defaultQn` 必须为正整数；`proxyUrl` 为空或 http(s) URL、≤300 字、无 userinfo/query/hash，保存时去掉末尾斜杠；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`（含 `netease.direct`、`bilibili.proxyUrl`）。公告内容/状态变化时 `updatedAt` 递增，记录最后更新时间（工作台每次进入都会显示当前生效公告）。
+- `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`），以及 `services.netease: { enabled, defaultLevel, direct }`、`services.bilibili: { enabled, defaultQn, biliDirect, unwatermark }`（`unwatermark = settings.bilibili.unwatermark !== false`，缺省 `true`）。
 
 ## 前端约定（主工作台 + 管理后台）
 
@@ -394,3 +382,76 @@ visitors: {
 2. **上游**：cloudsearch/pc 一次只搜一类，body `s,type,limit`，数字 `type`：`1` 单曲 → `result.songs`、`10` 专辑 → `result.albums`、`1000` 歌单 → `result.playlists`。公开接口的字符串 `type` 与上游数字 `type` 是两个字段，`all` 由路由层拆成三次请求。
 3. **服务导出**：新增 `NeteaseSearchType`、`NeteaseAlbumSummary`（`id,name,cover,artist,songCount,publishTime,company`）、`NeteasePlaylistSummary`（`id,name,cover,creator,trackCount,playCount`）、`searchNeteaseAlbums`、`searchNeteasePlaylists`；`searchNeteaseSongs` 保留。字段来源：专辑 `cover` 取 `picUrl` 或 `picId_str` / `pic` 加密拼接、`artist` 兼容 `artist[]` / `artist` / `artists[]`、`songCount` 取 `size`；歌单 `cover` 取 `coverImgUrl`、`creator` 取 `creator.nickname`；`id <= 0` 的条目丢弃。
 4. **前端**：搜索类型单选（综合 / 单曲 / 专辑 / 歌单，默认综合）与解析类型（`ne-kind`）相互独立；请求 `limit` 为综合 20、单曲 100、专辑 30、歌单 30；结果按单曲 / 专辑 / 歌单分块展示并带数量（空分类不显示）；专辑 / 歌单行点「查看专辑」「查看歌单」时以 `https://music.163.com/<album|playlist>?id=<id>` 调用 `/api/netease/parse`（带 `kind`）载入曲目。
+
+---
+
+## 去水印解析（TV 源，2027.01.02 新增）
+
+新增「去水印解析」通道：同一份播放地址改由 B 站 **TV 端（ott / `android_tv_yst`）接口**获取，得到不带站内水印标记的 DASH 直链。**所有新分支都由 `channel=tv` / 签名里的 `src=tv` 守卫，缺省一律走老链路**（Web 行为零回归）。测试见 `tests/bilibili-tv.test.mjs`。
+
+### 1. `GET /api/bilibili/playinfo` 新增参数与 TV 分支
+
+| 参数 | 说明 |
+| --- | --- |
+| `channel` | `web`（缺省）或 `tv`。只有显式 `channel=tv` 才走 TV playurl |
+| `aid` | 视频 avid，**TV 通道必填**（作为上游 `object_id`）；Web 通道不使用 |
+
+TV 通道校验（均 HTTP 400 `bad_request`，不发起任何上游请求）：
+1. `kind=bangumi` →「去水印解析暂不支持番剧」；
+2. 缺 `aid`（或非正整数）→「缺少 aid」；
+3. `format=mp4` →「去水印解析只返回 DASH」。
+
+TV 通道行为：
+- 上游 `GET ${TV_HOST}/x/tv/playurl`（`TV_HOST = https://api.snm0516.aisee.tv`，**不是** `api.bilibili.com`），query 由 `tvSignedQuery()` 生成：`keys` 升序 → `encodeURIComponent(k)=encodeURIComponent(v)` 拼 `&` → `sign = md5(sortedQuery + appsec)`，自动补 `ts=Math.floor(Date.now()/1000)`，`undefined/null` 按空串参与签名；`appkey` 默认 `4409e2ce8ffd12b8`、`appsec` 默认 `59b43e04ad6965f34319062b478f83dd`（公开常量，可用 `BILI_TV_APPKEY` / `BILI_TV_APPSEC` 覆盖）。
+- 请求头：`user-agent: UA_TV`（`Mozilla/5.0 BiliTV/1.9.0.2 os/android model/HEY2-W09 …`）、`buvid`、`app-key: android_tv_yst`、`env: prod`；**不发 Referer**（带 Referer 上游 403）。
+- `access_key` 取值顺序：KV `bilitv:session`.accessKey（未过期）→ `env.BILI_TV_ACCESS_KEY` → 内置游客 key。TV 通道不带主站 Cookie，**跳过 home-node 回退**。
+- 归一化：`normalizeStreams(dash, false)`（`forceHttps=false`，TV 直链常是 `http://`，不能改 https，否则签名直链失效）；stream 额外带 `codecid`、`size`；`qn = max(dash.video[].id)`（**不用** `data.quality`，TV 端回报会虚高）；`qualities` 取 `accept_quality`（缺失用实际 video id 集合），`vip` 取 `qn_extras[].need_vip`（缺失回退 `VIP_QUALITIES`）。
+
+TV 成功响应 `data`（在 Web 结构上追加/固定）：
+- `channel: 'tv'`、`userAgent: UA_TV`（**Web 分支不返回这两个字段**）；
+- `durl: []`、`loggedIn: false`、`format: 'dash'`；
+- `dash.video[].proxyUrl`：仅当存在「A 类可代理候选」时才签发（本站 `/api/proxy`），否则空串；`backups` 只放 A 类候选（≤3）；
+- `dash.video[].directUrl`：`signProxyUrl({ …, download:true, src:'tv' })` 再 `directUrlFromProxyUrl` 得到的 `/api/dl?...`；
+- `baseUrl` / `backupUrls` **保持上游原样**（含 `http://`），供 aria2 等工具直接使用。
+
+直链分类（`src/lib/bili-tv.ts`）：
+- **A 类**（可经本站 `/api/proxy`）：host 命中 `isAllowedProxyHost(host,'bilibili')` 且端口 ∈ {80,443}（无显式端口即空串）；
+- **B/C 类**：`http://<IP>:8000|4480/…`、`*.mountaintoys.cn` 等，只能工具模式直连或经 `/api/dl` 302；
+- `pickTvProxyableUrl(stream)` 取首个 A 类（无则 `''`）；`pickTvDirectUrl(stream)` A 类优先，其次按 `baseUrl → backupUrls` 顺序。
+
+### 2. 签名载荷第 8 段 `src=tv`（`src/lib/sign.ts`）
+
+- `ProxyTarget.src?: 'tv'`：仅当 `src==='tv'` 时，HMAC 载荷在 7 段末尾追加第 8 段 `|tv`，且 query 里带 `src=tv`。**老 7 段链接继续验签通过**（`verifyProxyUrl` 先试 8 段，再试 7 段）。
+- `verifyProxyUrl` 返回新增 `src: 'tv' | undefined`。**`src` 只由签名决定，不信任 query 里的 `src` 参数**：给老 7 段链接手加 `&src=tv` 仍按 Web 校验（`src===undefined`），不能提权到 TV 分支。
+- `directUrlFromProxyUrl()` 只换 path（`/api/proxy?` → `/api/dl?`），同一份 query 在 `/api/dl` 仍验签为 `tv`。
+
+### 3. `/api/dl` 的 TV 分支
+
+当签名 `src === 'tv'` 且 `service === 'bilibili'`：
+1. 协议放宽到 `http:` / `https:`（TV CDN IP 节点是 `http://<IP>:8000/…`）；Web 分支仍只允许 `https:`；
+2. host / 端口 / 路径走 `isTvDirectTarget(url)`（`src/lib/bili-direct.ts`）：端口 ∈ {`''`,`80`,`443`,`8000`,`4480`}、`pathname` 含 `/upgcxcode/`、host 命中 `biliDirectAllowedHost`（`bilivideo.com` / `bilivideo.cn` / `akamaized.net` / `acgvideo.com` / `szbdyd.com`，排除 `mountaintoys.cn`）**或**公网 IPv4 字面量（`isPublicIpv4` 拒绝 0/8、10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、224/4、240/4；IPv6 字面量一律拒绝）；
+3. 细分错误码：`bad_port` / `bad_path` / `host_not_allowed`（放行判定仍以 `isTvDirectTarget` 为准）；
+4. 开关用 `settings.bilibili.unwatermark !== false`（缺省开）：关闭时 302 回 `/api/proxy` + 原始 query（不记 `redirect`）；开启时 302 到原始 `target.url`。**Web 目标仍用 `settings.bilibili.biliDirect === true`**，两者互不影响。
+
+### 4. `/api/proxy` 的 TV 目标
+
+`proxyFetch` 中 `target.src === 'tv'`：`user-agent` 换成 `UA_TV`、**不设 `referer`**；`Range`（客户端透传 / 缺省 `bytes=0-`）、候选回退、超时、`x-upstream-status` / `x-upstream-host` 与 Web 完全一致。代理白名单 `isAllowedProxyHost` 未改动。
+
+### 5. 设置与配置
+
+- `Settings.bilibili.unwatermark?: boolean`（`DEFAULT_SETTINGS.bilibili.unwatermark = true`）：`POST /api/admin/settings` 中非布尔值 → 400 `bad_settings`「bilibili.unwatermark 必须为布尔值」。
+- `GET /api/config` → `services.bilibili.unwatermark: settings.bilibili.unwatermark !== false`（前端据此隐藏/显示「去水印解析」入口）。
+
+### 6. 管理后台扫码（TV 双登）与状态
+
+- `POST /api/admin/qr/bilibili/create`（`?mode=tv|web`，**缺省 `tv`**）：`tv` 调 `createBiliTvQr` → `POST https://passport.snm0516.aisee.tv/x/passport-tv-login/qrcode/auth_code`（form 为 `tvSignedQuery(设备指纹)`，头同 TV 接口 + `content-type: application/x-www-form-urlencoded; charset=utf-8`），返回 `ok({ key, url, qrSvg, expiresIn: 180, mode:'tv' })`，设备指纹（含 `fingerprint` / `login_session_id`）存 KV `qr:bilitv:<auth_code>`（TTL 300s，poll 必须复用同一套）。`mode=web` 保持原样（`expiresIn: 200`，无 `mode` 字段）。
+- `GET /api/admin/qr/bilibili/poll?key=&mode=`（缺省 `tv`）：`tv` 调 `pollBiliTvQr` → `POST …/qrcode/poll`（form 带 `auth_code` + 同一套设备指纹），业务码 `0` / `86039`(waiting) / `86090`(scanned) / `86038`(expired)。成功时取 `access_key`（`data.access_key` → `access_token` → `token_info.*`）写 KV `bilitv:session`（`{ accessKey, refreshToken, expiresAt, mid, uname, vipType, vipLabel, verified, savedAt }`，TTL ≈ `expires_in` 且至少 1 天），用响应里的 `cookie_info.cookies` 拼网页 Cookie（缺 buvid3/4 时补 SPI）+ `biliNav` 取资料，再由路由走**同一条** `upsertAccount(env,'bilibili', cookie, profile)` 落库 → 一次 TV 扫码同时拿到 TV `access_key` 与网页 Cookie（双登）。返回 `ok({ state:'success', message, account, tv })`；未成功返回 `ok({ state, message })`。**绝不返回 cookie 与 accessKey**。
+- `GET /api/admin/bilibili-tv/status`（需登录）→ `biliTvStatus` 摘要 `{ loggedIn, mid?, uname?, vipLabel?, expiresAt?, verified? }`，**永不回显 `accessKey` / `refreshToken`**；读取失败 502 `tv_status_failed`。
+- 以上接口均需管理员会话，未登录 401 `unauthorized`。
+
+### 7. EdgeOne relay（TV 主机与 POST 签名 v2）
+
+- 白名单新增 `api.snm0516.aisee.tv`、`passport.snm0516.aisee.tv`（`edgeone/bili-relay/cloud-functions/api/relay.js` 与 `src/lib/bili-relay.ts` 的 `RELAY_HOSTS` 同步）。
+- 头透传新增 `x-bili-buvid→buvid`、`x-bili-app-key→app-key`、`x-bili-env→env`、`x-bili-content-type→content-type`（Worker 侧只从 `init.headers` 取，缺省不发）。
+- POST（仅白名单主机）：relay 请求头 `x-bili-method: POST` + `x-bili-body`（base64），签名 `x-bili-sig2 = HMAC(secret, ts + '\n' + method + '\n' + target + '\n' + sha256Hex(bodyBytes))`；GET / 老 v1 路径逐字节不变。
+- `fail()` 分类：relay 自身失败的 502 **不带** `x-bili-relay: edgeone`（Worker 据此回退直连一次），其余响应带 `x-bili-relay: edgeone`（视为上游业务/风控响应，412 不回退）。

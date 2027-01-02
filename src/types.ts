@@ -70,9 +70,10 @@ export interface Settings {
   bilibili: {
     enabled: boolean;
     defaultQn: number;
-    proxyUrl: string;
     /** 管理后台显式开启 B 站 302 直连（/api/dl），默认 false。 */
     biliDirect?: boolean;
+    /** 去水印解析（TV 通道）开关：默认 true，关闭后前端隐藏入口且 /api/dl 回退代理。 */
+    unwatermark?: boolean;
     /** 家中回退节点开关：默认 true，但只有配置了 HOME_TUNNEL_URL/SECRET 才实际生效。 */
     homeNode?: { enabled?: boolean };
   };
@@ -82,7 +83,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   site: { title: 'KingDove Studio' },
   netease: { enabled: true, defaultLevel: 'lossless', direct: false },
-  bilibili: { enabled: true, defaultQn: 80, proxyUrl: '', biliDirect: false, homeNode: { enabled: true } },
+  bilibili: { enabled: true, defaultQn: 80, biliDirect: false, unwatermark: true, homeNode: { enabled: true } },
   announcement: { title: '', content: '', active: false, updatedAt: 0 },
 };
 

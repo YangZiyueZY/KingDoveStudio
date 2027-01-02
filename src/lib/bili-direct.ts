@@ -92,3 +92,47 @@ export function pickPreferredBiliDirectUrl(streamOrDurl: Record<string, unknown>
   }
   return firstEligible;
 }
+
+/** TV 直链允许的端口：CDN IP 节点用 8000/4480，域名镜像用 80/443（URL 默认端口在 URL.port 里是空串）。 */
+export const TV_DIRECT_PORTS: ReadonlySet<string> = new Set(['', '80', '443', '8000', '4480']);
+
+/**
+ * 公网 IPv4 字面量判断（防 SSRF）：拒绝 0/8、10/8、100.64/10、127/8、169.254/16、172.16/12、
+ * 192.168/16、224/4、240/4。域名、IPv6 字面量以及带前导零等非规范写法一律返回 false。
+ */
+export function isPublicIpv4(host: string): boolean {
+  const parts = (host || '').trim().split('.');
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d{0,2})$/.test(part)) return false;
+    const value = Number(part);
+    if (value > 255) return false;
+    octets.push(value);
+  }
+  const [a, b] = octets;
+  if (a === 0) return false; // 0.0.0.0/8
+  if (a === 10) return false; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10
+  if (a === 127) return false; // 127.0.0.0/8
+  if (a === 169 && b === 254) return false; // 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return false; // 172.16.0.0/12
+  if (a === 192 && b === 168) return false; // 192.168.0.0/16
+  if (a >= 224) return false; // 224.0.0.0/4 组播 + 240.0.0.0/4 保留（含 255.255.255.255 广播）
+  return true;
+}
+
+/**
+ * B 站 TV 端 DASH 直链（/api/dl 的 src='tv' 分支）放行判定：
+ * 端口 ∈ {'', '80', '443', '8000', '4480'}；pathname 含 /upgcxcode/；
+ * 主机命中 biliDirectAllowedHost，或是公网 IPv4 字面量（TV playurl 会发 http://<IP>:8000/v1/resource/...）。
+ * IPv6 字面量一律拒绝；协议由调用方（routes/dl.ts）另行约束为 http/https。
+ */
+export function isTvDirectTarget(u: URL): boolean {
+  if (!TV_DIRECT_PORTS.has(u.port)) return false;
+  if (!u.pathname.includes('/upgcxcode/')) return false;
+  const host = (u.hostname || '').toLowerCase();
+  if (!host || host.startsWith('[') || host.includes(':')) return false; // IPv6 字面量（URL 里带方括号）
+  if (biliDirectAllowedHost(host)) return true;
+  return isPublicIpv4(host);
+}

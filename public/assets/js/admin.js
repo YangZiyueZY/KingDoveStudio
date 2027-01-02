@@ -2640,6 +2640,47 @@ async function onAccSubmit(event) {
 
 /* ---------- 扫码登录 ---------- */
 
+// B 站扫码方式：tv = TV 端二维码（默认，双登：同写 TV 会话与网页 Cookie）；web = 只写网页 Cookie。
+function qrModeOf(service, mode) {
+  if (service !== 'bilibili') return '';
+  return mode === 'web' ? 'web' : 'tv';
+}
+
+// 同步扫码方式按钮与 TV 会话状态（仅 B 站显示）。
+function syncQrModeUi() {
+  const row = $('#qrModeRow');
+  const isBili = !!qr && qr.service === 'bilibili';
+  if (row) row.hidden = !isBili;
+  if (!isBili) return;
+  const nodes = document.querySelectorAll('[data-qr-mode]');
+  for (let i = 0; i < nodes.length; i += 1) {
+    const btn = nodes[i];
+    btn.setAttribute('aria-pressed', btn.getAttribute('data-qr-mode') === qr.mode ? 'true' : 'false');
+  }
+}
+
+// TV 会话摘要（只读：后端绝不回显 access_key）。
+async function loadBiliTvStatus() {
+  const el = $('#qrTvStatus');
+  if (!el) return;
+  el.textContent = 'TV 会话：读取中…';
+  try {
+    const data = await api('/api/admin/bilibili-tv/status');
+    if (data && data.loggedIn) {
+      const bits = ['已登录'];
+      if (data.uname) bits.push(data.uname);
+      if (data.vipLabel) bits.push(data.vipLabel);
+      if (data.expiresAt) bits.push('有效期至 ' + fmtDateTime(data.expiresAt));
+      el.textContent = 'TV 会话：' + bits.join(' · ');
+    } else {
+      el.textContent = 'TV 会话：未登录（去水印解析会用内置游客 access_key，最高 1080P）';
+    }
+  } catch (err) {
+    if (err && err.code === 'unauthorized') return;
+    el.textContent = 'TV 会话：读取失败（' + ((err && err.message) || '未知错误') + '）';
+  }
+}
+
 function setQrState(text, kind) {
   const el = $('#qrState');
   if (!el) return;
@@ -2691,25 +2732,38 @@ function startQrTicker(q, seq) {
 async function pollQr(q, seq) {
   if (!qr || qr !== q || q.seq !== seq || !q.active || !q.key) return;
   try {
-    const data = await api('/api/admin/qr/' + q.service + '/poll?key=' + encodeURIComponent(q.key));
+    const pollQuery = '?key=' + encodeURIComponent(q.key) + (q.mode ? '&mode=' + encodeURIComponent(q.mode) : '');
+    const data = await api('/api/admin/qr/' + q.service + '/poll' + pollQuery);
     if (!qr || qr !== q || q.seq !== seq || !q.active) return;
     const status = data && data.state;
     if (status === 'success') {
       q.active = false;
       clearQrTimers(q);
-      setQrState('登录成功', '');
+      setQrState(data && data.tv ? '登录成功（双登）' : '登录成功', '');
       const count = $('#qrCount');
       if (count) count.textContent = '已完成';
       const refresh = $('#qrRefresh');
       if (refresh) refresh.disabled = true;
-      hideNotice($('#qrNotice'));
+      // 双登结果：TV 二维码成功时后端同时写了 TV 会话与网页 Cookie，这里展示 TV 摘要。
+      const tv = (data && data.tv) || null;
+      if (tv) {
+        const bits = ['TV 会话已写入'];
+        if (tv.uname) bits.push(tv.uname);
+        if (tv.vipLabel) bits.push(tv.vipLabel);
+        if (tv.verified) bits.push('已认证');
+        if (tv.expiresAt) bits.push('有效期至 ' + fmtDateTime(tv.expiresAt));
+        showNotice($('#qrNotice'), bits.join(' · ') + '；网页端 Cookie 也已保存为默认账号。', '双登');
+      } else {
+        hideNotice($('#qrNotice'));
+      }
       const account = (data && data.account) || {};
       toast('账号已添加：' + (account.name || ACCOUNT_LABEL[q.service]));
       await loadAccounts();
+      if (q.service === 'bilibili') loadBiliTvStatus();
       const dialog = $('#qrDialog');
       setTimeout(function () {
         if (qr === q && dialog && dialog.open) closeDialog(dialog);
-      }, 650);
+      }, tv ? 1800 : 650);
       return;
     }
     if (status === 'scanned') {
@@ -2749,7 +2803,9 @@ async function startQr(seq) {
   q.active = true;
   q.key = '';
   try {
-    const data = await api('/api/admin/qr/' + q.service + '/create', { method: 'POST' });
+    // mode 只在 B 站上带：缺省 tv（TV 端二维码，双登）；web 才显式要求网页二维码。
+    const createQuery = q.mode ? '?mode=' + encodeURIComponent(q.mode) : '';
+    const data = await api('/api/admin/qr/' + q.service + '/create' + createQuery, { method: 'POST' });
     if (!qr || qr !== q || q.seq !== seq || !q.active) return;
     q.key = data && data.key ? String(data.key) : '';
     if (!q.key) throw new Error('服务端没有返回二维码 key。');
@@ -2800,11 +2856,11 @@ function restartQr() {
   startQr(q.seq);
 }
 
-function openQr(service) {
+function openQr(service, mode) {
   const dialog = $('#qrDialog');
   if (!dialog) return;
   stopQr();
-  qr = { service: service, key: '', seq: 0, active: true, expiresAt: 0, pollTimer: 0, tickTimer: 0 };
+  qr = { service: service, mode: qrModeOf(service, mode), key: '', seq: 0, active: true, expiresAt: 0, pollTimer: 0, tickTimer: 0 };
   const title = $('#qrTitle');
   if (title) title.textContent = '扫码添加' + ACCOUNT_SP[service] + '账号';
   hideNotice($('#qrNotice'));
@@ -2814,6 +2870,8 @@ function openQr(service) {
   if (count) count.textContent = '剩余 -- 秒';
   const refresh = $('#qrRefresh');
   if (refresh) refresh.disabled = true;
+  syncQrModeUi();
+  if (qr.mode) loadBiliTvStatus();
   setQrState('正在申请二维码…', 'is-draft');
   if (!dialog.open) dialog.showModal();
   qr.seq += 1;
@@ -2922,8 +2980,8 @@ function normalizeSettings(data) {
     bilibili: {
       enabled: bl.enabled !== false,
       defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80,
-      proxyUrl: typeof bl.proxyUrl === 'string' ? bl.proxyUrl : '',
       biliDirect: bl.biliDirect === true,
+      unwatermark: bl.unwatermark !== false,
       homeNode: { enabled: !bl.homeNode || bl.homeNode.enabled !== false }
     },
     announcement: {
@@ -2959,7 +3017,6 @@ function fillSettingsForm(settings) {
   const neDirect = form.querySelector('[name="neteaseDirect"]');
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
-  const blProxyUrl = form.querySelector('[name="bilibiliProxyUrl"]');
   if (neEnabled) neEnabled.checked = !!settings.netease.enabled;
   if (neDirect) neDirect.checked = !!settings.netease.direct;
   if (neLevel) {
@@ -2971,11 +3028,12 @@ function fillSettingsForm(settings) {
     ensureSelectValue(blQn, String(settings.bilibili.defaultQn),
       BILI_QN_LABEL[settings.bilibili.defaultQn] || ('qn ' + settings.bilibili.defaultQn));
   }
-  if (blProxyUrl) blProxyUrl.value = typeof settings.bilibili.proxyUrl === 'string' ? settings.bilibili.proxyUrl : '';
   const blDirect = form.querySelector('[name="bilibiliDirect"]');
   const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
   if (blDirect) blDirect.checked = settings.bilibili.biliDirect === true;
   if (blHomeNode) blHomeNode.checked = !settings.bilibili.homeNode || settings.bilibili.homeNode.enabled !== false;
+  const blUnwatermark = form.querySelector('[name="bilibiliUnwatermark"]');
+  if (blUnwatermark) blUnwatermark.checked = settings.bilibili.unwatermark !== false;
 }
 
 async function loadSettings() {
@@ -3040,11 +3098,9 @@ async function onSettingsSubmit(event) {
   const neDirect = form.querySelector('[name="neteaseDirect"]');
   const blEnabled = form.querySelector('[name="bilibiliEnabled"]');
   const blQn = form.querySelector('[name="bilibiliQn"]');
-  const blProxyUrl = form.querySelector('[name="bilibiliProxyUrl"]');
   hideNotice(notice);
   const level = neLevel ? neLevel.value : '';
   const qn = blQn ? Number(blQn.value) : NaN;
-  const proxyUrl = blProxyUrl ? String(blProxyUrl.value || '').trim() : '';
   if (!Object.prototype.hasOwnProperty.call(NETEASE_LEVEL_LABEL, level)) {
     showNotice(notice, '请选择有效的默认音质。', '出错');
     if (neLevel) neLevel.focus();
@@ -3055,34 +3111,18 @@ async function onSettingsSubmit(event) {
     if (blQn) blQn.focus();
     return;
   }
-  if (proxyUrl) {
-    let validProxyUrl = false;
-    if (proxyUrl.length <= 300) {
-      try {
-        const parsed = new URL(proxyUrl);
-        validProxyUrl = (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-          !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
-      } catch (error) {
-        validProxyUrl = false;
-      }
-    }
-    if (!validProxyUrl) {
-      showNotice(notice, 'B 站下载代理接口需要填写 http(s) 地址，不能包含用户名、密码、查询参数或锚点。', '出错');
-      if (blProxyUrl) blProxyUrl.focus();
-      return;
-    }
-  }
   if (button.getAttribute('aria-busy') === 'true') return;
   button.setAttribute('aria-busy', 'true');
   const blDirect = form.querySelector('[name="bilibiliDirect"]');
   const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
+  const blUnwatermark = form.querySelector('[name="bilibiliUnwatermark"]');
   const bilibiliSettings = {
     enabled: !!(blEnabled && blEnabled.checked),
     defaultQn: qn,
     biliDirect: !!(blDirect && blDirect.checked),
+    unwatermark: blUnwatermark ? !!blUnwatermark.checked : true,
     homeNode: { enabled: !!(blHomeNode && blHomeNode.checked) }
   };
-  if (blProxyUrl) bilibiliSettings.proxyUrl = proxyUrl;
   let done = false;
   try {
     const data = await api('/api/admin/settings', {
@@ -3360,6 +3400,17 @@ function bindEvents() {
 
   const qrDialog = $('#qrDialog');
   if (qrDialog) qrDialog.addEventListener('close', function () { stopQr(); });
+  if (qrDialog) {
+    qrDialog.addEventListener('click', function (event) {
+      const modeBtn = event.target && event.target.closest ? event.target.closest('[data-qr-mode]') : null;
+      if (!modeBtn || !qr || qr.service !== 'bilibili') return;
+      const next = modeBtn.getAttribute('data-qr-mode') === 'web' ? 'web' : 'tv';
+      if (next === qr.mode) return;
+      qr.mode = next;
+      syncQrModeUi();
+      restartQr();
+    });
+  }
   const qrRefresh = $('#qrRefresh');
   if (qrRefresh) qrRefresh.addEventListener('click', restartQr);
   const renameForm = $('#renameForm');

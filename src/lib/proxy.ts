@@ -2,6 +2,7 @@ import type { Env } from '../env';
 import { fail } from './http';
 import { recordStat } from '../stats';
 import { fetchUpstream, UA_PC } from './upstream';
+import { UA_TV } from './bili-tv';
 
 function hostMatches(host: string, suffixes: string[]): boolean {
   return suffixes.some((suffix) => host === suffix || host.endsWith('.' + suffix));
@@ -62,6 +63,8 @@ export interface ProxyFetchTarget {
   filename?: string;
   download?: boolean;
   backups?: string[];
+  /** 'tv'：TV 端直链，改用 TV UA 且不带 Referer（签名载荷见 sign.ts）。 */
+  src?: 'tv';
 }
 
 export async function proxyFetch(
@@ -73,8 +76,11 @@ export async function proxyFetch(
   const started = Date.now();
   const action = target.download ? 'download' : 'stream';
   const headers = new Headers();
-  headers.set('user-agent', UA_PC);
-  headers.set('referer', target.service === 'netease' ? 'https://music.163.com/' : 'https://www.bilibili.com/');
+  // TV 端 DASH 节点（如 *.bilivideo.com:4480）带 Referer 反而 403，且只认 BiliTV UA；
+  // 仅 src==='tv' 走这条分支，Web 代理的头保持逐字不变。
+  const tvSrc = target.src === 'tv';
+  headers.set('user-agent', tvSrc ? UA_TV : UA_PC);
+  if (!tvSrc) headers.set('referer', target.service === 'netease' ? 'https://music.163.com/' : 'https://www.bilibili.com/');
   headers.set('accept', '*/*');
   const range = request.headers.get('range');
   if (range) headers.set('range', range);

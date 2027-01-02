@@ -8,6 +8,10 @@ PROXY_SECRET=replace-with-another-long-random-string
 # BILI_RELAY_URL=https://bilibili-proxy.sumuxi.cfd
 # BILI_RELAY_SECRET=
 
-# 可选：独立 B 站下载代理专用共享密钥（优先于 PROXY_SECRET）。在管理后台填写「B 站下载代理接口」后使用；
-# 子项目 Worker（bili-proxy/）需设置相同的 BILI_PROXY_SECRET，或把 PROXY_SECRET 填成同一个值。
-# BILI_PROXY_SECRET=
+
+# 可选：去水印解析（B 站 TV 端 / OTT）。缺省使用代码内置的公开 appkey/appsec/buvid 与游客 access_key；
+# 需要覆盖时用环境变量（线上用 wrangler secret put BILI_TV_ACCESS_KEY）。access_key 属凭据，不要提交到仓库。
+# BILI_TV_APPKEY=
+# BILI_TV_APPSEC=
+# BILI_TV_ACCESS_KEY=
+# BILI_TV_BUVID=

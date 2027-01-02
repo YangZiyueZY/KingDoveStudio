@@ -6,6 +6,17 @@ import { cookieString, parseCookieString } from '../lib/cookie';
 import { applySetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
 import { biliFetch, isRelayInfraFailure, relayFinalUrl } from '../lib/bili-relay';
 import { renderQrSvg } from '../lib/qr';
+import {
+  TV_HOST,
+  TV_PASSPORT_HOST,
+  UA_TV,
+  tvCommonParams,
+  tvConfig,
+  tvPlayurlDeviceParams,
+  tvQrDeviceParams,
+  tvSignedQuery,
+  type TvConfig,
+} from '../lib/bili-tv';
 
 // ===== 接口地址（与 ../BiliBiliDown/bili_api.py 保持一致）===== //
 const API_VIEW = 'https://api.bilibili.com/x/web-interface/view';
@@ -43,6 +54,13 @@ const BUVID_TTL_MS = 10 * 60 * 1000;
 const QR_KV_PREFIX = 'qr:bili:';
 const QR_TTL_SECONDS = 300;
 const QR_TTL_MS = QR_TTL_SECONDS * 1000;
+// TV 扫码会话（auth_code → 本次设备指纹），与 Web 扫码分开存。
+const TV_QR_KV_PREFIX = 'qr:bilitv:';
+const TV_QR_TTL_SECONDS = 300;
+const TV_QR_TTL_MS = TV_QR_TTL_SECONDS * 1000;
+/** TV 账号会话（access_key 等）：只由本文件读写，对外只给摘要，绝不回显 access_key。 */
+export const TV_SESSION_KV_KEY = 'bilitv:session';
+const TV_SESSION_MIN_TTL_SECONDS = 86400;
 
 const SEARCH_TYPE_MAP: Record<string, string> = {
   video: 'video',
@@ -63,6 +81,9 @@ interface FetchOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   retry?: boolean;
+  /** 仅 TV 扫码登录的 POST 需要；缺省 GET。 */
+  method?: 'GET' | 'POST';
+  body?: string;
 }
 
 export type BiliErrorKind = 'region' | 'risk' | 'auth' | 'infra' | 'bad_param' | 'biz';
@@ -76,6 +97,10 @@ export interface BiliPlayinfoParams {
   ep_id?: number;
   format?: 'dash' | 'mp4';
   title?: string;
+  /** TV playurl 的 object_id；channel='tv' 时必填。 */
+  aid?: number;
+  /** 'tv' = 走 TV 端 /x/tv/playurl（去水印解析）；缺省 'web' 走原路径。 */
+  channel?: 'web' | 'tv';
 }
 
 export interface BiliSearchParams {
@@ -202,11 +227,12 @@ export function durationSeconds(value: unknown): number {
   return Number.isFinite(n) ? Math.trunc(n) : 0;
 }
 
-function httpsUrl(value: unknown): string {
+/** forceHttps=false 时只处理 '//' 前缀：TV 直链可能是 http://，必须保持上游原样。 */
+function httpsUrl(value: unknown, forceHttps = true): string {
   const text = str(value);
   if (!text) return '';
   if (text.startsWith('//')) return 'https:' + text;
-  if (text.startsWith('http://')) return 'https://' + text.slice(7);
+  if (forceHttps && text.startsWith('http://')) return 'https://' + text.slice(7);
   return text;
 }
 
@@ -392,10 +418,17 @@ function responseNode(res: Response): BiliResolveNode {
 async function biliRawResponse(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? 5000;
   const maxAttempts = options.retry === false ? 1 : 2;
+  const method = options.method === 'POST' ? 'POST' : 'GET';
+  const body = method === 'POST' ? (options.body ?? '') : undefined;
+  // relay 侧的 POST 支持（x-bili-method / x-bili-body / 签名 v2）由 biliFetch 的 options 驱动；
+  // 直连时 RequestInit 里的 method/body 直接生效，两条路都能走通。GET 时两者都不传，行为不变。
+  const relayOptions = method === 'POST' ? { method: 'POST' as const, body: body ?? '' } : undefined;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const res = await biliFetch(env, url, { method: 'GET', headers, redirect: 'follow' }, timeoutMs);
+      const init: RequestInit = { method, headers, redirect: 'follow' };
+      if (body !== undefined) init.body = body;
+      const res = await biliFetch(env, url, init, timeoutMs, relayOptions);
       if (res.status === 412) {
         if (res.body) await res.body.cancel().catch(() => undefined);
         throw new BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', {
@@ -554,16 +587,19 @@ async function fetchWbiJson(
 
 // ===== 归一化辅助 ===== //
 
-function normalizeStreams(dash: Record<string, any>): { video: any[]; audio: any[]; dolby: any[]; flac: any[] } {
+function normalizeStreams(
+  dash: Record<string, any>,
+  forceHttps = true,
+): { video: any[]; audio: any[]; dolby: any[]; flac: any[] } {
   const norm = (items: unknown): any[] =>
     asArray(items).map((raw) => {
       const item = asRecord(raw);
       const backups = asArray(item.backupUrl ?? item.backup_url)
-        .map((u) => httpsUrl(u))
+        .map((u) => httpsUrl(u, forceHttps))
         .filter((u) => u !== '');
       return {
         id: toNumber(item.id, 0),
-        baseUrl: httpsUrl(item.baseUrl ?? item.base_url),
+        baseUrl: httpsUrl(item.baseUrl ?? item.base_url, forceHttps),
         backupUrls: backups,
         bandwidth: toNumber(item.bandwidth, 0),
         codecs: str(item.codecs),
@@ -571,6 +607,9 @@ function normalizeStreams(dash: Record<string, any>): { video: any[]; audio: any
         height: toNumber(item.height, 0),
         frameRate: str(item.frameRate ?? item.frame_rate),
         mimeType: str(item.mimeType ?? item.mime_type),
+        // 新增：TV 端区分 H.264/H.265（codecid 7/12/13）与流体积（size），Web 端也一并带出。
+        codecid: toNumber(item.codecid, 0),
+        size: toNumber(item.size, 0),
       };
     });
   return {
@@ -749,9 +788,116 @@ async function bangumiDetail(ctx: BiliCtx, seasonId?: number, epId?: number): Pr
 
 // ===== 播放地址 ===== //
 
+/** TV 端接口头：TV UA + buvid/app-key/env，**不发 Referer**（带 Referer 实测会 403）。 */
+function tvApiHeaders(cfg: TvConfig): Headers {
+  const headers = new Headers();
+  headers.set('user-agent', UA_TV);
+  headers.set('buvid', cfg.buvid);
+  headers.set('app-key', 'android_tv_yst');
+  headers.set('env', 'prod');
+  headers.set('accept', 'application/json, text/plain, */*');
+  headers.set('accept-language', 'zh-CN,zh;q=0.9');
+  return headers;
+}
+
+/** qn_extras[].need_vip 既可能是布尔也可能是 0/1 数字或字符串。 */
+function tvTruthy(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === 'number') return value !== 0;
+  const text = str(value).toLowerCase();
+  return text === 'true' || text === '1';
+}
+
+/**
+ * TV 端 playurl（去水印解析）：GET /x/tv/playurl + appkey/appsec 签名 + access_key。
+ * 复用 biliRawResponse（relay/直连、重试、412→风控）；TV 端不认 Cookie，所以不带 cookie。
+ */
+async function tvPlayinfo(ctx: BiliCtx, params: BiliPlayinfoParams, cid: number): Promise<Record<string, any>> {
+  const env = ctx.env;
+  const cfg = tvConfig(env);
+  const aid = parsePositiveInt(params.aid, 'aid');
+  const requestedQn = params.qn && params.qn > 0 ? Math.trunc(params.qn) : 80;
+  const accessKey = await currentTvAccessKey(env);
+  const query = tvSignedQuery(
+    {
+      ...tvCommonParams(cfg),
+      ...tvPlayurlDeviceParams(),
+      access_key: accessKey,
+      cid,
+      object_id: aid,
+      qn: requestedQn,
+      fnval: '131088',
+      fnver: '0',
+      playurl_type: '1',
+      play_model: '0',
+      play_scene: '0',
+      source_type: '2',
+      drm_tech_type: '3',
+      device_name: 'android',
+      spmid: 'ott-platform.ott-detail.0.0',
+      fromspmid: 'ott-platform.ott-detail.0.0',
+      preview: '0',
+      preview_end: '0',
+      preview_from_guest: '0',
+      is_global_preview_end: '0',
+      is_portrait: 'false',
+      is_switch_qn: 'false',
+      force_host: '0',
+      ogv_aid: '',
+      teenager_mode: '1',
+      uid: '0',
+    },
+    cfg.appsec,
+  );
+  const payload = ensureOk(
+    await fetchJsonWithHeaders(env, `${TV_HOST}/x/tv/playurl?${query}`, tvApiHeaders(cfg), { timeoutMs: 8000 }),
+  );
+  const data = asRecord(payload.data);
+  // TV 直链常是 http://，不能强制改 https，否则签名直链会失效。
+  const dash = normalizeStreams(asRecord(data.dash), false);
+  const videoIds = dash.video.map((stream) => Number(stream.id)).filter((id) => Number.isFinite(id) && id > 0);
+  const availableIds = new Set<number>(videoIds);
+  // 不要用 data.quality：TV 端回报的档位会虚高，实际给的是 dash.video[].id。
+  const qn = videoIds.length ? Math.max(...videoIds) : requestedQn;
+  const acceptRaw = asArray(data.accept_quality).map((q) => toNumber(q, 0)).filter((q) => q > 0);
+  const acceptQuality = acceptRaw.length ? acceptRaw : [...availableIds].sort((a, b) => b - a);
+  const acceptDesc = asArray(data.accept_description).map((d) => str(d));
+  const extras = asArray(data.qn_extras).map((raw) => asRecord(raw));
+  const vipOf = (value: number): boolean => {
+    const hit = extras.find((extra) => toNumber(extra.qn, 0) === value);
+    if (hit) return tvTruthy(hit.need_vip);
+    return VIP_QUALITIES.has(value);
+  };
+  const qualities = acceptQuality.map((value, index) => ({
+    qn: value,
+    label: BILI_QUALITY_LABELS[value] || acceptDesc[index] || `清晰度 ${value}`,
+    short: BILI_QUALITY_SHORT[value] ?? String(value),
+    available: availableIds.has(value),
+    vip: vipOf(value),
+  }));
+  qualities.sort((a, b) => {
+    const ia = QUALITY_ORDER.indexOf(a.qn);
+    const ib = QUALITY_ORDER.indexOf(b.qn);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  return {
+    qn,
+    qualityLabel: BILI_QUALITY_LABELS[qn] || String(qn),
+    qualities,
+    dash,
+    durl: [],
+    loggedIn: false,
+    format: 'dash',
+    channel: 'tv',
+    userAgent: UA_TV,
+  };
+}
+
 async function playinfoInternal(ctx: BiliCtx, params: BiliPlayinfoParams): Promise<Record<string, any>> {
   const kind = params.kind === 'bangumi' ? 'bangumi' : 'video';
   const cid = parsePositiveInt(params.cid, 'cid');
+  // TV 通道（去水印解析）走单独一条路径；Web 分支逐字不变。
+  if (params.channel === 'tv') return tvPlayinfo(ctx, params, cid);
   const qn = params.qn && params.qn > 0 ? Math.trunc(params.qn) : 80;
   const format = params.format === 'mp4' ? 'mp4' : 'dash';
   const fnval = format === 'mp4' ? 1 : 4048;
@@ -1222,10 +1368,24 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
   throw new HttpError('无法识别的链接或编号', 400, 'bad_source');
 }
 
-/** 清晰度与播放地址：format=mp4 走 durl（fnval=1），否则 DASH（fnval=4048）。 */
+/**
+ * TV 通道（去水印解析）的入口校验：只返回 DASH、只支持普通投稿。
+ * TV 端不认 Cookie，这里也不取 buvid（避免一次多余的 spi 请求）。
+ */
+async function biliTvPlayinfo(env: Env, params: BiliPlayinfoParams): Promise<Record<string, any>> {
+  if (params.kind === 'bangumi') throw new HttpError('去水印解析暂不支持番剧', 400, 'bad_request');
+  if (params.format === 'mp4') throw new HttpError('去水印解析只返回 DASH', 400, 'bad_request');
+  const cid = parsePositiveInt(params.cid, 'cid');
+  parsePositiveInt(params.aid, 'aid');
+  const ctx: BiliCtx = { cookie: '', loggedIn: false, env };
+  return playinfoInternal(ctx, { ...params, cid, channel: 'tv' });
+}
+
+/** 清晰度与播放地址：format=mp4 走 durl（fnval=1），否则 DASH（fnval=4048）；channel=tv 走 TV 端。 */
 export async function biliPlayinfo(env: Env, cookie: string, params: BiliPlayinfoParams): Promise<any> {
   void env;
   void params.title; // 文件名由路由层清洗后用于签发代理链接
+  if (params.channel === 'tv') return biliTvPlayinfo(env, params);
   const cid = parsePositiveInt(params.cid, 'cid');
   if (params.kind === 'bangumi') parsePositiveInt(params.ep_id, 'ep_id');
   else if (!str(params.bvid)) throw new HttpError('缺少 bvid', 400, 'bad_request');
@@ -1442,4 +1602,309 @@ export async function pollBiliQr(env: Env, key: string): Promise<BiliQrPollResul
   if (codeNum === 86038) return { state: 'expired', message: '二维码已过期，请重新生成' };
   const message = cleanText(data.message) || cleanText(payload.message) || (Number.isFinite(codeNum) ? `未知状态 ${codeNum}` : '二维码轮询失败');
   return { state: 'error', message };
+}
+
+// ===== TV 账号：扫码双登（一次扫码同时拿 TV access_key 与网页 Cookie） ===== //
+
+interface TvQrSession {
+  device: Record<string, string>;
+  createdAt: number;
+}
+
+/** KV bilitv:session 里存的东西；accessKey 只在本文件内部使用，绝不进 HTTP 响应。 */
+interface TvSessionRecord {
+  accessKey: string;
+  refreshToken: string;
+  expiresAt: number | null;
+  mid: number;
+  uname: string;
+  vipType: number;
+  vipLabel: string;
+  verified: boolean;
+  savedAt: number;
+}
+
+export interface BiliTvQrCreateResult {
+  key: string;
+  url: string;
+  qrSvg: string;
+  expiresIn: number;
+}
+
+export interface BiliTvProfile {
+  mid?: number;
+  name?: string;
+  vipStatus?: number;
+  vipLabel?: string;
+  level?: number;
+}
+
+export interface BiliTvSummary {
+  mid?: number;
+  uname?: string;
+  vipType?: number;
+  vipLabel?: string;
+  expiresAt?: number | null;
+  verified?: boolean;
+}
+
+export interface BiliTvQrPollResult {
+  state: 'waiting' | 'scanned' | 'expired' | 'success' | 'error';
+  message: string;
+  /** 网页登录态 Cookie（含 buvid3/buvid4）；**由调用方 upsertAccount**，本文件不落账号。 */
+  cookie?: string;
+  profile?: BiliTvProfile;
+  tv?: BiliTvSummary;
+}
+
+export interface BiliTvStatusResult {
+  loggedIn: boolean;
+  mid?: number;
+  uname?: string;
+  vipLabel?: string;
+  expiresAt?: number | null;
+  verified?: boolean;
+}
+
+function tvQrKeyOf(key: string): string {
+  return TV_QR_KV_PREFIX + key;
+}
+
+function readTvQrSession(raw: string | null): TvQrSession | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<TvQrSession>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const device: Record<string, string> = {};
+    for (const [name, value] of Object.entries(asRecord(parsed.device))) {
+      if (name && value !== undefined && value !== null) device[name] = String(value);
+    }
+    return { device, createdAt: toNumber(parsed.createdAt, Date.now()) };
+  } catch {
+    return null;
+  }
+}
+
+function readTvSession(raw: string | null): TvSessionRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = asRecord(JSON.parse(raw));
+    const accessKey = str(parsed.accessKey);
+    if (!accessKey) return null;
+    const expiresRaw = parsed.expiresAt;
+    const expiresAt = expiresRaw === null || expiresRaw === undefined ? null : (toNumber(expiresRaw, 0) || null);
+    return {
+      accessKey,
+      refreshToken: str(parsed.refreshToken),
+      expiresAt,
+      mid: toNumber(parsed.mid, 0),
+      uname: str(parsed.uname),
+      vipType: toNumber(parsed.vipType, 0),
+      vipLabel: str(parsed.vipLabel),
+      verified: Boolean(parsed.verified),
+      savedAt: toNumber(parsed.savedAt, 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 留 60s 余量，避免边界上拿到刚过期的 access_key。 */
+function tvSessionExpired(session: TvSessionRecord): boolean {
+  return Boolean(session.expiresAt && session.expiresAt - 60_000 < Date.now());
+}
+
+/** 当前生效的 TV access_key：KV 账号会话（未过期）→ env → 游客 key。 */
+async function currentTvAccessKey(env: Env): Promise<string> {
+  const cfg = tvConfig(env);
+  try {
+    const session = readTvSession(await env.KV.get(TV_SESSION_KV_KEY));
+    if (session && !tvSessionExpired(session)) return session.accessKey;
+  } catch {
+    // KV 不可用时回落到 env / 游客 key
+  }
+  return cfg.accessKey;
+}
+
+/** TV 扫码登录接口头：form 类型 + buvid/app-key/env + UA_TV（同样不发 Referer）。 */
+function tvPassportHeaders(cfg: TvConfig): Headers {
+  const headers = new Headers();
+  headers.set('content-type', 'application/x-www-form-urlencoded; charset=utf-8');
+  headers.set('user-agent', UA_TV);
+  headers.set('buvid', cfg.buvid);
+  headers.set('app-key', 'android_tv_yst');
+  headers.set('env', 'prod');
+  headers.set('accept', 'application/json, text/plain, */*');
+  headers.set('accept-language', 'zh-CN,zh;q=0.9');
+  return headers;
+}
+
+/** POST 一个 TV 扫码接口（form 已签名），复用 biliRawResponse 的重试/412→风控逻辑。 */
+async function tvPassportPost(env: Env, url: string, form: string, cfg: TvConfig): Promise<Record<string, any>> {
+  const res = await biliRawResponse(env, url, tvPassportHeaders(cfg), {
+    method: 'POST',
+    body: form,
+    timeoutMs: 20000,
+  });
+  return readJsonPayload(res);
+}
+
+/** 申请 TV 登录二维码：POST ${TV_PASSPORT_HOST}/x/passport-tv-login/qrcode/auth_code。 */
+export async function createBiliTvQr(env: Env): Promise<BiliTvQrCreateResult> {
+  const cfg = tvConfig(env);
+  // 每次登录流程换一套设备指纹（fingerprint / login_session_id），poll 必须复用同一套，所以存 KV。
+  const device = tvQrDeviceParams(cfg);
+  const payload = await tvPassportPost(
+    env,
+    `${TV_PASSPORT_HOST}/x/passport-tv-login/qrcode/auth_code`,
+    tvSignedQuery(device, cfg.appsec),
+    cfg,
+  );
+  const code = toNumber(payload.code, -1);
+  if (code !== 0) {
+    throw new BiliUpstreamError(code, cleanText(payload.message) || 'TV 二维码生成失败');
+  }
+  const data = asRecord(payload.data);
+  const key = str(data.auth_code);
+  const loginUrl = str(data.url);
+  if (!key || !loginUrl) throw new HttpError('TV 登录接口没有返回二维码', 502, 'bilibili_error');
+  const session: TvQrSession = { device, createdAt: Date.now() };
+  await env.KV.put(tvQrKeyOf(key), JSON.stringify(session), { expirationTtl: TV_QR_TTL_SECONDS });
+  return { key, url: loginUrl, qrSvg: renderQrSvg(loginUrl), expiresIn: 180 };
+}
+
+/**
+ * 轮询 TV 扫码状态（业务码 0/86039/86090/86038）。
+ * 成功时写 KV `bilitv:session`，并用响应里的 cookie_info 拼出网页 Cookie + 调 biliNav 取资料；
+ * **本函数不写账号库**：cookie/profile 交给 admin 路由去 upsertAccount。
+ */
+export async function pollBiliTvQr(env: Env, key: string): Promise<BiliTvQrPollResult> {
+  const cleanKey = str(key);
+  if (!cleanKey) return { state: 'expired', message: '二维码不存在或已过期，请重新生成' };
+  const stored = readTvQrSession(await env.KV.get(tvQrKeyOf(cleanKey)));
+  if (!stored) return { state: 'expired', message: '二维码不存在或已过期，请重新生成' };
+  if (stored.createdAt && Date.now() - stored.createdAt > TV_QR_TTL_MS) {
+    return { state: 'expired', message: '二维码已过期，请重新生成' };
+  }
+  const cfg = tvConfig(env);
+  let payload: Record<string, any>;
+  try {
+    payload = await tvPassportPost(
+      env,
+      `${TV_PASSPORT_HOST}/x/passport-tv-login/qrcode/poll`,
+      tvSignedQuery({ ...stored.device, auth_code: cleanKey }, cfg.appsec),
+      cfg,
+    );
+  } catch (error) {
+    return { state: 'error', message: '轮询失败：' + errorMessage(error).slice(0, 80) };
+  }
+  const code = toNumber(payload.code, -1);
+  if (code === 86039) return { state: 'waiting', message: '等待扫码' };
+  if (code === 86090) return { state: 'scanned', message: '已扫码，请在手机上确认' };
+  if (code === 86038) return { state: 'expired', message: '二维码已过期，请重新生成' };
+  if (code !== 0) {
+    return { state: 'error', message: cleanText(payload.message) || `TV 二维码轮询失败（${code}）` };
+  }
+
+  // 成功体里没有顶层 access_key：按 access_key → access_token → token_info.* 依次取。
+  const data = asRecord(payload.data);
+  const tokenInfo = asRecord(data.token_info);
+  const accessKey = str(data.access_key ?? data.access_token ?? tokenInfo.access_key ?? tokenInfo.access_token);
+  if (!accessKey) return { state: 'error', message: '登录成功但未找到 access_key' };
+  const expiresIn = toNumber(data.expires_in ?? tokenInfo.expires_in, 0);
+  const expiresAt = expiresIn > 0 ? Date.now() + expiresIn * 1000 : null;
+  const refreshToken = str(data.refresh_token ?? tokenInfo.refresh_token);
+  const midFromTv = toNumber(data.mid ?? tokenInfo.mid, 0);
+
+  // 双登：同一份响应里的 cookie_info 就是网页登录态（4K / 番剧等 web 通道要用）。
+  const cookieSource = asArray(asRecord(data.cookie_info).cookies).length
+    ? asArray(asRecord(data.cookie_info).cookies)
+    : asArray(asRecord(tokenInfo.cookie_info).cookies);
+  const cookieMap: Record<string, string> = {};
+  for (const raw of cookieSource) {
+    const row = asRecord(raw);
+    const name = str(row.name);
+    if (name) cookieMap[name] = str(row.value);
+  }
+
+  let fullCookie = '';
+  let profile: BiliTvProfile | undefined;
+  if (cookieMap.SESSDATA) {
+    if (!cookieMap.buvid3) {
+      const { b3, b4 } = await getBuvid(env);
+      if (b3) cookieMap.buvid3 = b3;
+      if (b4 && !cookieMap.buvid4) cookieMap.buvid4 = b4;
+    }
+    fullCookie = cookieString(cookieMap);
+    const nav = await biliNav(env, fullCookie);
+    if (nav.ok && nav.isLogin) {
+      profile = {
+        mid: toNumber(nav.mid, 0),
+        name: nav.name,
+        vipStatus: nav.vipStatus,
+        vipLabel: nav.vipLabel,
+        level: nav.level,
+      };
+    }
+  }
+
+  const session: TvSessionRecord = {
+    accessKey,
+    refreshToken,
+    expiresAt,
+    mid: profile?.mid || midFromTv,
+    uname: profile?.name || '',
+    vipType: profile?.vipStatus ?? 0,
+    vipLabel: profile?.vipLabel || '',
+    verified: Boolean(profile),
+    savedAt: Date.now(),
+  };
+  // TTL ≈ expires_in，最少 1 天（expires_in 缺失或异常时不至于立刻过期）。
+  const ttl = Math.max(TV_SESSION_MIN_TTL_SECONDS, Math.floor(expiresIn) || 0);
+  await env.KV.put(TV_SESSION_KV_KEY, JSON.stringify(session), { expirationTtl: ttl });
+  await env.KV.delete(tvQrKeyOf(cleanKey)).catch(() => undefined);
+
+  const tv: BiliTvSummary = {
+    mid: session.mid,
+    uname: session.uname,
+    vipType: session.vipType,
+    vipLabel: session.vipLabel,
+    expiresAt: session.expiresAt,
+    verified: session.verified,
+  };
+  if (!fullCookie) {
+    return { state: 'success', message: 'TV 登录成功（未拿到网页 Cookie，仅 access_key 可用）', tv };
+  }
+  return {
+    state: 'success',
+    message: profile ? '登录成功（TV + 网页双登）' : 'TV 登录成功',
+    cookie: fullCookie,
+    ...(profile ? { profile } : {}),
+    tv,
+  };
+}
+
+/** TV 账号摘要：只给 loggedIn/mid/uname/vipLabel/expiresAt/verified，**绝不回显 accessKey**。 */
+export async function biliTvStatus(env: Env): Promise<BiliTvStatusResult> {
+  let session: TvSessionRecord | null = null;
+  try {
+    session = readTvSession(await env.KV.get(TV_SESSION_KV_KEY));
+  } catch {
+    return { loggedIn: false };
+  }
+  if (!session) return { loggedIn: false };
+  const expired = tvSessionExpired(session);
+  return {
+    loggedIn: !expired,
+    mid: session.mid,
+    uname: session.uname,
+    vipLabel: session.vipLabel,
+    expiresAt: session.expiresAt,
+    verified: session.verified && !expired,
+  };
+}
+
+/** 退出 TV 登录：删掉 KV 里的 access_key 会话（网页 Cookie 账号不在这里管）。 */
+export async function clearBiliTvSession(env: Env): Promise<void> {
+  await env.KV.delete(TV_SESSION_KV_KEY).catch(() => undefined);
 }

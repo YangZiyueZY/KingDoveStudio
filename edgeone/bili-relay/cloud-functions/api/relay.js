@@ -1,6 +1,7 @@
 // KingDove Studio Bilibili API relay (EdgeOne Makers Cloud Function, Node.js 20).
 // Only authenticated, signed GET requests to a small Bilibili host allowlist are forwarded.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+// POST is additionally supported (whitelist-only) via x-bili-method/x-bili-body + signature v2.
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import https from 'node:https';
 
 const ALLOWED_HOSTS = new Set([
@@ -10,15 +11,29 @@ const ALLOWED_HOSTS = new Set([
   'b23.tv',
   'bili2233.cn',
   'www.bilibili.com',
+  // B 站 TV 端 API / 扫码登录（去水印解析用）。
+  'api.snm0516.aisee.tv',
+  'passport.snm0516.aisee.tv',
 ]);
 const MAX_SKEW_MS = 5 * 60 * 1000;
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+// POST 表单体上限（base64 解码后的字节数），防止被当成任意上传通道。
+const MAX_BODY_BYTES = 64 * 1024;
 
-function fail(message, status) {
-  return new Response(JSON.stringify({ error: message }), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  });
+/**
+ * 失败响应分两类：
+ * - 客户端/策略类错误（400/401/403/405/413/503）带 x-bili-relay: edgeone：Worker 端 isRelayInfraFailure()
+ *   见到它就知道「这是 relay 的答复」，不会误判成 infra 故障而静默直连。
+ * - 上游基础设施类错误（502 upstream fetch failed）不带该头（relayTag: false）：保持旧行为，
+ *   Worker 判为 infra 后回退直连一次（relay 连不上 B 站时直连兜底有价值）。
+ */
+function fail(message, status, { relayTag = true } = {}) {
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  };
+  if (relayTag) headers['x-bili-relay'] = 'edgeone';
+  return new Response(JSON.stringify({ error: message }), { status, headers });
 }
 
 function allowedTarget(target) {
@@ -39,11 +54,20 @@ function sameSignature(expected, actual) {
   }
 }
 
+/** 解码 x-bili-body（标准 base64）；非法编码返回 null。空字符串视为空 body。 */
+function decodeBody(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return Buffer.alloc(0);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return null;
+  return Buffer.from(text, 'base64');
+}
+
 /**
  * 用 Node https 而不是 fetch：EdgeOne 运行时里的 fetch 会丢掉重复的 Set-Cookie 头，
  * 扫码成功后 SESSDATA 会丢，导致「登录成功但没有拿到 SESSDATA」。这里逐跳收集 raw set-cookie。
+ * method/body 仅用于 POST（默认 GET，body 为 null 时与旧行为完全一致）。
  */
-function requestUpstream(target, headers, timeoutMs = 20000) {
+function requestUpstream(target, headers, timeoutMs = 20000, method = 'GET', body = null) {
   return new Promise((resolve, reject) => {
     const collect = [];
     let hops = 0;
@@ -51,7 +75,7 @@ function requestUpstream(target, headers, timeoutMs = 20000) {
       let parsed;
       try { parsed = new URL(url); } catch (error) { reject(error); return; }
       if (parsed.protocol !== 'https:') { reject(new Error('https only')); return; }
-      const req = https.request(parsed, { method: 'GET', headers }, (res) => {
+      const req = https.request(parsed, { method, headers }, (res) => {
         const chunks = [];
         res.on('data', (chunk) => chunks.push(chunk));
         res.on('end', () => {
@@ -61,7 +85,8 @@ function requestUpstream(target, headers, timeoutMs = 20000) {
           for (const cookie of setCookie) collect.push(cookie);
           const status = res.statusCode || 0;
           const location = res.headers.location;
-          if (location && REDIRECT_STATUS.has(status) && hops < 5) {
+          // 只有 GET 才跟随跳转：POST 的 3xx 直接回给 Worker（避免把 body 转发到未知主机）。
+          if (method === 'GET' && location && REDIRECT_STATUS.has(status) && hops < 5) {
             hops += 1;
             try { visit(new URL(location, url).toString()); } catch (error) { reject(error); }
             return;
@@ -71,6 +96,7 @@ function requestUpstream(target, headers, timeoutMs = 20000) {
       });
       req.setTimeout(timeoutMs, () => req.destroy(new Error('upstream timeout')));
       req.on('error', reject);
+      if (body && body.length) req.write(body);
       req.end();
     };
     visit(target);
@@ -85,11 +111,27 @@ export async function onRequest(context) {
   const target = request.headers.get('x-bili-target') || '';
   const ts = request.headers.get('x-bili-ts') || '';
   const signature = request.headers.get('x-bili-sig') || '';
+  const signature2 = request.headers.get('x-bili-sig2') || '';
+  // relay 自身始终被 Worker 以 GET 调用；上游方法由 x-bili-method 指定（缺省 GET = 老的 v1 路径）。
+  const methodHeader = (request.headers.get('x-bili-method') || 'GET').toUpperCase();
+  if (methodHeader !== 'GET' && methodHeader !== 'POST') return fail('method not allowed', 405);
   if (!allowedTarget(target)) return fail('target not allowed', 403);
   const tsNumber = Number(ts);
   if (!Number.isFinite(tsNumber) || Math.abs(Date.now() - tsNumber) > MAX_SKEW_MS) return fail('expired', 401);
-  const expected = createHmac('sha256', secret).update(ts + '\n' + target).digest('hex');
-  if (!sameSignature(expected, signature)) return fail('bad signature', 401);
+  let bodyBytes = null;
+  if (methodHeader === 'POST') {
+    bodyBytes = decodeBody(request.headers.get('x-bili-body') || '');
+    if (!bodyBytes) return fail('bad body', 400);
+    if (bodyBytes.length > MAX_BODY_BYTES) return fail('body too large', 413);
+    // 签名 v2：HMAC-SHA256(secret, ts + '\n' + method + '\n' + target + '\n' + sha256Hex(bodyBytes))
+    const bodyHash = createHash('sha256').update(bodyBytes).digest('hex');
+    const expected2 = createHmac('sha256', secret).update(ts + '\n' + 'POST' + '\n' + target + '\n' + bodyHash).digest('hex');
+    if (!sameSignature(expected2, signature2)) return fail('bad signature', 401);
+  } else {
+    // GET / v1 签名，逐字保持不变。
+    const expected = createHmac('sha256', secret).update(ts + '\n' + target).digest('hex');
+    if (!sameSignature(expected, signature)) return fail('bad signature', 401);
+  }
 
   const requestHeaders = {};
   const pairs = [
@@ -99,18 +141,28 @@ export async function onRequest(context) {
     ['x-bili-origin', 'origin'],
     ['x-bili-accept', 'accept'],
     ['x-bili-accept-language', 'accept-language'],
+    ['x-bili-buvid', 'buvid'],
+    ['x-bili-app-key', 'app-key'],
+    ['x-bili-env', 'env'],
+    ['x-bili-content-type', 'content-type'],
   ];
   for (const [incoming, outgoing] of pairs) {
     const value = request.headers.get(incoming);
     if (value) requestHeaders[outgoing] = value;
   }
   if (!requestHeaders['user-agent']) requestHeaders['user-agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+  if (methodHeader === 'POST') {
+    // Node 的 https.request 写 body 需要显式 content-length（否则走 chunked，部分网关会拒）。
+    requestHeaders['content-length'] = String(bodyBytes.length);
+    if (!requestHeaders['content-type']) requestHeaders['content-type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+  }
 
   let upstream;
   try {
-    upstream = await requestUpstream(target, requestHeaders);
+    upstream = await requestUpstream(target, requestHeaders, 20000, methodHeader, bodyBytes);
   } catch (error) {
-    return fail('upstream fetch failed', 502);
+    // 502 是 relay 自身连不上上游：不带 x-bili-relay，让 Worker 判 infra 后回退直连一次。
+    return fail('upstream fetch failed', 502, { relayTag: false });
   }
 
   const outHeaders = new Headers();

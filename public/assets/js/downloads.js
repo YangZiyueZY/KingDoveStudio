@@ -67,7 +67,7 @@ function absoluteProxyUrl(url) {
 }
 
 // 生成 aria2 输入文件文本（-i list.txt）：每个任务 1 行 URL + 缩进配置行。
-// tasks: [{ url, name / filename, out, dir, referer, userAgent, isProxy }]
+// tasks: [{ url, name / filename, out, dir, referer, userAgent, isProxy, omitReferer, mirrorRewrite }]
 export function buildAria2ListText(tasks, options = {}) {
   const opts = options || {};
   const list = Array.isArray(tasks) ? tasks : [];
@@ -82,11 +82,17 @@ export function buildAria2ListText(tasks, options = {}) {
     const rawUrl = singleLine(item.url || item.proxyUrl || '');
     if (!rawUrl) return;
     const isProxy = item.isProxy !== undefined ? Boolean(item.isProxy) : (rawUrl.indexOf('/api/proxy') !== -1 || rawUrl.indexOf('/api/dl') !== -1);
-    const url = isProxy ? absoluteProxyUrl(rawUrl) : (item.mirrorRewrite !== false ? toMainlandMirrorUrl(rawUrl) : rawUrl);
+    // omitReferer 的任务（B 站去水印解析 TV 源）连镜像域名改写也一并跳过：上游直链的 host 与签名绑定。
+    const url = isProxy ? absoluteProxyUrl(rawUrl) : (item.mirrorRewrite !== false && item.omitReferer !== true ? toMainlandMirrorUrl(rawUrl) : rawUrl);
     if (isProxy) proxyCount += 1;
     const out = sanitizeAria2Out(item.out || item.filename || item.name, 'file_' + (index + 1));
     const dir = sanitizeAria2Dir(item.dir || opts.dir || '');
-    const referer = singleLine(inferAria2Referer({ url: rawUrl, service: item.service || '', referer: item.referer || opts.referer || '' }));
+    const referer = singleLine(inferAria2Referer({
+      url: rawUrl,
+      service: item.service || '',
+      referer: item.referer || opts.referer || '',
+      omitReferer: item.omitReferer === true,
+    }));
     const ua = singleLine(item.userAgent || item['user-agent'] || opts.userAgent || DESKTOP_UA);
     lines.push(url);
     lines.push('  out=' + out);
@@ -113,7 +119,8 @@ export function buildAria2Command(task) {
   const isProxy = rawUrl.indexOf('/api/proxy') !== -1 || rawUrl.indexOf('/api/dl') !== -1;
   const url = isProxy ? absoluteProxyUrl(rawUrl) : rawUrl;
   const parts = ['aria2c', '--max-connection-per-server=4', '--split=4'];
-  const referer = singleLine(item.referer || 'https://music.163.com/');
+  // omitReferer 的任务（B 站去水印解析 TV 源）连兜底的网易云 Referer 也不能加，否则上游会 403。
+  const referer = item.omitReferer === true ? '' : singleLine(item.referer || 'https://music.163.com/');
   if (referer) parts.push('--referer=' + shellQuote(referer));
   parts.push('--user-agent=' + shellQuote(singleLine(item.userAgent || DESKTOP_UA)));
   const out = sanitizeAria2Out(item.out || item.filename || item.name, 'download');
@@ -154,6 +161,9 @@ export function toMainlandMirrorUrl(rawUrl) {
 // 根据任务 URL 或所属服务推断防盗链 Referer（绝不给 B 站链接误传网易云 Referer）。
 export function inferAria2Referer(task) {
   const t = task || {};
+  // 首行短路：显式声明 omitReferer 的任务（B 站去水印解析 TV 源：上游只认 BiliTV UA、不认 Referer）
+  // 必须一无所获——只靠 referer:'' 会被下面的兜底逻辑改回 bilibili / netease Referer。
+  if (t.omitReferer === true) return '';
   const rawUrl = String(t.url || '');
   // 本站签名代理/直连跳转链接由 Worker 端注入 Referer，外部工具访问本站不需要带特定 Referer
   if (rawUrl.indexOf('/api/proxy') !== -1 || rawUrl.indexOf('/api/dl') !== -1) {
@@ -180,6 +190,7 @@ export function buildAria2AddUriParams(task, secret = '') {
   // 默认让 aria2 写入其自身配置的下载目录。仅当显式传入绝对路径 dir（如 D:/Downloads）时才传递。
   const dirRaw = String(t.dir || '').trim();
   if (/^(?:[A-Za-z]:[\/]|[\/])/.test(dirRaw)) optionsObj.dir = singleLine(dirRaw);
+  // omitReferer 的任务（B 站去水印解析 TV 源）由 inferAria2Referer 首行短路返回 ''，这里就不会写 referer 选项。
   const referer = inferAria2Referer(t);
   if (referer) optionsObj.referer = referer;
   const ua = t.userAgent ? singleLine(t.userAgent) : (referer.indexOf('bilibili.com') >= 0 ? DESKTOP_UA : '');
@@ -2359,22 +2370,28 @@ function buildAriaNgJson(tasks, options = {}) {
     const isProxy = raw.indexOf('/api/proxy') !== -1 || raw.indexOf('/api/dl') !== -1;
     const out = sanitizeAria2Out(task.out || task.name || task.filename, 'download');
     const dir = sanitizeAria2Dir(task.dir || '');
-    const referer = task.referer || opts.referer || 'https://music.163.com/';
-    const ua = String(task.userAgent || DESKTOP_UA);
+    // omitReferer 的任务（B 站去水印解析 TV 源）不能走 'https://music.163.com/' 兜底：Referer 留空，
+    // 只保留 User-Agent（TV 源由后端下发 BiliTV UA）。
+    const omitReferer = task.omitReferer === true;
+    const referer = omitReferer ? '' : (task.referer || opts.referer || 'https://music.163.com/');
+    const ua = String(task.userAgent || opts.userAgent || DESKTOP_UA);
     const optionsObj = {
       out: out,
       'max-connection-per-server': '4',
       split: '4',
-      referer: referer,
       'user-agent': ua,
     };
+    if (referer) optionsObj.referer = referer;
     if (dir) optionsObj.dir = dir;
+    const header = [];
+    if (referer) header.push('Referer: ' + referer);
+    header.push('User-Agent: ' + ua);
     return {
       url: isProxy ? absoluteProxyUrl(raw) : raw,
       dir: dir || '',
       out: out,
       options: optionsObj,
-      header: ['Referer: ' + referer, 'User-Agent: ' + ua],
+      header: header,
     };
   });
   return JSON.stringify(list, null, 2);

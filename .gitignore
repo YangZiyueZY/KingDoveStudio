@@ -6,3 +6,6 @@ dist/
 .DS_Store
 .local-runner/
 edgeone/bili-relay/.edgeone/
+
+# 本机长期记忆（开发踩坑与 Agent 注意事项），只留本机，不提交不推送
+.agent-memory/

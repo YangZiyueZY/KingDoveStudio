@@ -63,3 +63,91 @@ Worker 端（在主项目目录 `BetterStudio` 执行，使用 `npx wrangler sec
 - 代码目录：`extension/`，详细安装说明见 [`../extension/README.md`](../extension/README.md)。
 - 能力：从 `studio.sumuxi.cfd` 网页接收下载指令，临时为该 URL 添加 DNR `set` Referer 规则并调用 `chrome.downloads.download`（批量支持相对目录命名），下载完成自动清除规则；支持后台代推本机 aria2 RPC。
 - 安全合规：**不上架商店**，不读取 Cookie，不调用 `IDMan.exe` 命令行（规避 IDM 官方禁令），不承诺绕过会员/版权/风控。
+
+---
+
+## 四、去水印解析（TV 源）部署与回滚
+
+> 接口契约见 [`API.md`](API.md) 文末「去水印解析（TV 源，2027.01.02 新增）」；测试见 `tests/bilibili-tv.test.mjs`。
+
+### 1. 行为与默认值（上线前先确认）
+
+- 前端「去水印解析」是**显式按钮**（番剧隐藏），不会自动改变原有解析/下载路径；`channel` 缺省仍是 `web`。
+- 开关 `settings.bilibili.unwatermark` 缺省 `true`（`/api/config` 下发 `services.bilibili.unwatermark`）。它同时控制：前端入口显隐 + `/api/dl` 的 `src=tv` 是否 302 直连（关闭时 302 回 `/api/proxy`，行为等价于走代理）。
+- 未做 TV 扫码登录时用内置**游客 access_key**（最高 1080P）；登录后以 KV `bilitv:session` 里的账号 key 为准（高清/4K 需要大会员）。TV 端**不支持番剧**，且**只返回 DASH**（不返回 MP4 单文件）。
+
+### 2. 部署顺序：**先部署 EdgeOne relay，再部署 Worker**（不要反序）
+
+```bash
+# 1) 先发 relay（支持新 host、新头透传、POST + 签名 v2）
+cd edgeone/bili-relay
+edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas
+
+# 2) 再发 Worker
+cd ../..
+npm test && npm run typecheck
+npx wrangler deploy
+```
+
+**为什么不能反序**：新 Worker 的 TV 请求会打到旧 relay 上，旧 relay 不认识 `api.snm0516.aisee.tv` / `passport.snm0516.aisee.tv`，会直接返回 `403 target not allowed`（带 `x-bili-relay: edgeone`，Worker 不会当 infra 故障去直连重试），结果是**去水印解析与管理后台 TV 扫码全部 502/403 失败**。
+反之「先 relay 后 Worker」期间，新 relay 对老的 GET/v1 请求行为逐字节不变，**Web 端零影响**，可以放心先发。
+
+回滚顺序相反：**先回滚 Worker（或先关开关），再回滚 relay**。
+
+### 3. relay 侧变更（本次）
+
+- 白名单新增 TV 端主机：`api.snm0516.aisee.tv`（`/x/tv/playurl`）、`passport.snm0516.aisee.tv`（TV 扫码登录）。注意这两个**不是** `api.bilibili.com` / `passport.bilibili.com`。
+- 头透传新增 4 个：`x-bili-buvid→buvid`、`x-bili-app-key→app-key`、`x-bili-env→env`、`x-bili-content-type→content-type`（Worker 只在调用方给了对应头时才发，缺省不发）。
+- 支持 **POST**（仅白名单主机）：Worker 仍以 `GET` 调 relay，用 `x-bili-method: POST` + `x-bili-body`（标准 base64，解码后 ≤64 KiB）表达；签名走 v2：
+  `x-bili-sig2 = hex(HMAC-SHA256(secret, ts + "\n" + "POST" + "\n" + target + "\n" + sha256Hex(bodyBytes)))`。老 GET/v1（`x-bili-sig`）逐字节不变。
+- `fail()` 分类：relay 自身失败里**只有 `502 upstream fetch failed` 不带 `x-bili-relay: edgeone`**（Worker 据此回退直连一次）；`400/401/403/405/413/503` 仍带该头，Worker 视作 relay 的答复、不回退。
+- 细节与示例见 [`../edgeone/bili-relay/README.md`](../edgeone/bili-relay/README.md)。
+
+### 4. Worker 端环境变量 / secret
+
+TV 端凭据全部有内置默认值（appkey/appsec 是公开常量），**正常情况下无需配置**；只有需要换 key 或用固定账号 key 时才设置。用 `npx wrangler secret put <NAME>` 写入（不要写进仓库、不要写进 `wrangler.jsonc` 的 vars）：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `BILI_TV_APPKEY` | 否 | TV 端 appkey，缺省内置 `4409…`（公开常量）。改了它必须同时改 `BILI_TV_APPSEC` |
+| `BILI_TV_APPSEC` | 否 | TV 端签名密钥 appsec，缺省内置（公开常量） |
+| `BILI_TV_ACCESS_KEY` | 否 | TV 端 access_key。**按 secret 处理**（`wrangler secret put BILI_TV_ACCESS_KEY`），只在没有 KV 账号会话时兜底；优先级：KV `bilitv:session`.accessKey → 本变量 → 内置游客 key |
+| `BILI_TV_BUVID` | 否 | TV 请求头 `buvid`，缺省内置固定值 |
+
+已有的 `BILI_RELAY_URL` / `BILI_RELAY_SECRET` / `PROXY_SECRET` 无需改动（未设 `BILI_RELAY_SECRET` 时仍由 `PROXY_SECRET` 派生）。
+
+### 5. 上线验证清单
+
+```bash
+# 1) 配置是否下发（应为 true）
+curl -s https://<站点>/api/config | grep -o '"unwatermark":[a-z]*'
+
+# 2) 去水印解析（公开接口，游客 key 即可）——应返回 channel=tv / durl:[] / userAgent
+curl -s 'https://<站点>/api/bilibili/playinfo?kind=video&channel=tv&aid=<aid>&cid=<cid>&qn=80' \
+  | head -c 400
+
+# 3) 三种 400（应分别是「去水印解析暂不支持番剧」「缺少 aid」「去水印解析只返回 DASH」）
+curl -s 'https://<站点>/api/bilibili/playinfo?kind=bangumi&ep_id=1&cid=1&channel=tv&aid=1'
+curl -s 'https://<站点>/api/bilibili/playinfo?kind=video&bvid=BV1xx411c7mD&cid=1&channel=tv'
+curl -s 'https://<站点>/api/bilibili/playinfo?kind=video&bvid=BV1xx411c7mD&cid=1&channel=tv&aid=1&format=mp4'
+
+# 4) Web 缺省回归（不应出现 channel / userAgent 字段）
+curl -s 'https://<站点>/api/bilibili/playinfo?bvid=BV1xx411c7mD&cid=<cid>&qn=80' | grep -c '"channel"'
+```
+
+管理后台：`/admin` → 账号 → 「扫码添加」默认弹 **TV 二维码**（一次扫码同时拿 TV `access_key` 与网页 Cookie，即「双登」）；面板会显示 TV 会话摘要（`GET /api/admin/bilibili-tv/status`，**绝不回显 access_key**）。需要老流程时切到 Web 二维码。
+
+### 6. 回滚方式（首选开关，不用回滚代码）
+
+1. **只关去水印解析**：管理后台「设置」把 `bilibili.unwatermark` 关掉（或 `POST /api/admin/settings` body `{"bilibili":{"unwatermark":false}}`）。效果：前端隐藏「去水印解析」入口；`/api/dl` 的 `src=tv` 一律 302 回 `/api/proxy` + 原 query（等价于走代理）；`/api/config` 下发 `unwatermark:false`。**Web 解析/下载链路不受影响。**
+2. **清掉 TV 账号会话**：KV 删除 `bilitv:session` 即可退回游客 access_key（`clearBiliTvSession`）；扫码会话 `qr:bilitv:<auth_code>` 有 300s TTL，会自然过期。
+3. **回滚代码**：先回滚 Worker（`npx wrangler rollback` 或部署上一个版本），确认无 TV 流量后再回滚 relay。顺序反了会让旧 Worker 打到新 relay —— 老 GET/v1 路径不受影响，属于可接受状态，但仍建议按「先 Worker 后 relay」回滚。
+4. **紧急止血**：删除 EdgeOne 的 `BILI_RELAY_SECRET` 会让 relay 直接 503，此时 Web 端也会受影响（Worker 对 503 不回退直连），**不要用这一招**；优先用第 1 条的开关。
+
+### 7. 已知限制与排查
+
+- TV 端**不认 Cookie**：带 Cookie 调 `/x/tv/playurl` 仍是 `is_login=false`、只有 80/64/32 三档；高清要走账号 `access_key`（TV 扫码登录）而不是网页 Cookie。
+- TV 直链常是 `http://`（IP 节点 + 8000/4480 端口），这类链接**不能**经 `/api/proxy`（白名单 + 端口限制），只能走 `/api/dl` 302 或用下载工具直连；`/api/dl` 对 TV 目标额外做公网 IPv4 校验（拒绝私网/环回/CGNAT/链路本地/组播与 IPv6 字面量）。
+- 浏览器内播放/合并对 TV 直链不适用（http 混合内容 + 无 CORS），去水印解析在工具模式（aria2）下交付：清单**省略 Referer**、`User-Agent` 用 BiliTV UA、**不改写镜像域名**（host 与签名绑定）。
+- TV 通道**不走家中回退节点**（家中 relay 不认识 TV 端接口）；遇到 `-10403` 会直接返回 `bilibili_region`。
+- 排查顺序：`/api/config` 看 `unwatermark` → 看 `/api/admin/bilibili-tv/status` 是否已登录 → 看 relay 是否返回 `403 target not allowed`（说明 relay 还是旧版，见第 2 节部署顺序）→ 看 `/api/dl` 的 403 错误码（`bad_port` / `bad_path` / `host_not_allowed` / `bad_signature`）。

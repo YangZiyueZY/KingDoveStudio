@@ -392,10 +392,6 @@
                     <option value="16">360P 流畅</option>
                   </select>
                 </label>
-                <label class="ef-setting sett-url">
-                  <span><b>B 站下载代理接口</b><small>可留空。填写独立部署的 B 站下载代理 Worker 根地址（以 /api/proxy 结尾的完整接口地址会自动还原；源码见项目 bili-proxy/）后，B 站视频、音频与字幕的代理下载链接由该 Worker 提供；留空或调用失败时回退本站 /api/proxy。</small></span>
-                  <input class="sett-url-input" type="url" name="bilibiliProxyUrl" maxlength="300" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://betterstudio-bili-proxy.example.workers.dev" aria-label="B 站下载代理接口">
-                </label>
                 <label class="ef-setting sett-check">
                   <span><b>允许 B 站 302 直连（显式开启）</b><small>默认关闭，B 站仍走 Worker 代理转发。开启后接口会返回 /api/dl 跳转链接；下载请求优先尝试直连（失败自动回退代理），跳转响应带 no-referrer 防盗链策略，仍受 CDN 防盗链与 URL 时效影响。</small></span>
                   <input type="checkbox" name="bilibiliDirect" aria-label="允许 B 站 302 直连">
@@ -403,6 +399,10 @@
                 <label class="ef-setting sett-check">
                   <span><b>备用内网解析节点回退</b><small>可选高级功能，需另行配置自建内网节点与访问凭据后生效。未配置时完全不启用；开启后仅在主解析服务不可用时尝试调用自建备用节点。</small></span>
                   <input type="checkbox" name="bilibiliHomeNode" aria-label="启用备用内网解析节点回退">
+                </label>
+                <label class="ef-setting sett-check">
+                  <span><b>去水印解析（TV 源）入口</b><small>默认开启。开启后工作台清晰度区会显示「去水印解析」按钮，改用 B 站 TV 端接口取流（不带水印，最高 1080P；仅支持非番剧、只返回 DASH，页内播放与 MP4 不可用）。关闭后隐藏该入口；已发出的 TV 直链在 /api/dl 会回落 /api/proxy。</small></span>
+                  <input type="checkbox" name="bilibiliUnwatermark" aria-label="启用去水印解析（TV 源）入口">
                 </label>
               </fieldset>
               <p class="ef-notice" id="settingsError" data-flag="出错" role="alert" hidden></p>
@@ -447,6 +447,14 @@
         <div class="qr-side">
           <p class="qr-state ef-state is-draft" id="qrState" aria-live="polite">正在申请二维码…</p>
           <p class="ef-field qr-count" id="qrCount">剩余 -- 秒</p>
+          <div class="qr-mode" id="qrModeRow" hidden>
+            <p class="ef-field"><b>扫码方式：</b>TV 二维码扫码成功后会同时写入 TV 会话与网页 Cookie（双登）；Web 二维码只写网页 Cookie。</p>
+            <p class="ef-actions">
+              <button class="ef-btn small" type="button" data-qr-mode="tv" aria-pressed="true">TV 二维码（默认）</button>
+              <button class="ef-btn small" type="button" data-qr-mode="web" aria-pressed="false">Web 二维码</button>
+            </p>
+            <p class="ef-field" id="qrTvStatus">TV 会话：读取中…</p>
+          </div>
           <p class="ef-notice" id="qrNotice" data-flag="出错" role="alert" hidden></p>
           <p class="ef-actions">
             <button class="ef-btn small" type="button" id="qrRefresh">重新生成</button>

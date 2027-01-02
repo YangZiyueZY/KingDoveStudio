@@ -31,7 +31,14 @@ import {
   pollNeteaseQr,
   verifyNeteaseCookie,
 } from '../services/netease';
-import { biliNav, createBiliQr, pollBiliQr } from '../services/bilibili';
+import {
+  biliNav,
+  biliTvStatus,
+  createBiliQr,
+  createBiliTvQr,
+  pollBiliQr,
+  pollBiliTvQr,
+} from '../services/bilibili';
 
 const PREFIX = '/api/admin';
 const MAX_DAYS = 90;
@@ -211,11 +218,37 @@ async function verifyAccount(env: Env, service: Service, id: string): Promise<Re
   return ok(data);
 }
 
-async function createQr(env: Env, service: Service): Promise<Response> {
+/** 扫码登录通道：`mode=web` 走网页端二维码，其余（含缺省）走 TV 端双登二维码。 */
+function qrMode(url: URL): 'tv' | 'web' {
+  return str(url.searchParams.get('mode')).toLowerCase() === 'web' ? 'web' : 'tv';
+}
+
+/** TV 双登摘要：优先用轮询结果里的 tv，缺失时回读 KV 会话摘要（绝不回显 accessKey）。 */
+async function tvSummary(env: Env, tv: unknown): Promise<Record<string, unknown>> {
+  if (tv && typeof tv === 'object' && !Array.isArray(tv)) return tv as Record<string, unknown>;
+  try {
+    const status = await biliTvStatus(env);
+    return {
+      mid: status.mid,
+      uname: status.uname,
+      vipLabel: status.vipLabel,
+      expiresAt: status.expiresAt ?? null,
+      verified: status.verified,
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function createQr(env: Env, service: Service, url: URL): Promise<Response> {
   try {
     if (service === 'netease') {
       const qr = await createNeteaseQr(env);
       return ok({ key: qr.key, url: qr.url, qrSvg: renderQrSvg(qr.url), expiresIn: 200 });
+    }
+    if (qrMode(url) === 'tv') {
+      const qr = await createBiliTvQr(env);
+      return ok({ key: qr.key, url: qr.url, qrSvg: qr.qrSvg, expiresIn: 180, mode: 'tv' });
     }
     const qr = await createBiliQr(env);
     return ok({ key: qr.key, url: qr.url, qrSvg: qr.qrSvg, expiresIn: 200 });
@@ -223,6 +256,33 @@ async function createQr(env: Env, service: Service): Promise<Response> {
     if (error instanceof HttpError) throw error;
     return fail(`生成二维码失败：${errorText(error)}`, 502, 'qr_failed');
   }
+}
+
+/** TV 扫码轮询：登录成功后与网页端共用同一条 upsertAccount 落库路径。 */
+async function pollTvQr(env: Env, key: string): Promise<Response> {
+  const result = await pollBiliTvQr(env, key);
+  if (result.state !== 'success' || !result.cookie) {
+    return ok({ state: result.state, message: result.message || '' });
+  }
+  const profile = result.profile || {};
+  let account: AccountMeta;
+  try {
+    account = await upsertAccount(env, 'bilibili', result.cookie, {
+      mid: profile.mid,
+      name: profile.name,
+      vipStatus: profile.vipStatus,
+      vipLabel: profile.vipLabel,
+      level: profile.level,
+    });
+  } catch (error) {
+    return ok({ state: 'error', message: `登录成功但保存账号失败：${errorText(error)}` });
+  }
+  return ok({
+    state: 'success',
+    message: result.message || '登录成功',
+    account,
+    tv: await tvSummary(env, result.tv),
+  });
 }
 
 async function pollQr(env: Env, service: Service, url: URL): Promise<Response> {
@@ -246,6 +306,7 @@ async function pollQr(env: Env, service: Service, url: URL): Promise<Response> {
     }
     return ok({ state: 'success', message: result.message || '登录成功', account });
   }
+  if (qrMode(url) === 'tv') return pollTvQr(env, key);
   const result = await pollBiliQr(env, key);
   if (result.state !== 'success' || !result.cookie) {
     return ok({ state: result.state, message: result.message || '' });
@@ -334,7 +395,7 @@ async function handleQr(request: Request, env: Env, method: string, segments: st
   const action = segments[2] || '';
   if (action === 'create') {
     if (method !== 'POST') return methodNotAllowed();
-    return createQr(env, service);
+    return createQr(env, service, url);
   }
   if (action === 'poll') {
     if (method !== 'GET') return methodNotAllowed();
@@ -375,6 +436,15 @@ async function handleDiagnostics(env: Env): Promise<Response> {
 }
 
 const CLIENT_ERROR_FORWARD_PARAMS = ['limit', 'cursor', 'severity', 'category', 'stage', 'q', 'since', 'until', 'hideNoise', 'group'] as const;
+
+/** TV 端登录状态摘要（biliTvStatus 只回摘要，绝不回显 accessKey）。 */
+async function handleBiliTvStatus(env: Env): Promise<Response> {
+  try {
+    return ok(await biliTvStatus(env));
+  } catch (error) {
+    return fail('读取 TV 登录状态失败：' + errorText(error), 502, 'tv_status_failed');
+  }
+}
 
 function forwardSearchParams(url: URL): string {
   const params = new URLSearchParams();
@@ -536,7 +606,7 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       return fail('bilibili 设置格式不正确', 400, 'bad_settings');
     }
     const input = raw as Record<string, unknown>;
-    const next: { enabled?: boolean; defaultQn?: number; proxyUrl?: string; biliDirect?: boolean; homeNode?: { enabled?: boolean } } = {};
+    const next: { enabled?: boolean; defaultQn?: number; biliDirect?: boolean; unwatermark?: boolean; homeNode?: { enabled?: boolean } } = {};
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') return fail('bilibili.enabled 必须为布尔值', 400, 'bad_settings');
       next.enabled = input.enabled;
@@ -547,44 +617,13 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       }
       next.defaultQn = input.defaultQn;
     }
-    if (input.proxyUrl !== undefined) {
-      if (typeof input.proxyUrl !== 'string') return fail('bilibili.proxyUrl 必须为文本', 400, 'bad_settings');
-      const rawUrl = input.proxyUrl.trim();
-      if (rawUrl.length > 300) return fail('B 站下载代理接口不能超过 300 个字符', 400, 'bad_proxy_url');
-      if (rawUrl) {
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(rawUrl);
-        } catch {
-          return fail('B 站下载代理接口不是合法的 URL', 400, 'bad_proxy_url');
-        }
-        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-          return fail('B 站下载代理接口只支持 http(s) 地址', 400, 'bad_proxy_url');
-        }
-        if (parsedUrl.username || parsedUrl.password) {
-          return fail('B 站下载代理接口不能包含用户名或密码', 400, 'bad_proxy_url');
-        }
-        if (parsedUrl.search || parsedUrl.hash) {
-          return fail('B 站下载代理接口不能包含查询参数或锚点', 400, 'bad_proxy_url');
-        }
-        const pathSuffix = parsedUrl.pathname.replace(/\/+$/, '');
-        if (pathSuffix) {
-          if (pathSuffix === '/api/proxy' || pathSuffix === '/api/issue') {
-            // 允许直接粘贴完整接口地址，存储时还原为 Worker 根地址。
-            parsedUrl.pathname = '/';
-          } else {
-            return fail('B 站下载代理接口只填写 Worker 根地址（如 https://example.workers.dev）', 400, 'bad_proxy_url');
-          }
-        }
-        // 统一去掉末尾斜杠，运行时再拼接 /api/issue 与 /api/proxy。
-        next.proxyUrl = parsedUrl.toString().replace(/\/+$/, '');
-      } else {
-        next.proxyUrl = '';
-      }
-    }
     if (input.biliDirect !== undefined) {
       if (typeof input.biliDirect !== 'boolean') return fail('bilibili.biliDirect 必须为布尔值', 400, 'bad_settings');
       next.biliDirect = input.biliDirect;
+    }
+    if (input.unwatermark !== undefined) {
+      if (typeof input.unwatermark !== 'boolean') return fail('bilibili.unwatermark 必须为布尔值', 400, 'bad_settings');
+      next.unwatermark = input.unwatermark;
     }
     if (input.homeNode !== undefined) {
       const rawHome = input.homeNode;
@@ -667,6 +706,10 @@ export async function handleAdminRoutes(request: Request, env: Env, ctx: Executi
 
   if (segments[0] === 'accounts') return handleAccounts(request, env, method, segments);
   if (segments[0] === 'qr') return handleQr(request, env, method, segments, url);
+  if (segments.length === 2 && segments[0] === 'bilibili-tv' && segments[1] === 'status') {
+    if (method !== 'GET') return methodNotAllowed();
+    return handleBiliTvStatus(env);
+  }
   if (segments.length === 1 && segments[0] === 'stats') {
     if (method !== 'GET') return methodNotAllowed();
     return handleStats(env, url);

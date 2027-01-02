@@ -7,7 +7,6 @@ import { handleAdminRoutes } from './routes/admin';
 import { handleNeteaseRoutes } from './routes/netease';
 import { handleBilibiliRoutes } from './routes/bilibili';
 import { handleVisitRoutes } from './routes/visit';
-import { handleInternalRoutes } from './routes/internal';
 import { handleClientErrorRoutes } from './routes/client-errors';
 import { handleFeedbackRoutes } from './routes/feedback';
 import { handleDiagRoutes } from './routes/diag';
@@ -50,12 +49,13 @@ export default {
                 enabled: settings.bilibili.enabled,
                 defaultQn: settings.bilibili.defaultQn,
                 biliDirect: settings.bilibili.biliDirect === true,
+                unwatermark: settings.bilibili.unwatermark !== false,
               },
             },
           }, { headers: { 'cache-control': 'no-store' } });
         }
 
-        const handlers = [handleProxyRoutes, handleDlRoutes, handleInternalRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes, handleClientErrorRoutes, handleFeedbackRoutes, handleDiagRoutes];
+        const handlers = [handleProxyRoutes, handleDlRoutes, handleAdminRoutes, handleNeteaseRoutes, handleBilibiliRoutes, handleVisitRoutes, handleClientErrorRoutes, handleFeedbackRoutes, handleDiagRoutes];
         for (const handler of handlers) {
           const response = await handler(request, env, ctx, url);
           if (response) return response;

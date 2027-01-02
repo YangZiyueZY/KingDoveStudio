@@ -272,7 +272,7 @@ test('集成测试：Worker home-resolver HMAC 与家中 server.mjs 互通，并
 
   try {
     const settings = JSON.stringify({
-      bilibili: { enabled: true, defaultQn: 80, proxyUrl: '', biliDirect: true, homeNode: { enabled: true } },
+      bilibili: { enabled: true, defaultQn: 80, biliDirect: true, homeNode: { enabled: true } },
     });
     const kv = makeKv({ settings });
     const env = makeEnv({

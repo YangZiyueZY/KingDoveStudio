@@ -2,9 +2,9 @@ import type { Env } from '../env';
 import type { Settings } from '../types';
 import { BILI_QUALITY_SHORT } from '../types';
 import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
-import { signBiliProxyTargets } from '../lib/bili-proxy';
-import type { BiliProxyTarget } from '../lib/bili-proxy';
 import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
+import type { ProxyTarget } from '../lib/sign';
+import { isProxyableTvUrl, pickTvDirectUrl, pickTvProxyableUrl } from '../lib/bili-tv';
 import { formatErrorDetail, recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
 import { BiliUpstreamError, isBiliStructuredError } from '../services/bilibili';
@@ -253,13 +253,67 @@ async function handleResolve(request: Request, env: Env, settings: Settings): Pr
   };
 }
 
+type BiliProxyTarget = Omit<ProxyTarget, 'service'>;
+
 interface PendingProxy {
   target: BiliProxyTarget;
   assign: (proxyUrl: string) => void;
 }
 
+type PlayChannel = 'web' | 'tv';
+
+/**
+ * 去水印解析（TV 通道）的下载链接：
+ * - baseUrl / backupUrls 保持上游原样，供用户端工具（aria2 等）直接使用；
+ * - proxyUrl 只在存在「A 类可代理候选」时签发本站 /api/proxy 链接，否则为空；
+ * - directUrl 用首个候选（A 类优先）签成 /api/dl 直链，供工具模式或 302 直连使用；
+ * - 备份只放 A 类候选，避免把不可代理的地址塞进代理回退链。
+ */
+async function attachPlayProxyTv(env: Env, play: any, base: string): Promise<void> {
+  const dash = play?.dash;
+  const groups: { key: 'video' | 'audio' | 'dolby' | 'flac'; kind: 'video' | 'audio' }[] = [
+    { key: 'video', kind: 'video' },
+    { key: 'audio', kind: 'audio' },
+    { key: 'dolby', kind: 'audio' },
+    { key: 'flac', kind: 'audio' },
+  ];
+  for (const { key, kind } of groups) {
+    const streams = Array.isArray(dash?.[key]) ? dash[key] : [];
+    for (const stream of streams) {
+      if (!stream || typeof stream !== 'object') continue;
+      const id = Number(stream.id);
+      stream.qualityShort = BILI_QUALITY_SHORT[id] || '';
+      const filename = kind === 'video'
+        ? `${base}_${stream.qualityShort || String(stream.id ?? '')}.m4s`
+        : `${base}_audio.m4a`;
+      const candidates: string[] = [str(stream.baseUrl), ...(Array.isArray(stream.backupUrls) ? stream.backupUrls : [])]
+        .filter((item: unknown): item is string => typeof item === 'string' && item !== '');
+      const primary = pickTvProxyableUrl(stream);
+      const direct = pickTvDirectUrl(stream);
+      const backups = candidates.filter((item) => item !== primary && isProxyableTvUrl(item)).slice(0, 3);
+      stream.proxyUrl = primary
+        ? await signProxyUrl(env, { url: primary, service: 'bilibili', kind, filename, download: true, backups, src: 'tv' })
+        : '';
+      stream.directUrl = direct
+        ? directUrlFromProxyUrl(await signProxyUrl(env, { url: direct, service: 'bilibili', kind, filename, download: true, backups, src: 'tv' }))
+        : '';
+    }
+  }
+  // TV playurl 固定返回 durl: []；真出现 mp4 分片时保持上游 URL 原样，不签发代理。
+  const durl = Array.isArray(play?.durl) ? play.durl : [];
+  for (const entry of durl) {
+    if (!entry || typeof entry !== 'object') continue;
+    entry.proxyUrl = '';
+    entry.directUrl = '';
+  }
+}
+
 /** 给 DASH 每个流和 durl 每项补 proxyUrl；视频流额外补 qualityShort。 */
-async function attachPlayProxy(env: Env, settings: Settings, play: any, base: string): Promise<void> {
+async function attachPlayProxy(env: Env, settings: Settings, play: any, base: string, channel: PlayChannel = 'web'): Promise<void> {
+  if (channel === 'tv') {
+    await attachPlayProxyTv(env, play, base);
+    return;
+  }
   const biliDirect = settings.bilibili.biliDirect === true;
   const directSetters: Array<(url: string) => void> = [];
   const settersTargets: BiliProxyTarget[] = [];
@@ -330,13 +384,7 @@ async function attachPlayProxy(env: Env, settings: Settings, play: any, base: st
     }
   }
   if (pending.length === 0) return;
-  let urls: string[];
-  try {
-    urls = await signBiliProxyTargets(env, settings.bilibili.proxyUrl, pending.map((entry) => entry.target));
-  } catch (error) {
-    // 独立下载代理签发失败不应让整个 playinfo 失败；退回本站签名
-    urls = await Promise.all(pending.map((entry) => signProxyUrl(env, { ...entry.target, service: 'bilibili' })));
-  }
+  const urls = await Promise.all(pending.map((entry) => signProxyUrl(env, { ...entry.target, service: 'bilibili' })));
   pending.forEach((entry, index) => entry.assign(urls[index] || ''));
   if (biliDirect) {
     // directUrl 必须是本站 /api/proxy 签名的换路径版本，确保 /api/dl 能验签通过
@@ -350,18 +398,29 @@ async function attachPlayProxy(env: Env, settings: Settings, play: any, base: st
 
 async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<HandlerResult> {
   const q = url.searchParams;
+  // channel 缺省 web：老链路一律走原有逻辑；只有显式 channel=tv 才走「去水印解析」（TV 端 playurl）。
+  const channel: PlayChannel = str(q.get('channel')) === 'tv' ? 'tv' : 'web';
   const bvid = str(q.get('bvid')).slice(0, 64);
   const kind = str(q.get('kind')) || 'video';
   const cid = parseRequiredId(q.get('cid'), 'cid');
   const epId = parseOptionalId(q.get('ep_id'), 'ep_id');
+  const aid = parseOptionalId(q.get('aid'), 'aid');
+  if (channel === 'tv') {
+    if (kind === 'bangumi') throw new HttpError('去水印解析暂不支持番剧', 400, 'bad_request');
+    if (!aid) throw new HttpError('缺少 aid', 400, 'bad_request');
+  }
   if (kind === 'bangumi' && !epId) throw new HttpError('缺少 ep_id', 400, 'bad_request');
-  if (kind !== 'bangumi' && !bvid) throw new HttpError('缺少 bvid', 400, 'bad_request');
+  // TV 端以 aid 作为 object_id，不强制要求 bvid；Web 端仍是原来的 bvid 必填。
+  if (kind !== 'bangumi' && !bvid && !(channel === 'tv' && aid)) throw new HttpError('缺少 bvid', 400, 'bad_request');
 
   const formatRaw = str(q.get('format')) || 'dash';
   if (formatRaw !== 'dash' && formatRaw !== 'mp4') {
     throw new HttpError('format 只支持 dash 或 mp4', 400, 'bad_request');
   }
   const format: 'dash' | 'mp4' = formatRaw;
+  if (channel === 'tv' && format === 'mp4') {
+    throw new HttpError('去水印解析只返回 DASH', 400, 'bad_request');
+  }
 
   let qn: number;
   const qnText = str(q.get('qn'));
@@ -373,7 +432,8 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
   }
 
   const title = str(q.get('title')).slice(0, 200);
-  const cookie = await getDefaultCookie(env, SERVICE);
+  // TV 端不带主站 Cookie（去水印播放地址来自 TV 端接口，游客即可）。
+  const cookie = channel === 'tv' ? '' : await getDefaultCookie(env, SERVICE);
   const playParams = {
     bvid: bvid || undefined,
     cid,
@@ -382,14 +442,18 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
     ep_id: epId,
     format,
     title,
+    ...(channel === 'tv' ? { aid, channel } : {}),
   };
   let play: any;
   let viaHome = false;
   try {
     play = await biliPlayinfo(env, cookie, playParams);
   } catch (error) {
-    const fallback = await runWithHomeFallback(env, settings, error, (mode) =>
-      callHomePlayinfo(env, { params: playParams, cookieMode: mode }));
+    // TV 通道没有家中回退（家中的 relay 不认识 TV 端接口），直接抛原始错误。
+    const fallback = channel === 'tv'
+      ? null
+      : await runWithHomeFallback(env, settings, error, (mode) =>
+        callHomePlayinfo(env, { params: playParams, cookieMode: mode }));
     if (!fallback) throw error;
     play = fallback.value;
     viaHome = true;
@@ -397,7 +461,7 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
 
   // title 只用于文件名，必须 sanitizeFilename。
   const base = sanitizeFilename(title || bvid || `bilibili_${cid}`, `bilibili_${cid}`);
-  await attachPlayProxy(env, settings, play, base);
+  await attachPlayProxy(env, settings, play, base, channel);
   const videoCount = Array.isArray(play?.dash?.video) ? play.dash.video.length : 0;
   const audioCount = Array.isArray(play?.dash?.audio) ? play.dash.audio.length : 0;
   const durlCount = Array.isArray(play?.durl) ? play.durl.length : 0;
@@ -407,7 +471,7 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
   if (viaHome) play.resolvedBy = 'home';
   return {
     data: play,
-    detail: `cid:${cid} bvid:${bvid || '-'} qn:${play?.qn ?? qn} format:${format} streams:${videoCount}/${audioCount}/${durlCount}${viaHome ? ' via:home' : ''}`,
+    detail: `cid:${cid} bvid:${bvid || '-'} qn:${play?.qn ?? qn} format:${format} streams:${videoCount}/${audioCount}/${durlCount}${viaHome ? ' via:home' : ''}${channel === 'tv' ? ' channel:tv' : ''}`,
   };
 }
 
@@ -472,7 +536,7 @@ async function handleSubtitles(env: Env, settings: Settings, url: URL): Promise<
     }
     return { ...item, proxyUrl: '' };
   });
-  const urls = await signBiliProxyTargets(env, settings.bilibili.proxyUrl, pending.map((entry) => entry.target));
+  const urls = await Promise.all(pending.map((entry) => signProxyUrl(env, { ...entry.target, service: 'bilibili' })));
   pending.forEach((entry, index) => { items[entry.index].proxyUrl = urls[index] || ''; });
   return {
     data: {

@@ -46,7 +46,7 @@ function normalizePlay(raw) {
   const normStream = (s) => ({
     id: Number(firstDefined(s.id, s.qn, 0)),
     baseUrl: s.baseUrl || s.base_url || s.url || '',
-    backupUrls: (Array.isArray(s.backupUrls) ? s.backupUrls : (Array.isArray(s.backup_urls) ? s.backup_urls : [])).slice(0, 3),
+    backupUrls: (Array.isArray(s.backupUrls) ? s.backupUrls : (Array.isArray(s.backup_urls) ? s.backup_urls : [])).slice(0, 8),
     proxyUrl: s.proxyUrl || s.proxy_url || '',
     directUrl: s.directUrl || s.direct_url || '',
     bandwidth: Number(s.bandwidth || 0),
@@ -56,6 +56,7 @@ function normalizePlay(raw) {
     frameRate: s.frameRate || s.frame_rate || '',
     mimeType: s.mimeType || s.mime_type || '',
     qualityShort: s.qualityShort || s.quality_short || '',
+    size: Number(s.size || 0),
   });
   const qualities = (Array.isArray(p.qualities) ? p.qualities : []).map((q) => ({
     qn: Number(firstDefined(q.qn, q.id, 0)),
@@ -85,7 +86,69 @@ function normalizePlay(raw) {
     loggedIn: Boolean(firstDefined(p.loggedIn, p.logged_in)),
     resolvedBy: p.resolvedBy || '',
     format: p.format || '',
+    // 去水印解析（TV 源）：后端只在 TV 分支下发这两个字段；Web 分支没有，缺省按普通解析处理。
+    channel: p.channel === 'tv' ? 'tv' : 'web',
+    userAgent: p.userAgent || p.user_agent || '',
   };
+}
+
+// ---------- 去水印解析（TV 源）辅助：与后端保持同一套判定规则 ----------
+
+// 「直链」面板标注用，与 src/lib/proxy.ts 的 isAllowedProxyHost(host, 'bilibili') 白名单一致。
+const BILI_PROXY_HOSTS = [
+  'bilivideo.com', 'bilivideo.cn', 'hdslb.com', 'biliimg.com', 'akamaized.net',
+  'bilibili.com', 'biliapi.net', 'biliapi.com', 'szbdyd.com', 'b23.tv',
+  'mountaintoys.cn', 'acgvideo.com',
+];
+
+// 与 src/lib/bili-tv.ts 的 isProxyableTvUrl 同规则：http(s) + host 命中白名单 + 端口 ∈ {无, 80, 443}。
+// TV 直链常是 http://IP:8000/... 或 host:4480，本站 /api/proxy 不认，只能交给下载工具（aria2 / IDM 手动任务）。
+function isProxyableBiliUrl(url) {
+  const text = String(url || '').trim();
+  if (!text) return false;
+  let parsed = null;
+  try { parsed = new URL(text); } catch (error) { return false; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const port = parsed.port || '';
+  if (port !== '' && port !== '80' && port !== '443') return false;
+  const host = parsed.hostname.toLowerCase();
+  return BILI_PROXY_HOSTS.some((suffix) => host === suffix || host.endsWith('.' + suffix));
+}
+
+function isTvPlay(play) {
+  return Boolean(play && play.channel === 'tv');
+}
+
+// 一条 DASH 流的全部候选直链：baseUrl → backupUrls，去重且只留 http(s)。
+function streamCandidates(stream) {
+  const list = [];
+  const push = (value) => {
+    const text = String(value || '').trim();
+    if (/^https?:\/\//i.test(text) && list.indexOf(text) < 0) list.push(text);
+  };
+  if (stream) {
+    push(stream.baseUrl);
+    (stream.backupUrls || []).forEach(push);
+  }
+  return list;
+}
+
+// TV 源首选候选：A 类（可代理）优先，其次按 baseUrl → backupUrls 顺序（对齐后端 pickTvDirectUrl）。
+function pickTvPreferredUrl(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  for (const item of list) if (isProxyableBiliUrl(item)) return item;
+  return list.length ? list[0] : '';
+}
+
+// 打包条目（dashEntries 产出）上的候选直链；老条目 / MP4 条目只有 upstreamUrl，退化成单候选。
+function entryCandidates(entry) {
+  if (entry && Array.isArray(entry.candidates) && entry.candidates.length) return entry.candidates;
+  return streamCandidates({ baseUrl: entry && entry.upstreamUrl, backupUrls: [] });
+}
+
+function isSiteProxyUrl(url) {
+  const text = String(url || '');
+  return text.indexOf('/api/proxy') !== -1 || text.indexOf('/api/dl') !== -1;
 }
 
 function descBlock(text) {
@@ -120,9 +183,10 @@ function pickVideoStream(play, qn) {
   return pickOneCodec(list.filter((s) => s.id === bestId));
 }
 
-function pickAudioStream(play) {
+function pickAudioStream(play, allowDirect) {
   const dash = (play && play.dash) || {};
-  const pool = [...(dash.audio || []), ...(dash.flac || []), ...(dash.dolby || [])].filter((s) => s.proxyUrl);
+  // Web 仍要求 proxyUrl；TV 源（去水印解析）可能只有上游直链，allowDirect 时一并接受。
+  const pool = [...(dash.audio || []), ...(dash.flac || []), ...(dash.dolby || [])].filter((s) => s && (s.proxyUrl || (allowDirect && s.baseUrl)));
   if (!pool.length) return null;
   return pool.reduce((best, item) => (!best || item.bandwidth > best.bandwidth ? item : best), null);
 }
@@ -134,24 +198,49 @@ function pickAacAudioStream(play) {
 }
 
 function dashEntries(play, title, qn) {
+  const tv = isTvPlay(play);
   const video = pickVideoStream(play, qn);
-  if (!video || !video.proxyUrl) return null;
-  const audio = pickAudioStream(play);
+  // Web 分支逐字保留「必须有 proxyUrl」；TV 分支允许只有上游直链（不可代理时交给下载工具）。
+  if (!video || !(tv ? (video.proxyUrl || video.baseUrl) : video.proxyUrl)) return null;
+  const audio = pickAudioStream(play, tv);
   const base = safeName(title, 'bilibili', 80);
   const videoShort = video.qualityShort || biliQualityShort(video.id);
   const videoName = filenameFromProxy(video.proxyUrl) || (base + '_' + videoShort + '.m4s');
-  const entries = [{ name: videoName, url: video.proxyUrl, directUrl: video.directUrl || '', upstreamUrl: video.baseUrl || '', size: 0 }];
+  const entries = [{
+    name: videoName,
+    url: video.proxyUrl || '',
+    directUrl: video.directUrl || '',
+    upstreamUrl: video.baseUrl || '',
+    candidates: streamCandidates(video),
+    size: 0,
+  }];
   let audioName = '';
   if (audio) {
     audioName = filenameFromProxy(audio.proxyUrl) || (base + '_audio.m4a');
-    entries.push({ name: audioName, url: audio.proxyUrl, directUrl: audio.directUrl || '', upstreamUrl: audio.baseUrl || '', size: 0 });
+    entries.push({
+      name: audioName,
+      url: audio.proxyUrl || '',
+      directUrl: audio.directUrl || '',
+      upstreamUrl: audio.baseUrl || '',
+      candidates: streamCandidates(audio),
+      size: 0,
+    });
   }
   const quality = (play.qualities || []).find((q) => Number(q.qn) === Number(video.id));
   const qLabel = (quality && quality.label) || biliQualityLabel(video.id);
   const ffmpeg = audioName
     ? 'ffmpeg -i "' + videoName + '" -i "' + audioName + '" -c copy "' + base + '.mp4"'
     : 'ffmpeg -i "' + videoName + '" -c copy "' + base + '.mp4"';
-  return { entries, quality: qLabel + '（DASH）', note: 'DASH 音视频分离流；ffmpeg 合并命令：' + ffmpeg, command: ffmpeg, kind: 'dash' };
+  return {
+    entries,
+    quality: qLabel + (tv ? '（DASH · 去水印解析 TV 源）' : '（DASH）'),
+    note: 'DASH 音视频分离流；ffmpeg 合并命令：' + ffmpeg,
+    command: ffmpeg,
+    kind: 'dash',
+    // 源标记与 TV UA 随任务一起走：aria2 任务按源区分 Referer / UA / 镜像改写。
+    channel: tv ? 'tv' : 'web',
+    userAgent: (play && play.userAgent) || '',
+  };
 }
 
 function mp4Entries(play, title) {
@@ -172,6 +261,8 @@ function mp4Entries(play, title) {
     quality,
     note: durl.length > 1 ? 'B 站返回 ' + durl.length + ' 个 MP4 分段（durl），按顺序保存。' : '单文件 MP4（durl）',
     kind: 'mp4',
+    channel: isTvPlay(play) ? 'tv' : 'web',
+    userAgent: (play && play.userAgent) || '',
   };
 }
 
@@ -256,6 +347,10 @@ export function initBilibili() {
     page: 1,
     qn: 80,
     qnTouched: false,
+    // 解析源：'web' 普通解析（默认）；'tv' 去水印解析（TV 源，仅非番剧、显式点按钮切换）。
+    channel: 'web',
+    // 后端 /api/config 的 services.bilibili.unwatermark：false 时隐藏「去水印解析」入口。
+    unwatermark: true,
     play: null,
     playQn: 0,
     playSeq: 0,
@@ -316,22 +411,43 @@ export function initBilibili() {
     if (extraSub) extraSub.textContent = '可选';
   }
 
-  function fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format }, signal) {
+  function fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format, channel }, signal) {
     const params = new URLSearchParams();
+    // TV 源（去水印解析）：只有显式切到 tv 才带 channel=aid 等参数，Web 请求逐字保持原样。
+    // channel 显式传入时优先（合集打包等没有当前条目 aid 的场景必须固定走 web）。
+    const tv = (channel || state.channel) === 'tv' && kind !== 'bangumi';
     params.set('kind', kind === 'bangumi' ? 'bangumi' : 'video');
     if (bvid) params.set('bvid', bvid);
     if (cid) params.set('cid', String(cid));
     if (epId && kind === 'bangumi') params.set('ep_id', String(epId));
-    params.set('qn', String(qn || 80));
+    // TV 端最高只给到 80（1080P）：请求档位夹到 ≤80。
+    params.set('qn', String(tv ? Math.min(Number(qn) || 80, 80) : (qn || 80)));
     params.set('format', format || 'dash');
     if (title) params.set('title', title);
+    if (tv) {
+      params.set('channel', 'tv');
+      if (state.aid) params.set('aid', String(state.aid));
+    }
     return apiJSON('/api/bilibili/playinfo?' + params.toString(), { signal });
   }
 
   function qualitySectionHtml() {
+    const tv = state.channel === 'tv';
+    const showUnwatermark = state.unwatermark !== false && state.kind !== 'bangumi';
+    const channelRow = (showUnwatermark || tv)
+      ? '<p class="ef-actions bs-channel-row">' +
+          (showUnwatermark
+            ? '<button class="ef-btn small" type="button" data-bi-channel="' + (tv ? 'web' : 'tv') + '"' +
+              ' title="' + (tv ? '切回普通解析（Web 源）' : '改用 TV 端接口解析，画质更高且无 VVIP 水印；不支持番剧、只能 DASH 下载') + '">' +
+              (tv ? '恢复普通解析' : '去水印解析') + '</button>'
+            : '') +
+          '<span class="ef-field" id="bi-channel-now">当前来源：' + (tv ? '去水印解析（TV 源）' : '普通解析（Web 源）') + '</span>' +
+        '</p>'
+      : '';
     return '<div class="bs-section"><h3 class="bs-subhead"><span class="ef-pair"><span class="ef-eyebrow">Quality</span><span>清晰度</span></span><span class="ef-field" id="bi-quality-now">读取中…</span></h3>' +
       '<div class="bs-quality-grid" id="bi-quality-grid" role="group" aria-label="选择清晰度"><button class="ef-chip bs-qchip" type="button" disabled><span class="bs-qchip-short">读取中</span></button></div>' +
       '<p class="ef-field bs-hint">清晰度档位与是否可用取决于视频本身与当前可用权限；选择后用于本页播放、下载与加入打包。</p>' +
+      channelRow +
     '</div>';
   }
 
@@ -392,16 +508,19 @@ export function initBilibili() {
 
   function productActionsHtml(detail) {
     const ownerMid = detail.owner && detail.owner.mid;
+    const tv = state.channel === 'tv';
     return '<p class="ef-actions">' +
-      '<button class="ef-btn go" type="button" data-bi-action="play">本页播放</button>' +
-      '<button class="ef-btn" type="button" data-bi-action="mp4" title="720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）">转发下载 MP4</button>' +
+      '<button class="ef-btn go" type="button" data-bi-action="play"' + (tv ? ' disabled title="去水印解析（TV 源）不提供页内播放，请改用「转发下载 DASH」或下载工具模式"' : '') + '>本页播放</button>' +
+      '<button class="ef-btn" type="button" data-bi-action="mp4"' + (tv ? ' disabled title="去水印解析（TV 源）只返回 DASH，没有 MP4 直链"' : ' title="720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）"') + '>转发下载 MP4</button>' +
       '<button class="ef-btn" type="button" data-bi-action="dash" title="通过代理转发下载 DASH 音视频轨，在浏览器内打成 ZIP">转发下载 DASH</button>' +
       '<button class="ef-btn" type="button" data-bi-action="pack">加入打包</button>' +
       '<button class="ef-btn small" type="button" data-bi-action="direct" title="查看 MP4 / DASH 上游直链，可复制或直接打开">直链</button>' +
       (ownerMid ? '<button class="ef-btn small" type="button" data-bi-action="space" data-mid="' + esc(ownerMid) + '">UP 投稿</button>' : '') +
       (detail.url ? '<a class="ef-btn small" href="' + esc(detail.url) + '" target="_blank" rel="noopener noreferrer">B 站原页</a>' : '') +
     '</p>' +
-    '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；选中 1080P 及以上时，默认模式会在浏览器内把 DASH 音视频轨合并为 MP4（不重新编码）。浏览器兼容模式仅支持单文件/单分段 MP4 原生下载，不支持 DASH 合并与 ZIP 打包；下载工具模式可导出音视频流清单（附 Referer 与 ffmpeg 合并命令）。</p>';
+    (tv
+      ? '<p class="ef-field bs-hint">当前为「去水印解析（TV 源）」：只返回 DASH 音视频分离流，页内播放与 MP4 已停用。请用「转发下载 DASH」（可代理的候选经本站 /api/proxy 读流并打 ZIP）或切到下载工具模式导出 aria2 清单（已按 TV 源省略 Referer、使用 BiliTV User-Agent）。</p>'
+      : '<p class="ef-field bs-hint">B 站单文件 MP4 最高 720P；选中 1080P 及以上时，默认模式会在浏览器内把 DASH 音视频轨合并为 MP4（不重新编码）。浏览器兼容模式仅支持单文件/单分段 MP4 原生下载，不支持 DASH 合并与 ZIP 打包；下载工具模式可导出音视频流清单（附 Referer 与 ffmpeg 合并命令）。</p>');
   }
 
   function renderDetailView(detail) {
@@ -490,7 +609,11 @@ export function initBilibili() {
       '</button>';
     }).join('');
     const actual = list.find((q) => Number(q.qn) === Number(play.qn));
-    if (now) now.textContent = '返回 ' + (play.qualityLabel || (actual && actual.label) || biliQualityLabel(play.qn)) + (play.resolvedBy === 'home' ? ' · 大陆家中节点解析' : '');
+    if (now) {
+      now.textContent = '返回 ' + (play.qualityLabel || (actual && actual.label) || biliQualityLabel(play.qn)) +
+        (play.resolvedBy === 'home' ? ' · 大陆家中节点解析' : '') +
+        (isTvPlay(play) ? ' · 来源：去水印解析（TV 源）' : '');
+    }
   }
 
   function setChipPressed(qn) {
@@ -531,6 +654,47 @@ export function initBilibili() {
     } finally {
       if (mySeq === state.playSeq) setQualityBusy(false);
     }
+  }
+
+  // 「去水印解析」入口：显式切换解析源（TV / Web）→ 重置播放态 → 重新取 DASH。
+  function setChannel(next) {
+    const target = next === 'tv' ? 'tv' : 'web';
+    if (target === state.channel) return;
+    if (target === 'tv') {
+      if (state.kind === 'bangumi') {
+        setNotice(qualityNote, '去水印解析暂不支持番剧，请继续使用普通解析。', '去水印解析');
+        return;
+      }
+      if (!state.aid) {
+        setNotice(qualityNote, '当前条目缺少 aid，无法使用去水印解析，请继续使用普通解析。', '去水印解析');
+        return;
+      }
+      // TV 端最高只给到 80（1080P），档位一起夹住，避免清晰度按钮选不中。
+      if (Number(state.qn) > 80) {
+        state.qn = 80;
+        if (defaultQnEl) defaultQnEl.textContent = (state.qnTouched ? '所选 ' : '默认 ') + biliQualityLabel(state.qn);
+      }
+    }
+    state.channel = target;
+    state.play = null;
+    state.playQn = 0;
+    ++state.playSeq;
+    resetPlayer();
+    resetExtras();
+    setNotice(qualityNote, '');
+    if (state.detail) renderDetailView(state.detail);
+    loadPlayinfo({ format: 'dash' });
+  }
+
+  // 「去水印解析」入口显隐：后端 unwatermark 关闭时移除入口（已切到 TV 源时保留「恢复普通解析」以便退出）。
+  function syncChannelEntry() {
+    if (!result) return;
+    $$('.bs-channel-row', result).forEach((row) => {
+      const btn = row.querySelector('[data-bi-channel]');
+      if (!btn) return;
+      if (state.unwatermark === false && btn.dataset.biChannel !== 'web') btn.remove();
+      else if (state.channel !== 'tv') row.hidden = state.unwatermark === false;
+    });
   }
 
   function updateCollectionUi() {
@@ -664,6 +828,8 @@ export function initBilibili() {
       resetExtras();
       state.detail = data;
       state.kind = 'space';
+      // 合集视图没有「当前 aid」，去水印解析入口不适用于这里，切回普通解析。
+      state.channel = 'web';
       state.play = null;
       state.playQn = 0;
       renderCollection(data);
@@ -716,6 +882,8 @@ export function initBilibili() {
       resetExtras();
       state.detail = detail;
       state.kind = (detail && detail.kind) || 'video';
+      // 新条目回到普通解析（去水印解析是逐条目的显式选择）。
+      state.channel = 'web';
       state.play = null;
       state.playQn = 0;
       if (state.kind === 'video' || state.kind === 'bangumi') {
@@ -754,6 +922,8 @@ export function initBilibili() {
 
   // 请求 MP4（durl）：当前档位没有 MP4 时依次降档重试（B 站对部分视频只给低档 MP4）。
   async function fetchMp4Play(qn, title, signal, overrides = {}) {
+    // 去水印解析（TV 源）只返回 DASH（后端对 format=mp4 直接 400），不再发 MP4 请求。
+    if (state.channel === 'tv') return null;
     const bvid = overrides.bvid !== undefined ? overrides.bvid : state.bvid;
     const cid = overrides.cid !== undefined ? overrides.cid : state.cid;
     const epId = overrides.epId !== undefined ? overrides.epId : state.epId;
@@ -787,6 +957,10 @@ export function initBilibili() {
   }
 
   async function playInPage(button) {
+    if (state.channel === 'tv') {
+      setNotice(qualityNote, '去水印解析（TV 源）不提供页内播放（TV 端只返回 DASH 音视频分离流）。请改用「转发下载 DASH」或切换到下载工具模式导出 aria2 清单。', '去水印解析');
+      return;
+    }
     setBusy(button, true, '获取中…');
     setNotice(qualityNote, '');
     try {
@@ -917,6 +1091,24 @@ export function initBilibili() {
 
   function buildBiliAriaTasksFromBuilt(built, folder) {
     const cleanDir = safeName(folder || state.fileTitle || 'B站视频', 'B站视频', 70);
+    // 去水印解析（TV 源）：上游只认 BiliTV UA、不认 Referer，直链 host 与签名绑定（不能改写镜像）。
+    // 任务显式带 omitReferer / userAgent / mirrorRewrite:false，url 用首选候选（A 类可代理优先，其次 baseUrl）。
+    if (built && built.channel === 'tv') {
+      const tvUa = String(built.userAgent || '');
+      return (built.entries || []).map((entry) => {
+        const url = pickTvPreferredUrl(entryCandidates(entry)) || entry.upstreamUrl || entry.url || '';
+        return {
+          url,
+          fallbackUrl: entry.url && entry.url !== url ? entry.url : '',
+          out: entry.name,
+          dir: cleanDir,
+          omitReferer: true,
+          userAgent: tvUa,
+          mirrorRewrite: false,
+          isProxy: isSiteProxyUrl(url),
+        };
+      });
+    }
     const referer = 'https://www.bilibili.com/';
     return (built && built.entries || []).map((entry, i) => {
       const upstream = entry.upstreamUrl || '';
@@ -976,7 +1168,10 @@ function rewriteBiliMirror(rawUrl) {
       }
     }
     if (!built) throw new Error('没有可用的视频流');
-    if (toolKind === 'idm') {
+    const tv = built.channel === 'tv';
+    // 去水印解析（TV 源）不走 IDM：IDM 接管时无法按任务设置 User-Agent（TV 源要 BiliTV UA），
+    // 且 IDM 只取第一条链接（缺音频轨）。改走 aria2 面板并提示。
+    if (toolKind === 'idm' && !tv) {
       const first = built.entries[0];
       // IDM 通过浏览器扩展接管时会自动携带本站 Referer，而 B 站 CDN 只认 bilibili.com Referer（带本站 Referer 会 403）。
       // 因此 IDM 接管默认必须使用本站签名 proxyUrl（Worker 服务端强制注入 Referer/Range/attachment，实测多线程 206 正常）。
@@ -1012,19 +1207,29 @@ function rewriteBiliMirror(rawUrl) {
         }
       }, 30);
       return;
-    }    openToolModeDialog({
+    }
+    const tvIntro = '去水印解析（TV 源）：清单已省略 Referer（TV 源不认 Referer）、使用 BiliTV User-Agent，并直接使用上游首选候选直链（不改写镜像）。';
+    const webIntro = 'B 站流已自动附带 Referer: https://www.bilibili.com/ 与桌面 UA。';
+    openToolModeDialog({
       kind: 'aria2',
       title: 'aria2 下载 B 站视频 · ' + title,
       tasks: buildBiliAriaTasksFromBuilt(built, title),
       dir: safeName(title, 'bilibili', 70),
-      referer: 'https://www.bilibili.com/',
+      referer: tv ? '' : 'https://www.bilibili.com/',
       filename: safeName(title, 'bilibili', 60) + '-aria2.txt',
-      intro: 'B 站流已自动附带 Referer: https://www.bilibili.com/ 与桌面 UA。' + (built.kind === 'dash' ? '当前为 DASH 音视频分离流，下载完成后需用 ffmpeg 合并为 MP4。' : '当前为单文件 MP4 流。'),
+      intro: (tv ? tvIntro : webIntro) + (built.kind === 'dash' ? '当前为 DASH 音视频分离流，下载完成后需用 ffmpeg 合并为 MP4。' : '当前为单文件 MP4 流。'),
       ffmpegCommand: built.command || '',
     });
+    if (toolKind === 'idm' && tv) {
+      toast('去水印解析（TV 源）已改用 aria2 清单：IDM 无法按任务设置 User-Agent，且只取第一条链接（缺音频轨）。', 4200);
+    }
   }
 
   async function downloadMp4(button) {
+    if (state.channel === 'tv') {
+      setNotice(qualityNote, '去水印解析（TV 源）只返回 DASH，没有 MP4 下载路径。请改用「转发下载 DASH」，或切到下载工具模式导出 aria2 清单。', '去水印解析');
+      return;
+    }
     const mode = getDownloadMode();
     const requestedQn = Number(state.qn) || 0;
     // 浏览器兼容模式允许单文件 DASH 合并为 MP4 后走任务队列下载，下载完成弹出浏览器保存。
@@ -1114,6 +1319,14 @@ function rewriteBiliMirror(rawUrl) {
             if (mp4Play) built = mp4Entries(mp4Play, title);
           }
           if (!built) throw new Error('没有可用的视频流（该视频可能受限或暂不可用）');
+          // 去水印解析（TV 源）：ZIP 打包只能读本站代理链接（/api/proxy）；不可代理的候选
+          // （http://IP:8000/...、host:4480 等）只能交给下载工具模式，这里直接给出提示而不是让 ZIP 里出现空链接。
+          if (built.channel === 'tv') {
+            const noProxy = built.entries.filter((entry) => !entry.url);
+            if (noProxy.length) {
+              throw new Error('去水印解析（TV 源）有 ' + noProxy.length + ' 条直链不可经本站代理读取（host 不在白名单或端口不是 80/443）；请改用下载工具模式导出 aria2 清单，或换一个可代理的清晰度');
+            }
+          }
           return {
             entries: [
               ...built.entries,
@@ -1124,7 +1337,7 @@ function rewriteBiliMirror(rawUrl) {
                   '来源：' + (state.detail && state.detail.url ? state.detail.url : ''),
                   '清晰度：' + built.quality,
                   built.note,
-                  '读取方式：本 ZIP 内文件通过代理（本站 /api/proxy 或独立 B 站下载代理）读取，直链不用于打包。',
+                  '读取方式：本 ZIP 内文件通过本站代理（/api/proxy）读取，直链不用于打包。',
                   '抓取时间：' + fmtDateTime(new Date()),
                 ].join('\n'),
               },
@@ -1149,20 +1362,35 @@ function rewriteBiliMirror(rawUrl) {
     const epId = state.epId;
     const title = state.fileTitle;
     const kind = state.kind === 'bangumi' ? 'bangumi' : 'video';
+    // 去水印解析（TV 源）：只返回 DASH，MP4 请求会被后端拒绝，且只列 DASH 候选。
+    const tvSource = state.channel === 'tv';
+    // 候选直链标注：可代理 = 本站 /api/proxy 能读（host 命中白名单 + 端口 80/443）；
+    // 需工具模式 = 只能交给 aria2（或 IDM 手动任务）直连下载。
+    const candidateNote = (url, extra) => {
+      const bits = [isProxyableBiliUrl(url) ? '可代理' : '需工具模式'];
+      if (extra) bits.push(extra);
+      return bits.join(' · ');
+    };
     try {
-      const [mp4Result, dashResult] = await allSettled([
-        fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'mp4' }, null),
-        fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'dash' }, null),
-      ]);
-      let mp4 = mp4Result.status === 'fulfilled' ? normalizePlay(mp4Result.value) : null;
-      const dash = dashResult.status === 'fulfilled' ? normalizePlay(dashResult.value) : null;
-      if (!mp4 || !(mp4.durl || []).some((item) => item.url)) {
-        const fallbackMp4 = await fetchMp4Play(qn, title, null, { bvid, cid, epId, kind }).catch(() => null);
-        if (fallbackMp4) mp4 = fallbackMp4;
-      }
-      if (!mp4 && !dash) {
-        const reason = mp4Result.status === 'rejected' ? mp4Result.reason : (dashResult.status === 'rejected' ? dashResult.reason : null);
-        throw reason || new Error('没有可用的上游直链');
+      let mp4 = null;
+      let dash = null;
+      if (tvSource) {
+        dash = normalizePlay(await fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'dash' }, null));
+      } else {
+        const [mp4Result, dashResult] = await allSettled([
+          fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'mp4' }, null),
+          fetchPlayinfoRaw({ bvid, cid, qn, epId, kind, title, format: 'dash' }, null),
+        ]);
+        mp4 = mp4Result.status === 'fulfilled' ? normalizePlay(mp4Result.value) : null;
+        dash = dashResult.status === 'fulfilled' ? normalizePlay(dashResult.value) : null;
+        if (!mp4 || !(mp4.durl || []).some((item) => item.url)) {
+          const fallbackMp4 = await fetchMp4Play(qn, title, null, { bvid, cid, epId, kind }).catch(() => null);
+          if (fallbackMp4) mp4 = fallbackMp4;
+        }
+        if (!mp4 && !dash) {
+          const reason = mp4Result.status === 'rejected' ? mp4Result.reason : (dashResult.status === 'rejected' ? dashResult.reason : null);
+          throw reason || new Error('没有可用的上游直链');
+        }
       }
       const links = [];
       const durl = ((mp4 && mp4.durl) || []).filter((item) => item.url);
@@ -1181,28 +1409,39 @@ function rewriteBiliMirror(rawUrl) {
           note: (item.size ? fmtSize(item.size) + ' · ' : '') + '含音轨，可直接播放',
         });
       });
+      // DASH 音视频轨：列出主链 + 全部镜像候选，逐条标注「可代理 / 需工具模式」。
       const video = dash ? pickVideoStream(dash, qn) : null;
-      if (video && video.baseUrl) {
+      if (video) {
         const vQuality = ((dash && dash.qualities) || []).find((q) => Number(q.qn) === Number(video.id));
-        links.push({
-          label: 'DASH 视频轨 · ' + ((vQuality && vQuality.label) || biliQualityLabel(video.id)),
-          url: video.baseUrl,
-          note: [video.codecs, video.qualityShort].filter(Boolean).join(' · '),
+        const vLabel = (vQuality && vQuality.label) || biliQualityLabel(video.id);
+        const vExtra = [video.codecs, video.qualityShort].filter(Boolean).join(' · ');
+        streamCandidates(video).forEach((url, index) => {
+          links.push({
+            label: 'DASH 视频轨 · ' + vLabel + (index === 0 ? ' · 主链' : ' · 镜像 ' + index),
+            url,
+            note: candidateNote(url, vExtra),
+          });
         });
-        if (video.backupUrls && video.backupUrls[0]) links.push({ label: 'DASH 视频轨 · 备用', url: video.backupUrls[0], note: 'backupUrl[0]' });
       }
-      const audio = dash ? pickAudioStream(dash) : null;
-      if (audio && audio.baseUrl) {
-        links.push({
-          label: 'DASH 音频轨',
-          url: audio.baseUrl,
-          note: [audio.codecs, audio.bandwidth ? Math.round(audio.bandwidth / 1000) + ' kbps' : ''].filter(Boolean).join(' · '),
+      const audio = dash ? pickAudioStream(dash, tvSource) : null;
+      if (audio) {
+        const aExtra = [audio.codecs, audio.bandwidth ? Math.round(audio.bandwidth / 1000) + ' kbps' : ''].filter(Boolean).join(' · ');
+        streamCandidates(audio).forEach((url, index) => {
+          links.push({
+            label: 'DASH 音频轨' + (index === 0 ? ' · 主链' : ' · 镜像 ' + index),
+            url,
+            note: candidateNote(url, aExtra),
+          });
         });
-        if (audio.backupUrls && audio.backupUrls[0]) links.push({ label: 'DASH 音频轨 · 备用', url: audio.backupUrls[0], note: 'backupUrl[0]' });
       }
       const desc = [];
-      if (!durl.length) desc.push('当前清晰度没有返回 MP4 直链（B 站对高清档位通常只返回 DASH 流）。');
-      desc.push('上游直链是 B 站 CDN 地址，不经过本站代理；B 站 CDN 通常校验 Referer，浏览器直接打开或下载可能返回 403。请优先使用本窗口第一行的 Worker 转发 MP4，或关闭后用「转发下载 DASH」。');
+      if (tvSource) {
+        desc.push('当前为「去水印解析（TV 源）」：只返回 DASH 音视频分离流，页内播放与 MP4 已停用。');
+        desc.push('标注「可代理」的候选可以交给本站 /api/proxy（含「转发下载 DASH」的 ZIP 打包）；标注「需工具模式」的候选（host 不在本站白名单，或端口不是 80/443）只能由下载工具模式导出 aria2 清单，用 BiliTV User-Agent 且不带 Referer 直接下载。');
+      } else {
+        if (!durl.length) desc.push('当前清晰度没有返回 MP4 直链（B 站对高清档位通常只返回 DASH 流）。');
+        desc.push('上游直链是 B 站 CDN 地址，不经过本站代理；B 站 CDN 通常校验 Referer，浏览器直接打开或下载可能返回 403。请优先使用本窗口第一行的 Worker 转发 MP4，或关闭后用「转发下载 DASH」。');
+      }
       desc.push('DASH 视频轨与音频轨是分离流，保存后需要用 ffmpeg 合并（ZIP 内的 说明.txt 有命令）；ZIP 打包仍必须走 Worker 转发。');
       openLinkDialog({
         eyebrow: 'Direct link',
@@ -1235,6 +1474,13 @@ function rewriteBiliMirror(rawUrl) {
         if (mp4Play) built = mp4Entries(mp4Play, title);
       }
       if (!built) throw new Error('没有可用的视频流（可能需要登录，或该视频受限）');
+      // 去水印解析（TV 源）：打包条目后续由 /api/proxy 读取，不可代理的候选进打包只会得到坏任务。
+      if (built.channel === 'tv') {
+        const noProxy = built.entries.filter((entry) => !entry.url);
+        if (noProxy.length) {
+          throw new Error('去水印解析（TV 源）有 ' + noProxy.length + ' 条直链不可经本站代理读取（host 不在白名单或端口不是 80/443）；请改用下载工具模式导出 aria2 清单');
+        }
+      }
       const key = state.kind === 'bangumi' ? 'bi:ep' + state.epId : 'bi:' + state.bvid + ':' + state.cid;
       const packed = buildVideoPack(built, title, state.detail && state.detail.url ? state.detail.url : '');
       addPackItem({
@@ -1275,10 +1521,11 @@ function rewriteBiliMirror(rawUrl) {
     }
     if (!cid) return null;
     const base = { bvid, cid, epId, kind: kind === 'bangumi' ? 'bangumi' : 'video', title };
-    const play = normalizePlay(await fetchPlayinfoRaw(Object.assign({}, base, { qn, format: 'dash' }), signal));
+    // 合集打包逐条目解析：没有当前条目的 aid，固定走 web 源。
+    const play = normalizePlay(await fetchPlayinfoRaw(Object.assign({}, base, { qn, format: 'dash', channel: 'web' }), signal));
     let built = dashEntries(play, title, qn);
     if (!built) {
-      const mp4Play = normalizePlay(await fetchPlayinfoRaw(Object.assign({}, base, { qn, format: 'mp4' }), signal));
+      const mp4Play = normalizePlay(await fetchPlayinfoRaw(Object.assign({}, base, { qn, format: 'mp4', channel: 'web' }), signal));
       built = mp4Entries(mp4Play, title);
     }
     if (!built) return null;
@@ -1628,6 +1875,11 @@ function rewriteBiliMirror(rawUrl) {
   result.addEventListener('click', (event) => {
     const open = event.target.closest('[data-bi-open]');
     if (open) { openSource(open.dataset.biOpen); return; }
+    const channelBtn = event.target.closest('[data-bi-channel]');
+    if (channelBtn) {
+      if (!channelBtn.disabled) setChannel(channelBtn.dataset.biChannel);
+      return;
+    }
     const chip = event.target.closest('[data-bi-qn]');
     if (chip && !chip.disabled) {
       const qn = Number(chip.dataset.biQn);
@@ -1786,6 +2038,9 @@ function rewriteBiliMirror(rawUrl) {
     if (!state.qnTouched && Number.isFinite(Number(info.defaultQn)) && Number(info.defaultQn) > 0) {
       state.qn = Number(info.defaultQn);
     }
+    // 后端 /api/config 的 services.bilibili.unwatermark：false 时隐藏「去水印解析」入口。
+    state.unwatermark = info.unwatermark !== false;
+    syncChannelEntry();
     if (defaultQnEl) defaultQnEl.textContent = '默认 ' + biliQualityLabel(state.qn);
     if (info.enabled === false) {
       setNotice(notice, 'B 站服务已停用，解析与搜索不可用。', '已停用');

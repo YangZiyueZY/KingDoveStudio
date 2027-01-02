@@ -21,13 +21,14 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 - 清晰度档位、单文件 MP4 与 DASH 高清流、字幕、弹幕。
 - 单个 1080P 及以上视频可在浏览器内把 DASH 音视频轨重封装为 MP4（不重新编码）；批量高清使用 DASH ZIP 并附带 ffmpeg 合并说明。
 - 可选 EdgeOne 海外中转，降低 B 站 API 的 412 风控概率。
-- 可选独立下载代理：B 站视频 / 音频 / 字幕的代理下载可拆到独立 Worker 子项目（[`bili-proxy/`](bili-proxy/)）运行；在管理后台「设置 → B 站下载代理接口」填写其地址后，主项目通过 API 签发下载链接，未配置或调用失败时回退本站 `/api/proxy`。
+- **去水印解析（TV 源，显式按钮）**：清晰度区多一个「去水印解析」按钮（番剧隐藏），点了才走 B 站 TV 端（ott）接口取 DASH 直链；不点则与原来完全一致。TV 源只返回 DASH、不支持番剧与 MP4 单文件；直链面板会列出主链与全部镜像候选，并标注「可代理 / 需工具模式」。开关在管理后台「设置」里（`bilibili.unwatermark`，默认开启），关闭后入口隐藏、`/api/dl` 回退代理。详见 [`docs/API.md`](docs/API.md) 文末与 [`docs/OPERATIONS.md`](docs/OPERATIONS.md) 第四节。
+- **一次 TV 扫码双登**：管理后台「扫码添加」默认弹 TV 端二维码，扫一次同时拿到 TV `access_key`（去水印解析用，高清 / 4K 需大会员）与网页 Cookie（普通解析与番剧用），账号仍走同一条入库与验证流程；需要老流程时可切回 Web 二维码。后台还提供 TV 会话摘要（不回显 `access_key`）。
 
 ### 通用
 
 - **下载不落服务端**：接口返回上游直链、带 HMAC 签名的 `/api/dl` 302 跳转链接（需开启直连开关）与 `/api/proxy` 转发链接（支持 Range）；网易云下载优先 302 直连、失败回退代理，B 站仍走代理；保存位置由用户选择。
 - **浏览器内 ZIP**：歌单、专辑、合集、多 P 批量打包，使用 `fflate` 流式生成；支持 File System Access API 时边下边写盘，否则回退 Blob 下载。
-- **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天；流量为代理流量，网易云直连跳转按已发出 302 计数）、报错监测（前端错误日志）、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、网易云下载 302 直连开关、B 站下载代理接口、公告发布与下线。
+- **管理后台 `/admin`**：密码登录、用量看板（今日 / 近 14 天；流量为代理流量，网易云直连跳转按已发出 302 计数）、报错监测（前端错误日志）、多账号 Cookie 管理（手动 / 扫码 / 验证 / 默认 / 启停 / 重命名 / 删除）、服务开关、默认音质 / 清晰度、网易云下载 302 直连开关、B 站去水印解析开关（`bilibili.unwatermark`）、公告发布与下线；B 站扫码默认 TV 二维码（一次扫码 TV + 网页双登），可切换 Web 二维码。
 - **匿名访客统计**：管理后台概览展示今日 / 近 7 日 / 近 30 日活跃访客、今日访问次数、使用用户与访客趋势；访客 ID 为浏览器 localStorage 中的随机值，服务端只存 SHA-256 哈希，不存 IP / 原始 ID、不写 Cookie；排除管理员与常见爬虫，明细保留最近 90 天。
 - **前端错误日志**：工作台、管理后台与内容页会捕获脚本异常、未处理的 Promise 拒绝、资源 / 模块加载失败、主脚本启动失败与旧浏览器兼容回退失败，上报到 `POST /api/client-error` 并存入 `Stats` Durable Object。只记录错误信息、堆栈、页面路径、最小化的设备环境摘要（屏幕 / 视口 / DPR / 平台 / 核心数 / 内存 / 网络 / 能力探测与 UA），不采集 Cookie、输入内容、账号信息；IP 仅以哈希形式参与每分钟限流且不落库。只上报同源脚本/样式和同源异常，跨域第三方脚本（如 Cloudflare Insights）被拦截不算站内错误。最多保留最近 1000 条，可在后台「报错监测」按类型 / 关键词查看、刷新、一键导出（JSON）与清空。
 - **旧设备兼容**：工作台 ES Module 源码保持 ES2017 语法，并由 `public/assets/js/polyfills.js` 在模块之前补齐旧 WebView 缺失的 API（`Promise.allSettled`、`matchAll`、`replaceAll`、`getAnimations`、`AbortController` 等）；不支持 ES Module 的内核会加载 `*.legacy.js`（esbuild 打出的 IIFE 包）；若模块图在部分内核上仍无法解析或加载，页面会在 `load` 后自动回退到 legacy 包。已针对 Chromium 74 / 480×640 这类低分辨率旧设备修复 CSS（`inset`、`clamp()`、`:is()` / `:has()`、flex `gap` 等）并做小屏布局适配。
@@ -55,7 +56,6 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
         ├─ 管理后台 API（HMAC 会话 Cookie）
         ├─ Workers KV：账号 Cookie、设置
         ├─ Durable Object（SQLite）：用量统计
-        ├─ 可选：独立 B 站下载代理 Worker（bili-proxy/，经 /api/issue 签发，直接向浏览器提供 /api/proxy）
         └─ 可选：EdgeOne 海外 relay（B 站 API 中转）
 ```
 
@@ -70,7 +70,6 @@ KingDove Studio 是一个基于 Cloudflare Workers 的自托管 Web 工作台，
 - Node.js 22+ 与 npm
 - Cloudflare 账号（Wrangler 已作为 devDependency 安装）
 - 可选：EdgeOne Makers 账号（仅 B 站 API 中转需要）
-- 可选：独立 B 站下载代理 Worker（同一个 Cloudflare 账号，部署说明见 [`bili-proxy/README.md`](bili-proxy/README.md)）
 
 ### 1. 安装
 
@@ -118,7 +117,6 @@ npx wrangler deploy
 ### 自动部署（GitHub Actions）
 
 推送到 `main` 会触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)：`npm ci` → `npm run typecheck` → `npm run build:client` → `npm run check:client` → `npm run build:seo` → 生成物检查（含 legacy 包与 SEO 产物）→ `npm run check:seo` → `npx wrangler deploy` → IndexNow → 线上 SEO 冒烟。也可以在 GitHub Actions 页面手动 `workflow_dispatch`。
-`bili-proxy/**` 变更还会触发 [`.github/workflows/deploy-bili-proxy.yml`](.github/workflows/deploy-bili-proxy.yml) 单独部署 B 站下载代理 Worker；首次部署后需手动给该 Worker 设置共享密钥（见下方「B 站独立下载代理」）。
 
 仓库 Secrets 需要配置：
 
@@ -139,7 +137,6 @@ npx wrangler deploy
 | `PROXY_SECRET` | Secret | 代理签名密钥（可选，默认回退 `SESSION_SECRET`） |
 | `BILI_RELAY_URL` | Var | 可选，B 站 API 中转地址 |
 | `BILI_RELAY_SECRET` | Secret | 可选，中转共享密钥；未设置时从 `PROXY_SECRET` 派生 |
-| `BILI_PROXY_SECRET` | Secret | 可选，独立 B 站下载代理专用共享密钥（优先于 `PROXY_SECRET`；子项目 Worker 需设置同名值） |
 
 ### B 站 API 中转（可选）
 
@@ -148,16 +145,6 @@ Cloudflare Worker 出口直连 B 站 API 可能触发 412 风控。可以把最�
 - 将 `wrangler.jsonc` 的 `vars.BILI_RELAY_URL` 设置为你的 relay 地址。
 - 未单独设置 `BILI_RELAY_SECRET` 时，Worker 与 relay 使用同一派生值：`hex(HMAC-SHA256(PROXY_SECRET, "betterstudio-bili-relay-v1"))`；轮换 `PROXY_SECRET` 后需要同步更新 relay 并重新部署。
 - relay 不可用或未配置时，Worker 会回退直连 B 站（可能重新遇到 412）。
-
-### B 站独立下载代理（可选）
-
-B 站视频 / 音频 / 字幕的代理下载可以拆到独立 Cloudflare Worker 运行，主项目通过 API 与它连接。源码在 [`bili-proxy/`](bili-proxy/)，部署与接口说明见 [`bili-proxy/README.md`](bili-proxy/README.md)。
-
-- 主项目调用子项目的 `POST /api/issue`（HMAC 认证）批量签发 2 小时有效的下载链接；浏览器直接向子项目请求 `/api/proxy`（支持 Range 与跨域读取）。
-- 在管理后台「设置 → B 站下载代理接口」填写子项目 Worker 根地址，例如 `https://betterstudio-bili-proxy.<你的子域>.workers.dev`（粘贴完整的 `/api/proxy` 接口地址也会自动还原为根地址）；保存后立即生效。
-- 共享密钥：子项目 Worker 的 `PROXY_SECRET` 需要与主项目代理密钥一致（主项目未设置 `PROXY_SECRET` 时用其回退的 `SESSION_SECRET`）；也可以在两边同时设置相同的 `BILI_PROXY_SECRET` 作为专用密钥。
-- 未填写、密钥不一致或 `POST /api/issue` 调用失败时，主项目自动回退本站 `/api/proxy`，旧行为不变。
-- 可选用量回传：给子项目设置 `STATS_URL`（例如 `https://<主项目域名>/api/internal/bili-proxy/stat`）后，独立代理的下载数 / 流量才会出现在管理后台用量看板里；不设置不影响下载。
 
 ### 本地开发
 
@@ -185,7 +172,7 @@ npm run typecheck
 
 ## 获取 Cookie
 
-- **管理后台扫码（推荐）**：`/admin` → 账号 → 「扫码添加」，网易云使用网易云音乐 APP、B 站使用哔哩哔哩 APP 扫码确认，账号自动入库并验证。
+- **管理后台扫码（推荐）**：`/admin` → 账号 → 「扫码添加」，网易云使用网易云音乐 APP、B 站使用哔哩哔哩 APP 扫码确认，账号自动入库并验证。B 站默认用 **TV 端二维码**（`?mode=tv`，一次扫码同时拿到 TV `access_key` 与网页 Cookie，即「双登」）；需要只登网页端时切到 Web 二维码（`?mode=web`）。TV 会话存于 KV `bilitv:session`，后台只显示摘要、不回显 `access_key`。
 - **手动粘贴**：
   - 网易云：浏览器登录 music.163.com → 开发者工具 Network → 任意请求的 Cookie，整串粘贴；也支持只粘贴 `MUSIC_U` 的值。无损及以上音质需要黑胶会员账号。
   - B 站：浏览器登录 bilibili.com → 复制整串 Cookie（至少包含 `SESSDATA`），或只粘贴 `SESSDATA` 的值。清晰度档位由账号权限决定。
@@ -197,7 +184,14 @@ Cloudflare Worker 没有持久磁盘，因此只提供以下交付方式：
 
 1. **直链**：接口返回上游 CDN 原始地址；能否直接下载取决于上游 Referer / CORS 策略与网络环境。
 2. **302 直连（网易云）**：开启管理后台「下载 302 直连」后，网易云接口会额外返回 `directUrl`（带 HMAC 签名与 2 小时过期时间的 `/api/dl?...`）。浏览器优先访问它，由 Worker 返回 302 跳转到上游 CDN，浏览器直接读取音频；直连首响应超过 12 秒、网络失败、返回非 2xx 或 HTML 时自动回退 `/api/proxy`。关闭开关时接口不返回 `directUrl`，全部走代理；B 站不提供 302 直连。
-3. **Worker 转发**：返回带 HMAC 签名与过期时间（2 小时）的 `/api/proxy?...` 链接。Worker 校验签名与域名白名单后，带正确的 Referer / UA 流式转发，支持 Range，下载时附 `Content-Disposition`。试听 / 播放与封面仍使用本站代理；B 站在管理后台配置「B 站下载代理接口」后会改由独立 Worker 返回 `/api/proxy` 链接，未配置或调用失败时回退本站 `/api/proxy`。
+3. **Worker 转发**：返回带 HMAC 签名与过期时间（2 小时）的 `/api/proxy?...` 链接。Worker 校验签名与域名白名单后，带正确的 Referer / UA 流式转发，支持 Range，下载时附 `Content-Disposition`。试听 / 播放与封面仍使用本站代理。
+
+### 去水印解析（TV 源）与下载方式继承
+
+- TV 源的直链是 `http://` 且常带 `8000` / `4480` 端口（CDN IP 节点），**不能**经 `/api/proxy` 代理；接口只给「A 类可代理候选」（域名 + 80/443）签发 `proxyUrl`，其余候选只作为直链出现在面板上（标注「需工具模式」）。`directUrl` 是带 `src=tv` 签名的 `/api/dl?...`，在开关开启时 302 到原始地址。
+- 下载方式**继承用户当前设置**：工具模式导出 aria2 清单时，TV 任务会 `omitReferer`（上游只认 BiliTV UA、不认 Referer）、`User-Agent` 用 BiliTV UA、并关闭镜像改写（host 与签名绑定）；Web 任务仍是 `Referer: https://www.bilibili.com/` + 桌面 UA + 国内镜像改写。
+- IDM 分支对 TV 任务会自动改走 aria2 清单：IDM 无法按任务设置 User-Agent，且只取第一条链接（会缺音频轨）。
+- 浏览器内播放 / 重封装与 `format=mp4` 对 TV 源不适用（http 混合内容 + 无 CORS），去水印解析请在工具模式下交付；下载完成后同样用 ffmpeg 合并音视频轨。
 
 ### ZIP 打包
 
@@ -223,7 +217,6 @@ Cloudflare Worker 没有持久磁盘，因此只提供以下交付方式：
 - 账号 Cookie 存于 KV：`account:{service}:{id}` 为完整 Cookie，`accounts:{service}` 只存脱敏元数据；所有公开接口与后台接口都不会返回完整 Cookie。
 - 扫码登录的 B 站会话 Cookie 暂存在 KV `qr:bili:<key>`，300 秒过期并删除。
 - 代理链接均经过 HMAC 签名与域名白名单（网易云 / B 站 CDN 域名），不是开放代理；`/api/img` 仅允许图片域名且校验 `content-type: image/*`。
-- 独立 B 站下载代理使用同一套 HMAC 签名与 B 站 CDN 白名单，签名 2 小时过期；主项目与子项目通过共享密钥的 HMAC 请求认证（`/api/issue` 与内部统计回传），不要把密钥写进前端。
 - 管理后台没有默认密码；请使用强随机 `ADMIN_PASSWORD`、`SESSION_SECRET`、`PROXY_SECRET`。
 - KV 为最终一致存储：高并发下刚添加的账号 / 设置可能延迟数秒生效。
 - 用量统计存于 Durable Object（单实例 `global`），按北京时间（UTC+8）切日；`recent` 保留最近 500 条。解析任务记录（`GET /api/admin/diagnostics`）单独保留最近 500 条；服务关闭时产生的 `service_disabled` 拒绝不计入统计。
@@ -268,13 +261,11 @@ BetterStudio/
 │   ├── check-seo-live.mjs  # 线上 SEO 冒烟
 │   └── indexnow.mjs        # IndexNow 提交
 ├── edgeone/bili-relay/     # EdgeOne B 站 API 中转源码与部署说明
-├── bili-proxy/             # 独立 B 站下载代理 Worker 子项目（源码 / 部署说明）
 ├── docs/
 │   ├── API.md              # 接口契约
 │   └── SEO.md              # SEO 方案与维护约定
 └── .github/workflows/
-    ├── deploy.yml           # 主项目自动部署
-    └── deploy-bili-proxy.yml # B 站下载代理 Worker 自动部署
+    └── deploy.yml           # 主项目自动部署
 ```
 
 ## API 概览
@@ -286,20 +277,20 @@ BetterStudio/
 | 公共 | `GET /api/health`、`GET /api/config`、`POST /api/client-error`（前端错误上报，匿名限流） |
 | 网易云 | `POST /api/netease/search`、`POST /api/netease/parse`、`POST /api/netease/url`、`POST /api/netease/urls`、`POST /api/netease/lyrics`、`GET /api/netease/lyric` |
 | 哔哩哔哩 | `POST /api/bilibili/resolve`、`GET /api/bilibili/playinfo`、`GET /api/bilibili/search`、`GET /api/bilibili/collections`、`GET /api/bilibili/subtitles`、`GET /api/bilibili/danmaku` |
-| 代理 | `GET /api/dl`（网易云 302 直连，签名）、`GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
-| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`、`GET /api/admin/qr/:service/poll`、`GET /api/admin/stats`、`GET /api/admin/diagnostics`、`GET/DELETE /api/admin/client-errors`、`GET /api/admin/client-errors/export`、`GET/POST /api/admin/settings` |
-| 内部 | `POST /api/internal/bili-proxy/stat`（独立下载代理的用量回传，HMAC 认证） |
+| 代理 | `GET /api/dl`（302 直连，签名：网易云 / 显式开启的 B 站 / 去水印解析的 `src=tv` 目标）、`GET /api/proxy`（签名）、`GET /api/img`（图片域名白名单） |
+| 管理 | `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/session`、`GET /api/admin/accounts`、`POST /api/admin/accounts/:service`、`POST /api/admin/accounts/:service/:id/{default,verify,toggle,rename}`、`DELETE /api/admin/accounts/:service/:id`、`POST /api/admin/qr/:service/create`（B 站 `?mode=tv|web`，缺省 tv）、`GET /api/admin/qr/:service/poll`、`GET /api/admin/bilibili-tv/status`、`GET /api/admin/stats`、`GET /api/admin/diagnostics`、`GET/DELETE /api/admin/client-errors`、`GET /api/admin/client-errors/export`、`GET/POST /api/admin/settings` |
 
 ## 已知限制
 
 - 需要 Cloudflare 账号；KV 命名空间需自行创建并填写 id。
 - 网易云高音质依赖会员 Cookie；无版权 / 无权限曲目不会伪造音源。
 - B 站 1080P+ / 4K / HDR / 杜比对账号与大会员有要求；游客通常只有 360P / 480P。单文件 MP4（durl）最高通常为 720P；1080P 及以上为 DASH，浏览器重封装支持 AVC + AAC，过大或编码不支持时请用 DASH 下载或 ffmpeg 合并。
-- 播放 / 下载受上游 CDN 策略影响；网易云下载直连失败会自动回退代理，B 站始终走代理（可配置独立下载代理）；直链失效时请使用转发下载。
+- 播放 / 下载受上游 CDN 策略影响；网易云下载直连失败会自动回退代理，B 站始终走代理；直链失效时请使用转发下载。
 - B 站 API 可能对 Cloudflare 出口触发 412 风控；配置 EdgeOne relay 可缓解，未配置或 relay 不可用时会回退直连。EdgeOne 预设域名在中国大陆的可达性可能受限，可按需绑定自定义域名与 HTTPS。
 - Worker 单次请求存在子请求与 CPU 时间限制；歌单最多 500 首、批量歌词 200 首，超出请分批；Workers 免费计划每次调用有 50 个子请求上限。
-- 用量统计按请求写入 Durable Object：下载数包含 `download` 与 `redirect`（已发出的 302 直连跳转，bytes 记 0）；流量只统计代理转发的字节数，不统计 CDN 直链下载。启用独立 B 站下载代理且未配置其 `STATS_URL` 时，这部分下载不会计入主项目用量看板。
+- 用量统计按请求写入 Durable Object：下载数包含 `download` 与 `redirect`（已发出的 302 直连跳转，bytes 记 0）；流量只统计代理转发的字节数，不统计 CDN 直链下载。
 - 需要登录态 / 大会员 / 会员权益的清晰度或音质，以账号实际权限与上游返回结果为准。
+- 去水印解析（TV 源）只支持普通视频（不支持番剧）、只返回 DASH；未做 TV 扫码登录时用内置游客 `access_key`（最高 1080P）；TV 通道不走家中回退节点；直链是 `http://` 且多为 `IP:8000/4480`，只能经 `/api/dl` 302 或下载工具直连，不能走 `/api/proxy` 与浏览器内播放。
 - 浏览器兼容：现代模块路径最低 Chromium 63+；Chromium 55–62（以及不支持 ES Module 的旧 WebView）走 legacy 兼容包，脚本会在 `load` 后自动回退；Chrome 61–62 / 旧 Safari / Edge Legacy 也能自动落入 legacy 包。极旧内核（< Chrome 55）缺少 `Promise` / `fetch` / CSS 变量等基础能力，不在支持范围。
 - legacy 包中「浏览器内合并 MP4」与「音频格式转换」依赖动态导入，Chromium <63 会提示「当前浏览器不支持按需加载模块，请升级浏览器后重试」；搜索、解析与原始格式下载不受影响。
 - 前端错误上报是尽力而为：网络失败、被拦截器阻止或处于无痕/禁用存储环境时不上报，且不阻塞页面；报错监测页只展示最近 1000 条，清空后无法恢复。
