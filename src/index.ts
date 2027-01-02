@@ -13,7 +13,7 @@ import { handleDiagRoutes } from './routes/diag';
 
 export { Stats } from './durable/stats';
 
-export const VERSION = '2.1.4';
+export const VERSION = '2.1.5';
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

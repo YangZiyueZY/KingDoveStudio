@@ -10,13 +10,11 @@ export const CACHE_OBJECT_NAME = 'cache';
 
 type StoreEnv = { KV?: KVNamespace; STATS?: DurableObjectNamespace };
 
-async function callCacheDo(
-  env: StoreEnv,
-  path: string,
-  payload: Record<string, unknown>,
-): Promise<Record<string, unknown> | null> {
+interface CacheDoResult { data: Record<string, unknown> | null; error: string }
+
+async function callCacheDoDetailed(env: StoreEnv, path: string, payload: Record<string, unknown>): Promise<CacheDoResult> {
   const ns = env && env.STATS;
-  if (!ns || typeof ns.idFromName !== 'function' || typeof ns.get !== 'function') return null;
+  if (!ns || typeof ns.idFromName !== 'function' || typeof ns.get !== 'function') return { data: null, error: '缺少 STATS 绑定' };
   try {
     const stub = ns.get(ns.idFromName(CACHE_OBJECT_NAME));
     const res = await stub.fetch('https://cache' + path, {
@@ -25,14 +23,23 @@ async function callCacheDo(
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      await res.text().catch(() => '');
-      return null;
+      const text = await res.text().catch(() => '');
+      return { data: null, error: 'HTTP ' + res.status + ' ' + text.slice(0, 160) };
     }
     const data = await res.json() as Record<string, unknown>;
-    return data && data.ok === true ? data : null;
-  } catch {
-    return null;
+    return data && data.ok === true ? { data, error: '' } : { data: null, error: '响应缺少 ok:true' };
+  } catch (error) {
+    return { data: null, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+async function callCacheDo(
+  env: StoreEnv,
+  path: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  const result = await callCacheDoDetailed(env, path, payload);
+  return result.data;
 }
 
 /** 读 JSON 短缓存：先问 DO，未命中或 DO 不可用时再读 KV；都失败返回 null。 */
@@ -90,6 +97,41 @@ export async function counterIncr(env: StoreEnv, key: string, ttlSec: number): P
   const data = await callCacheDo(env, '/counter/incr', { key: name, ttlSec: ttl });
   const count = data ? Number(data.count) : NaN;
   return Number.isFinite(count) && count > 0 ? count : null;
+}
+
+export interface CacheSelfTestResult {
+  namespace: boolean;
+  set: boolean;
+  get: string;
+  incr: number | null;
+  remove: boolean;
+  errors: string[];
+}
+
+/** 运维自检（/api/diag/cache）：跑一遍 DO 的写入 / 读取 / 自增 / 删除，返回可用性与错误摘要（不含业务数据）。 */
+export async function cacheSelfTest(env: StoreEnv): Promise<CacheSelfTestResult> {
+  const ns = env && env.STATS;
+  const hasNamespace = Boolean(ns && typeof ns.idFromName === 'function' && typeof ns.get === 'function');
+  if (!hasNamespace) return { namespace: false, set: false, get: '', incr: null, remove: false, errors: ['缺少 STATS 绑定'] };
+  const errors: string[] = [];
+  const stamp = Date.now();
+  const key = 'cache:selftest:' + stamp;
+  const setRes = await callCacheDoDetailed(env, '/cache/set', { key, value: '"selftest"', ttlSec: 30 });
+  if (setRes.error) errors.push('set: ' + setRes.error);
+  const getRes = await callCacheDoDetailed(env, '/cache/get', { key });
+  if (getRes.error) errors.push('get: ' + getRes.error);
+  const incrRes = await callCacheDoDetailed(env, '/counter/incr', { key: key + ':n', ttlSec: 30 });
+  if (incrRes.error) errors.push('incr: ' + incrRes.error);
+  const delRes = await callCacheDoDetailed(env, '/cache/delete', { key });
+  if (delRes.error) errors.push('delete: ' + delRes.error);
+  return {
+    namespace: true,
+    set: Boolean(setRes.data),
+    get: getRes.data && typeof getRes.data.value === 'string' ? String(getRes.data.value) : '',
+    incr: incrRes.data && Number.isFinite(Number(incrRes.data.count)) ? Number(incrRes.data.count) : null,
+    remove: Boolean(delRes.data),
+    errors,
+  };
 }
 
 export type { Env as CacheStoreEnv };
