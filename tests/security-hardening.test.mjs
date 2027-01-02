@@ -21,6 +21,7 @@ let proxyLib;
 let proxyRoute;
 let adminRoute;
 let signLib;
+let storeLib;
 
 const PROXY_SECRET = 'test-proxy-secret-for-hmac';
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -83,6 +84,7 @@ before(async () => {
     'proxy-route': 'src/routes/proxy.ts',
     'admin-route': 'src/routes/admin.ts',
     'sign': 'src/lib/sign.ts',
+    'store': 'src/store.ts',
   };
   await Promise.all(Object.entries(entries).map(([name, entry]) =>
     esbuild.build({
@@ -104,6 +106,7 @@ before(async () => {
   proxyRoute = await load('proxy-route');
   adminRoute = await load('admin-route');
   signLib = await load('sign');
+  storeLib = await load('store');
 });
 
 after(() => {
@@ -200,6 +203,32 @@ test('hitRateLimit：固定窗口计数，第 N+1 次拒绝并给出 retryAfter'
   assert.ok(ttl.expirationTtl >= 60, 'expirationTtl 至少 60s');
   // 不同 bucket 互不影响
   assert.equal((await rateLib.hitRateLimit(env, 'other-bucket', 3, 60)).ok, true);
+});
+
+test('store：KV 写额度用尽（KV.put 抛错）时，后台保存设置 / 账号仍然成功（写 Durable Object）', async () => {
+  const stats = makeFakeStatsDo();
+  const brokenKv = {
+    async get() { return null; },
+    async put() { throw new Error('KV put() limit exceeded for the day'); },
+    async delete() { throw new Error('KV delete() limit exceeded for the day'); },
+  };
+  const env = { PROXY_SECRET, KV: brokenKv, STATS: stats };
+  // 1) 设置：KV 写失败不影响保存，且能读回
+  const saved = await storeLib.saveSettings(env, { site: { title: '额度用尽也能保存' } });
+  assert.equal(saved.site.title, '额度用尽也能保存');
+  const readBack = await storeLib.getSettings(env);
+  assert.equal(readBack.site.title, '额度用尽也能保存', '保存后应从 DO 读回最新设置');
+  // 2) 账号 Cookie：同样走 DO，KV 写失败不影响
+  const meta = await storeLib.upsertAccount(env, 'bilibili', 'SESSDATA=abc; bili_jct=1', { mid: 12345, name: '我的账号' }, '我的账号');
+  assert.ok(meta && meta.id, '保存账号应成功并生成 id');
+  const cookie = await storeLib.getAccountCookie(env, 'bilibili', meta.id);
+  assert.ok(cookie.includes('SESSDATA=abc'), 'Cookie 应能从 DO 读回: ' + cookie);
+  const accounts = await storeLib.listAccounts(env, 'bilibili');
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].isDefault, true, '首个账号自动成为默认账号');
+  // 3) DO 与 KV 都不可用时才抛错（不静默丢数据）
+  const nothing = { KV: brokenKv, STATS: { idFromName: () => 'cache', get: () => ({ async fetch() { return new Response('{"ok":false}', { status: 500 }); } }) } };
+  await assert.rejects(storeLib.saveSettings(nothing, { site: { title: 'x' } }), /保存失败/);
 });
 
 test('hitRateLimit：计数走 Durable Object（不再写 KV，避免打满 KV 每日 1000 次写额度）', async () => {

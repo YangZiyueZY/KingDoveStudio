@@ -139,9 +139,20 @@ for (const expect of [1, 2, 3]) {
 assert.equal((await call('/cache/delete', 'POST', { key: 'rl:test:1720000000' })).status, 200);
 r = await call('/cache/get', 'POST', { key: 'rl:test:1720000000' });
 assert.equal(r.json.value, null, '删除后应读不到');
+// ttlSec = 0 → 永不过期（设置 / 账号等长期数据，读取不受时间影响）
+r = await call('/cache/set', 'POST', { key: 'settings', value: '{"site":{"title":"t"}}', ttlSec: 0 });
+assert.equal(r.status, 200, 'ttlSec=0 应允许（永不过期）: ' + r.text);
+r = await call('/cache/get', 'POST', { key: 'settings' });
+assert.equal(r.json.value, '{"site":{"title":"t"}}', '永不过期的值应能读回');
+assert.equal(Number(r.json.exp), 0, 'exp 应为 0 表示永不过期');
+// 清理不会删掉永不过期的行
+sql._db.prepare('DELETE FROM cache_kv WHERE exp > 0 AND exp <= ?').run(Date.now());
+r = await call('/cache/get', 'POST', { key: 'settings' });
+assert.equal(r.json.value, '{"site":{"title":"t"}}', '过期清理不得删除 exp=0 的长期数据');
 // 参数校验
-assert.equal((await call('/cache/set', 'POST', { key: 'k', value: 'v', ttlSec: 0 })).status, 400);
+assert.equal((await call('/cache/set', 'POST', { key: 'k', value: 'v', ttlSec: -1 })).status, 400);
 assert.equal((await call('/cache/set', 'POST', { key: '', value: 'v', ttlSec: 10 })).status, 400);
+assert.equal((await call('/counter/incr', 'POST', { key: 'rl:x', ttlSec: 0 })).status, 400, '计数器必须带正 TTL');
 
 // 7. 重复删除错误接口
 assert.equal((await call('/client-errors', 'DELETE')).status, 200);

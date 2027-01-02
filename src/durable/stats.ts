@@ -640,7 +640,7 @@ export class Stats implements DurableObject {
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - 14 * DAY_MS);
     sql.exec(`DELETE FROM feedback_rate_limits WHERE ts < ?`, now - FEEDBACK_RATE_WINDOW_MS * 2);
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - HOURLY_RETAIN_DAYS * DAY_MS);
-    sql.exec('DELETE FROM cache_kv WHERE exp <= ?', now);
+    sql.exec('DELETE FROM cache_kv WHERE exp > 0 AND exp <= ?', now);
   }
 
 private async handleInc(request: Request): Promise<Response> {
@@ -791,9 +791,12 @@ private async handleInc(request: Request): Promise<Response> {
     return String(body.key ?? '').slice(0, 512);
   }
 
+  /** 0 = 永不过期（设置 / 账号等长期数据）；负数或非数字返回 -1 视作非法。 */
   private cacheTtlOf(body: Record<string, unknown>): number {
-    const n = Math.floor(Number(body.ttlSec ?? 0) || 0);
-    if (!Number.isFinite(n) || n < 1) return 0;
+    const raw = Number(body.ttlSec ?? 0);
+    if (!Number.isFinite(raw) || raw < 0) return -1;
+    const n = Math.floor(raw);
+    if (n === 0) return 0;
     return Math.min(n, 30 * 24 * 3600);
   }
 
@@ -805,11 +808,14 @@ private async handleInc(request: Request): Promise<Response> {
     const now = Date.now();
     const rows = this.ctx.storage.sql.exec<{ v: string; exp: number }>('SELECT v, exp FROM cache_kv WHERE k = ?', key).toArray();
     const row = rows[0];
-    if (!row || Number(row.exp) <= now) {
+    const exp = row ? Number(row.exp) : 0;
+    // exp = 0 表示永不过期（设置 / 账号等长期数据）
+    const live = Boolean(row) && (exp === 0 || exp > now);
+    if (!live) {
       if (row) this.ctx.storage.sql.exec('DELETE FROM cache_kv WHERE k = ?', key);
       return json({ ok: true, value: null });
     }
-    return json({ ok: true, value: String(row.v), exp: Number(row.exp) });
+    return json({ ok: true, value: String(row.v), exp });
   }
 
   private async handleCacheSet(request: Request): Promise<Response> {
@@ -818,12 +824,12 @@ private async handleInc(request: Request): Promise<Response> {
     const key = this.cacheKeyOf(body);
     if (!key) return badRequest('bad_key', '缺少 key');
     const ttlSec = this.cacheTtlOf(body);
-    if (!ttlSec) return badRequest('bad_ttl', 'ttlSec 必须为正整数');
+    if (ttlSec < 0) return badRequest('bad_ttl', 'ttlSec 必须是非负整数（0 表示永不过期）');
     const value = typeof body.value === 'string' ? body.value : JSON.stringify(body.value ?? null);
     if (value.length > 512 * 1024) return badRequest('too_large', '缓存值过大（上限 512KB）');
     this.ctx.storage.sql.exec(
       `INSERT INTO cache_kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp`,
-      key, value, Date.now() + ttlSec * 1000,
+      key, value, ttlSec === 0 ? 0 : Date.now() + ttlSec * 1000,
     );
     return json({ ok: true });
   }
@@ -844,13 +850,13 @@ private async handleInc(request: Request): Promise<Response> {
     const key = this.cacheKeyOf(body);
     if (!key) return badRequest('bad_key', '缺少 key');
     const ttlSec = this.cacheTtlOf(body);
-    if (!ttlSec) return badRequest('bad_ttl', 'ttlSec 必须为正整数');
+    if (ttlSec <= 0) return badRequest('bad_ttl', 'ttlSec 必须为正整数');
     const now = Date.now();
     let count = 0;
     this.ctx.storage.transactionSync(() => {
       const rows = this.ctx.storage.sql.exec<{ v: string; exp: number }>('SELECT v, exp FROM cache_kv WHERE k = ?', key).toArray();
       const row = rows[0];
-      const prev = row && Number(row.exp) > now ? (Number.parseInt(String(row.v), 10) || 0) : 0;
+      const prev = row && (Number(row.exp) === 0 || Number(row.exp) > now) ? (Number.parseInt(String(row.v), 10) || 0) : 0;
       count = prev + 1;
       this.ctx.storage.sql.exec(
         `INSERT INTO cache_kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp`,

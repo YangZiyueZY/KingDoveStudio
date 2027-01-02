@@ -3,6 +3,7 @@ import type { AccountMeta, AccountProfile, Service, Settings } from './types';
 import { DEFAULT_SETTINGS } from './types';
 import { cookieString, maskValue, parseCookieString } from './lib/cookie';
 import { randomToken } from './lib/crypto';
+import { storeDelete, storeGetText, storeSetText } from './lib/cache-store';
 
 const SETTINGS_KEY = 'settings';
 const accountsKey = (service: Service) => `accounts:${service}`;
@@ -28,7 +29,8 @@ function deepMerge<T>(base: T, patch: unknown): T {
 }
 
 export async function getSettings(env: Env): Promise<Settings> {
-  const raw = await env.KV.get(SETTINGS_KEY);
+  // 设置存 DO（settings 键永不过期），读不到再回退 KV（迁移前的旧数据）。
+  const raw = await storeGetText(env, SETTINGS_KEY);
   if (!raw) return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Settings;
   try {
     return deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Settings, JSON.parse(raw));
@@ -40,12 +42,12 @@ export async function getSettings(env: Env): Promise<Settings> {
 export async function saveSettings(env: Env, patch: DeepPartial<Settings>): Promise<Settings> {
   const current = await getSettings(env);
   const next = deepMerge(current, patch);
-  await env.KV.put(SETTINGS_KEY, JSON.stringify(next));
+  await storeSetText(env, SETTINGS_KEY, JSON.stringify(next));
   return next;
 }
 
 async function readAccountsRaw(env: Env, service: Service): Promise<AccountMeta[]> {
-  const raw = await env.KV.get(accountsKey(service));
+  const raw = await storeGetText(env, accountsKey(service));
   if (!raw) return [];
   try {
     const list = JSON.parse(raw);
@@ -61,11 +63,11 @@ async function writeAccountsRaw(env: Env, service: Service, list: AccountMeta[])
     delete copy.isDefault;
     return copy;
   });
-  await env.KV.put(accountsKey(service), JSON.stringify(stored));
+  await storeSetText(env, accountsKey(service), JSON.stringify(stored));
 }
 
 export async function getDefaultId(env: Env, service: Service): Promise<string> {
-  return (await env.KV.get(defaultKey(service))) || '';
+  return await storeGetText(env, defaultKey(service));
 }
 
 export async function listAccounts(env: Env, service: Service): Promise<AccountMeta[]> {
@@ -80,7 +82,7 @@ export async function getDefaultAccount(env: Env, service: Service): Promise<Acc
 
 export async function getAccountCookie(env: Env, service: Service, id: string): Promise<string> {
   if (!id) return '';
-  return (await env.KV.get(accountCookieKey(service, id))) || '';
+  return await storeGetText(env, accountCookieKey(service, id));
 }
 
 export async function getDefaultCookie(env: Env, service: Service): Promise<string> {
@@ -154,10 +156,10 @@ export async function upsertAccount(
   meta.verifyOk = true;
   meta.verifyMessage = '登录成功';
   meta.lastVerifiedAt = now;
-  await env.KV.put(accountCookieKey(service, meta.id), cookie);
+  await storeSetText(env, accountCookieKey(service, meta.id), cookie);
   await writeAccountsRaw(env, service, list);
   const defaultId = await getDefaultId(env, service);
-  if (!defaultId) await env.KV.put(defaultKey(service), meta.id);
+  if (!defaultId) await storeSetText(env, defaultKey(service), meta.id);
   const finalDefault = defaultId || meta.id;
   return { ...meta, isDefault: meta.id === finalDefault };
 }
@@ -165,7 +167,7 @@ export async function upsertAccount(
 export async function setDefaultAccount(env: Env, service: Service, id: string): Promise<boolean> {
   const list = await readAccountsRaw(env, service);
   if (!list.some((item) => item.id === id)) return false;
-  await env.KV.put(defaultKey(service), id);
+  await storeSetText(env, defaultKey(service), id);
   return true;
 }
 
@@ -174,12 +176,12 @@ export async function deleteAccount(env: Env, service: Service, id: string): Pro
   const next = list.filter((item) => item.id !== id);
   if (next.length === list.length) return false;
   await writeAccountsRaw(env, service, next);
-  await env.KV.delete(accountCookieKey(service, id));
+  await storeDelete(env, accountCookieKey(service, id));
   const defaultId = await getDefaultId(env, service);
   if (defaultId === id) {
     const fallback = next.find((item) => item.enabled) || next[0];
-    if (fallback) await env.KV.put(defaultKey(service), fallback.id);
-    else await env.KV.delete(defaultKey(service));
+    if (fallback) await storeSetText(env, defaultKey(service), fallback.id);
+    else await storeDelete(env, defaultKey(service));
   }
   return true;
 }

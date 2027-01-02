@@ -5,7 +5,7 @@ import { md5Hex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
 import { applySetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
 import { apiFetch, apiNodes, isRelayInfraFailure, relayFinalUrl } from '../lib/api-relay';
-import { cacheGetJson, cacheSetJson } from '../lib/cache-store';
+import { cacheGetJson, cacheSetJson, storeDelete, storeGetText, storeSetJson } from '../lib/cache-store';
 import type { ApiFetchOptions, ApiNode } from '../lib/api-relay';
 import { renderQrSvg } from '../lib/qr';
 import {
@@ -1690,7 +1690,7 @@ export async function createBiliQr(env: Env): Promise<BiliQrCreateResult> {
   const cookies: Record<string, string> = {};
   applySetCookies(cookies, res.headers);
   const session: QrSession = { cookies, createdAt: Date.now() };
-  await env.KV.put(qrKeyOf(key), JSON.stringify(session), { expirationTtl: QR_TTL_SECONDS });
+  await storeSetJson(env, qrKeyOf(key), session, QR_TTL_SECONDS);
 
   return { key, url: loginUrl, qrSvg: renderQrSvg(loginUrl) };
 }
@@ -1699,7 +1699,7 @@ export async function createBiliQr(env: Env): Promise<BiliQrCreateResult> {
 export async function pollBiliQr(env: Env, key: string): Promise<BiliQrPollResult> {
   const cleanKey = str(key);
   if (!cleanKey) return { state: 'expired', message: '二维码不存在或已过期，请重新生成' };
-  const raw = await env.KV.get(qrKeyOf(cleanKey));
+  const raw = await storeGetText(env, qrKeyOf(cleanKey));
   const stored = readQrSession(raw);
   if (!stored) return { state: 'expired', message: '二维码不存在或已过期，请重新生成' };
   if (stored.createdAt && Date.now() - stored.createdAt > QR_TTL_MS) {
@@ -1749,7 +1749,7 @@ export async function pollBiliQr(env: Env, key: string): Promise<BiliQrPollResul
         level: nav.level,
       },
     };
-    await env.KV.delete(qrKeyOf(cleanKey)).catch(() => undefined);
+    await storeDelete(env, qrKeyOf(cleanKey));
     return result;
   }
   if (codeNum === 86090) return { state: 'scanned', message: '已扫码，请在手机上确认' };
@@ -1873,7 +1873,7 @@ function tvSessionExpired(session: TvSessionRecord): boolean {
 async function currentTvAccessKey(env: Env): Promise<string> {
   const cfg = tvConfig(env);
   try {
-    const session = readTvSession(await env.KV.get(TV_SESSION_KV_KEY));
+    const session = readTvSession(await storeGetText(env, TV_SESSION_KV_KEY));
     if (session && !tvSessionExpired(session)) return session.accessKey;
   } catch {
     // KV 不可用时回落到 env / 游客 key
@@ -1924,7 +1924,7 @@ export async function createBiliTvQr(env: Env): Promise<BiliTvQrCreateResult> {
   const loginUrl = str(data.url);
   if (!key || !loginUrl) throw new HttpError('TV 登录接口没有返回二维码', 502, 'bilibili_error');
   const session: TvQrSession = { device, createdAt: Date.now() };
-  await env.KV.put(tvQrKeyOf(key), JSON.stringify(session), { expirationTtl: TV_QR_TTL_SECONDS });
+  await storeSetJson(env, tvQrKeyOf(key), session, TV_QR_TTL_SECONDS);
   return { key, url: loginUrl, qrSvg: renderQrSvg(loginUrl), expiresIn: 180 };
 }
 
@@ -1936,7 +1936,7 @@ export async function createBiliTvQr(env: Env): Promise<BiliTvQrCreateResult> {
 export async function pollBiliTvQr(env: Env, key: string): Promise<BiliTvQrPollResult> {
   const cleanKey = str(key);
   if (!cleanKey) return { state: 'expired', message: '二维码不存在或已过期，请重新生成' };
-  const stored = readTvQrSession(await env.KV.get(tvQrKeyOf(cleanKey)));
+  const stored = readTvQrSession(await storeGetText(env, tvQrKeyOf(cleanKey)));
   if (!stored) return { state: 'expired', message: '二维码不存在或已过期，请重新生成' };
   if (stored.createdAt && Date.now() - stored.createdAt > TV_QR_TTL_MS) {
     return { state: 'expired', message: '二维码已过期，请重新生成' };
@@ -2016,8 +2016,8 @@ export async function pollBiliTvQr(env: Env, key: string): Promise<BiliTvQrPollR
   };
   // TTL ≈ expires_in，最少 1 天（expires_in 缺失或异常时不至于立刻过期）。
   const ttl = Math.max(TV_SESSION_MIN_TTL_SECONDS, Math.floor(expiresIn) || 0);
-  await env.KV.put(TV_SESSION_KV_KEY, JSON.stringify(session), { expirationTtl: ttl });
-  await env.KV.delete(tvQrKeyOf(cleanKey)).catch(() => undefined);
+  await storeSetJson(env, TV_SESSION_KV_KEY, session, ttl);
+  await storeDelete(env, tvQrKeyOf(cleanKey));
 
   const tv: BiliTvSummary = {
     mid: session.mid,
@@ -2043,7 +2043,7 @@ export async function pollBiliTvQr(env: Env, key: string): Promise<BiliTvQrPollR
 export async function biliTvStatus(env: Env): Promise<BiliTvStatusResult> {
   let session: TvSessionRecord | null = null;
   try {
-    session = readTvSession(await env.KV.get(TV_SESSION_KV_KEY));
+    session = readTvSession(await storeGetText(env, TV_SESSION_KV_KEY));
   } catch {
     return { loggedIn: false };
   }
@@ -2061,5 +2061,5 @@ export async function biliTvStatus(env: Env): Promise<BiliTvStatusResult> {
 
 /** 退出 TV 登录：删掉 KV 里的 access_key 会话（网页 Cookie 账号不在这里管）。 */
 export async function clearBiliTvSession(env: Env): Promise<void> {
-  await env.KV.delete(TV_SESSION_KV_KEY).catch(() => undefined);
+  await storeDelete(env, TV_SESSION_KV_KEY);
 }

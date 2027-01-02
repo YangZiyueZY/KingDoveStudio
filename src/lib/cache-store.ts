@@ -134,4 +134,81 @@ export async function cacheSelfTest(env: StoreEnv): Promise<CacheSelfTestResult>
   };
 }
 
+// ===== 长期数据（设置 / 账号 / Cookie / 登录态 / 扫码会话） ===== //
+// 与短缓存的区别：不设过期（ttlSec = 0 → 永不过期），且写入时额外镜像一份到 KV（低频，额度内够用；
+// KV 写额度用尽时忽略，不再让后台保存失败）。读取优先 DO，未命中再读 KV（兼容迁移前的旧数据）。
+
+async function doGetRaw(env: StoreEnv, key: string): Promise<string | null> {
+  const data = await callCacheDo(env, '/cache/get', { key });
+  return data && typeof data.value === 'string' ? data.value : null;
+}
+
+async function kvGetRaw(env: StoreEnv, key: string): Promise<string | null> {
+  try {
+    if (!env || !env.KV || typeof env.KV.get !== 'function') return null;
+    const raw = await env.KV.get(key);
+    return typeof raw === 'string' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 读长期字符串值：DO 优先，未命中回退 KV；都没有返回空串。 */
+export async function storeGetText(env: StoreEnv, key: string): Promise<string> {
+  const name = String(key || '');
+  if (!name) return '';
+  const fromDo = await doGetRaw(env, name);
+  if (fromDo !== null) return fromDo;
+  const fromKv = await kvGetRaw(env, name);
+  return fromKv === null ? '' : fromKv;
+}
+
+/** 读长期 JSON 值：DO 优先，未命中回退 KV；解析失败返回 null。 */
+export async function storeGetJson<T>(env: StoreEnv, key: string): Promise<T | null> {
+  const raw = await storeGetText(env, key);
+  if (!raw) return null;
+  try { return JSON.parse(raw) as T; } catch { return null; }
+}
+
+/**
+ * 写长期值：先写 DO（成功即视为保存成功），再尽力镜像 KV。
+ * 两边都失败才抛错——这样 KV 每日写额度用尽时，后台保存设置 / 账号 / Cookie 仍然可用。
+ */
+export async function storeSetText(env: StoreEnv, key: string, value: string, ttlSec = 0): Promise<void> {
+  const name = String(key || '');
+  if (!name) throw new Error('保存失败：缺少键名');
+  const ttl = Math.max(0, Math.floor(Number(ttlSec) || 0));
+  const payload = String(value ?? '');
+  const doRes = await callCacheDoDetailed(env, '/cache/set', { key: name, value: payload, ttlSec: ttl });
+  let kvOk = false;
+  let kvError = '';
+  try {
+    if (env && env.KV && typeof env.KV.put === 'function') {
+      await env.KV.put(name, payload, ttl > 0 ? { expirationTtl: ttl } : undefined);
+      kvOk = true;
+    }
+  } catch (error) {
+    kvError = error instanceof Error ? error.message : String(error);
+  }
+  if (!doRes.data && !kvOk) {
+    throw new Error('保存失败：' + (doRes.error || kvError || '存储不可用'));
+  }
+}
+
+export async function storeSetJson(env: StoreEnv, key: string, value: unknown, ttlSec = 0): Promise<void> {
+  await storeSetText(env, key, JSON.stringify(value), ttlSec);
+}
+
+/** 删除长期值（DO 与 KV 都删）。 */
+export async function storeDelete(env: StoreEnv, key: string): Promise<void> {
+  const name = String(key || '');
+  if (!name) return;
+  await callCacheDo(env, '/cache/delete', { key: name });
+  try {
+    if (env && env.KV && typeof env.KV.delete === 'function') await env.KV.delete(name);
+  } catch {
+    // 删除失败不阻断主流程
+  }
+}
+
 export type { Env as CacheStoreEnv };

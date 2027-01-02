@@ -33,6 +33,7 @@ import {
   pollNeteaseQr,
   verifyNeteaseCookie,
 } from '../services/netease';
+import { storeDelete, storeGetText, storeSetJson } from '../lib/cache-store';
 import {
   biliNav,
   biliTvStatus,
@@ -75,7 +76,7 @@ interface LoginFailRecord {
 }
 
 async function readLoginFail(env: Env, key: string): Promise<LoginFailRecord> {
-  const raw = await env.KV.get(key);
+  const raw = await storeGetText(env, key);
   if (!raw) return { count: 0, firstAt: 0 };
   try {
     const parsed = JSON.parse(raw) as { count?: unknown; firstAt?: unknown };
@@ -151,12 +152,12 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   if (!valid) {
     const nextCount = fails + 1;
     const firstAt = withinWindow ? record.firstAt : now;
-    await env.KV.put(key, JSON.stringify({ count: nextCount, firstAt }), { expirationTtl: LOGIN_FAIL_WINDOW_SEC });
+    await storeSetJson(env, key, { count: nextCount, firstAt }, LOGIN_FAIL_WINDOW_SEC);
     await sleep(400);
     return fail('管理员密码错误', 401, 'bad_password');
   }
   // 登录成功即清零该 IP 的失败计数。
-  await env.KV.delete(key);
+  await storeDelete(env, key);
   const cookie = await createAdminSession(env, isHttpsRequest(request));
   return ok({ authenticated: true }, { headers: { 'Set-Cookie': cookie } });
 }
