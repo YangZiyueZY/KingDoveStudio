@@ -80,7 +80,13 @@
         <p class="ef-field">Changelog / Updates</p>
       </header>
       <div class="ef-prose cg-prose">
-        <p class="ef-lede">KingDove Studio 的功能更新记录。当前版本 v2.0.1，站点地址 <code>https://studio.sumuxi.cfd</code>。</p>
+        <p class="ef-lede">KingDove Studio 的功能更新记录。当前版本 v2.1.0，站点地址 <code>https://studio.sumuxi.cfd</code>。</p>
+        <h2 id="2027-01-02-2">2027-01-02 · v2.1.0</h2>
+        <ul>
+        <li>去水印解析（TV 源）现在也支持「转发下载 MP4」：和普通解析的高清视频一样，先下载视频轨与音频轨，再在浏览器内合并为 MP4（不重新编码）；需要该视频至少有一条可经站点代理的轨道。</li>
+        <li>解析更稳：中转线路偶尔超时会自动重试并放宽了等待时间；后台配置了中转节点但没加到路由里时，会自动使用已填写的节点，不会再静默走直连。</li>
+        <li>硬件或配置问题导致代理鉴权失败时，提示会明确指出是「API 代理节点密钥不匹配」，不再显示模糊的上游错误。</li>
+        </ul>
         <h2 id="2027-01-02-1">2027-01-02 · v2.0.1</h2>
         <ul>
         <li>修复：部分情况下 B 站搜索 / 视频详情 / 播放地址会提示「被风控拦截」——放宽了解析线路的超时时间，并在中转线路不可用时给出更明确的失败原因。</li>
@@ -153,6 +159,7 @@
         <div>
           <span class="ef-eyebrow slash">On this page</span>
           <ul class="ef-ledger">
+            <li><a href="#2027-01-02-2">v2.1.0</a></li>
             <li><a href="#2027-01-02-1">v2.0.1</a></li>
             <li><a href="#2027-01-02">v2.0.0</a></li>
             <li><a href="#2026-12-25-visitors">访客统计与图标</a></li>
@@ -173,7 +180,7 @@
             <li><a href="/about">关于 KingDove Studio</a></li>
           </ul>
         </div>
-        <p class="cg-aside-note">更新于 2026-12-25 · 适用版本 v2.0.1</p>
+        <p class="cg-aside-note">更新于 2026-12-25 · 适用版本 v2.1.0</p>
       </div>
     </aside>
 

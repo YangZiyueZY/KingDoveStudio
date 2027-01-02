@@ -563,6 +563,17 @@ async function biliRawResponse(env: Env, url: string, headers: Headers, options:
           throw makeBiliInfraError(lastError, responseNode(res));
         }
         const text = await res.text().catch(() => '');
+        // 中转节点鉴权失败（密钥不一致 / 请求过期）：给出可操作的提示，别混成「B 站接口错误」。
+        if ((status === 401 || status === 403) && res.headers.get('x-bili-relay') === 'edgeone' && /signature|expired/i.test(text)) {
+          const reason = /expired/i.test(text) ? '请求已过期（本机时间偏差过大？）' : '签名不匹配';
+          throw new BiliUpstreamError(0, 'API 代理节点鉴权失败（' + reason + '）：请检查后台「API 代理」里该节点的密钥是否与 relay 的 BILI_RELAY_SECRET 一致', {
+            kind: 'auth',
+            code: 'bilibili_relay_auth',
+            httpStatus: status,
+            retryable: false,
+            node: responseNode(res),
+          });
+        }
         if (status >= 500 && attempt < maxAttempts - 1) {
           lastError = new Error(`HTTP ${status}`);
           await sleep(backoffDelay(attempt));

@@ -146,6 +146,9 @@ const TV_DASH_BLOCK_TITLE = '该视频仅支持下载工具模式：TV 源直链
 // 默认 / 兼容模式下「转发下载 DASH」是 ZIP 打包（直链不可代理 → ZIP 里只剩空链接），必须禁用；
 // 下载工具模式下它本身就是导出 aria2 清单的入口，保持可用，只换提示文案。
 const TV_DASH_BLOCK_NOTICE = '该视频仅支持下载工具模式：去水印解析（TV 源）返回的直链均不可经本站 /api/proxy 读流（host 不在白名单或端口不是 80/443），「转发下载 DASH」的 ZIP 打包已禁用；请切换到下载工具模式导出 aria2 清单。';
+// 「转发下载 MP4」标题：TV 源与普通解析的高清档一样走浏览器内重封装（下载视频轨 + 音频轨 → MP4）。
+const TV_MP4_TITLE = '去水印解析（TV 源）：下载视频轨与音频轨后在浏览器内合并为 MP4（不重新编码），最高 1080P';
+const WEB_MP4_TITLE = '720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）';
 const TV_DASH_TOOL_NOTICE = '该视频仅支持下载工具模式：去水印解析（TV 源）返回的直链均不可经本站 /api/proxy 读流（host 不在白名单或端口不是 80/443），ZIP 打包不可用；点「转发下载 DASH」导出 aria2 清单即可（已按 TV 源省略 Referer、使用 BiliTV User-Agent）。';
 
 // 整条 play 里是否存在 A 类可代理候选（视频 / 音频流各自的 baseUrl → backupUrls）。
@@ -540,7 +543,7 @@ export function initBilibili() {
     const tv = state.channel === 'tv';
     return '<p class="ef-actions">' +
       '<button class="ef-btn go" type="button" data-bi-action="play"' + (tv ? ' disabled title="去水印解析（TV 源）不提供页内播放，请改用「转发下载 DASH」或下载工具模式"' : '') + '>本页播放</button>' +
-      '<button class="ef-btn" type="button" data-bi-action="mp4"' + (tv ? ' disabled title="去水印解析（TV 源）只返回 DASH，没有 MP4 直链"' : ' title="720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）"') + '>转发下载 MP4</button>' +
+      '<button class="ef-btn" type="button" data-bi-action="mp4" title="' + (tv ? TV_MP4_TITLE : WEB_MP4_TITLE) + '">转发下载 MP4</button>' +
       '<button class="ef-btn" type="button" data-bi-action="dash" title="' + TV_DASH_TITLE + '">转发下载 DASH</button>' +
       '<button class="ef-btn" type="button" data-bi-action="pack">加入打包</button>' +
       '<button class="ef-btn small" type="button" data-bi-action="direct" title="查看 MP4 / DASH 上游直链，可复制或直接打开">直链</button>' +
@@ -666,6 +669,7 @@ export function initBilibili() {
   function applyTvDashGuard(play) {
     const dashBtn = $('[data-bi-action="dash"]', result);
     if (!dashBtn) return;
+    const mp4Btn = $('[data-bi-action="mp4"]', result);
     const tvNoProxy = isTvPlay(play) && !tvHasProxyableCandidate(play);
     const wasNoProxy = state.tvNoProxyable === true;
     const toolMode = getDownloadMode() === 'tool';
@@ -673,6 +677,10 @@ export function initBilibili() {
     state.tvNoProxyable = tvNoProxy;
     dashBtn.disabled = blocked;
     dashBtn.title = tvNoProxy ? TV_DASH_BLOCK_TITLE : TV_DASH_TITLE;
+    if (mp4Btn) {
+      mp4Btn.disabled = blocked;
+      mp4Btn.title = blocked ? TV_DASH_BLOCK_TITLE : (isTvPlay(play) ? TV_MP4_TITLE : WEB_MP4_TITLE);
+    }
     if (tvNoProxy) setNotice(qualityNote, blocked ? TV_DASH_BLOCK_NOTICE : TV_DASH_TOOL_NOTICE, '去水印解析');
     else if (wasNoProxy) setNotice(qualityNote, '', '');
   }
@@ -1118,7 +1126,11 @@ export function initBilibili() {
       const play = normalizePlay(raw);
       const video = pickVideoStream(play, requestedQn);
       const audio = pickAacAudioStream(play);
-      if (!video || !video.proxyUrl || !audio || !audio.proxyUrl) throw new Error('当前清晰度没有可合并的视频轨和 AAC 音频轨');
+      if (!video || !video.proxyUrl || !audio || !audio.proxyUrl) {
+        throw new Error(state.channel === 'tv'
+          ? '当前清晰度没有可经本站代理的视频轨 / AAC 音频轨（去水印解析的该视频只剩直链，请改用下载工具模式导出 aria2 清单）'
+          : '当前清晰度没有可合并的视频轨和 AAC 音频轨');
+      }
       if (!/avc1/i.test(String(video.codecs || ''))) throw new Error('当前清晰度只有 HEVC/AV1 视频轨，浏览器合并 MP4 的兼容性不足；请改用「转发下载 DASH」或换一个清晰度');
       const actualQn = Number(video.id) || requestedQn;
       const quality = ((play.qualities || []).find((q) => Number(q.qn) === actualQn) || {}).label || biliQualityLabel(actualQn);
@@ -1309,11 +1321,13 @@ function rewriteBiliMirror(rawUrl) {
   }
 
   async function downloadMp4(button) {
-    if (state.channel === 'tv') {
-      setNotice(qualityNote, '去水印解析（TV 源）只返回 DASH，没有 MP4 下载路径。请改用「转发下载 DASH」，或切到下载工具模式导出 aria2 清单。', '去水印解析');
+    const mode = getDownloadMode();
+    // 去水印解析（TV 源）没有单文件 MP4（durl），但「转发下载 MP4」与普通解析的 1080P+ 一样：
+    // 下载视频轨 + 音频轨后在浏览器内重封装为 MP4（不重新编码）；下载工具模式仍导出清单。
+    if (state.channel === 'tv' && mode !== 'tool') {
+      await downloadMp4Remux(button);
       return;
     }
-    const mode = getDownloadMode();
     const requestedQn = Number(state.qn) || 0;
     // 浏览器兼容模式允许单文件 DASH 合并为 MP4 后走任务队列下载，下载完成弹出浏览器保存。
     if (mode === 'tool') {

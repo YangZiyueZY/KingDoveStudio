@@ -149,7 +149,12 @@ export async function apiNodes(env: Env, platform: ApiPlatform): Promise<ApiNode
   const api = settings && settings.api;
   if (!api || !Array.isArray(api.proxies)) return [];
   const routing = api.routing && typeof api.routing === 'object' ? api.routing : {};
-  const ids = Array.isArray(routing[platform]) ? routing[platform] : [];
+  // 平台路由为空时的兜底：按 proxies 顺序使用所有启用的节点（避免后台只填了节点却没加进路由 → 静默直连被风控）。
+  const enabledIds = api.proxies
+    .filter((item) => item && typeof item === 'object' && item.id && item.enabled !== false)
+    .map((item) => String(item.id));
+  const routedIds = Array.isArray(routing[platform]) ? routing[platform].map((id) => String(id || '').trim()).filter(Boolean) : [];
+  const ids = routedIds.length > 0 ? routedIds : enabledIds;
   if (ids.length === 0) return [];
   const derivedSecret = await derivedRelaySecret(env);
   const now = Date.now();
@@ -173,6 +178,26 @@ export async function apiNodes(env: Env, platform: ApiPlatform): Promise<ApiNode
     if (!secret) continue;
     if (await isNodeCoolingDown(env, id, now)) continue;
     nodes.push({ id, name, type: 'relay', url, secret });
+  }
+  // 路由里列出的节点全都不可用（未填地址 / 被禁用 / 熔断中）时，再兜底试一遍其它启用节点（仅当原本有路由时）。
+  if (nodes.length === 0 && routedIds.length > 0) {
+    for (const rawId of enabledIds) {
+      if (routedIds.includes(rawId)) continue;
+      const proxy = api.proxies.find((item) => item && item.id === rawId);
+      if (!proxy) continue;
+      if (proxy.type === 'direct') {
+        if (await isNodeCoolingDown(env, rawId, now)) continue;
+        nodes.push({ id: rawId, name: String(proxy.name || rawId), type: 'direct', url: '', secret: '' });
+        continue;
+      }
+      if (proxy.type !== 'relay') continue;
+      const url = String(proxy.url || '').trim().replace(/\/+$/, '');
+      if (!url) continue;
+      const secret = String(proxy.secret || '').trim() || derivedSecret;
+      if (!secret) continue;
+      if (await isNodeCoolingDown(env, rawId, now)) continue;
+      nodes.push({ id: rawId, name: String(proxy.name || rawId), type: 'relay', url, secret });
+    }
   }
   return nodes;
 }

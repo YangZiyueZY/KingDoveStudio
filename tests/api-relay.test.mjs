@@ -267,9 +267,17 @@ test('apiNodes：按 routing 顺序解析，跳过禁用 / 缺地址 / 不存在
   // 平台路由互不串台
   const neNodes = await apiRelay.apiNodes(env, 'netease');
   assert.deepEqual(neNodes.map((node) => node.id), ['netease-node', 'direct']);
-  // 未配置该平台 → 空数组（apiFetch 会自动直连）
+  // 未配置该平台路由 → 兜底为所有启用节点（避免「填了节点但路由为空」时静默直连被风控）
   const emptyEnv = apiEnv([relayNode('edgeone', 'https://relay1.example')], { bilibili: ['edgeone'] });
-  assert.deepEqual(await apiRelay.apiNodes(emptyEnv, 'netease'), []);
+  assert.deepEqual((await apiRelay.apiNodes(emptyEnv, 'netease')).map((n) => n.id), ['edgeone']);
+  // 路由里列出的节点全部不可用（缺地址/禁用）→ 兜底其它启用节点
+  const staleRoutingEnv = apiEnv(
+    [relayNode('off', '', { enabled: false }), relayNode('backup', 'https://relay2.example')],
+    { bilibili: ['off'] },
+  );
+  assert.deepEqual((await apiRelay.apiNodes(staleRoutingEnv, 'bilibili')).map((n) => n.id), ['backup']);
+  // proxies 也为空 → 空数组（apiFetch 直连）
+  assert.deepEqual(await apiRelay.apiNodes(apiEnv([], {}), 'netease'), []);
 });
 
 
@@ -284,8 +292,8 @@ test('apiFetch：非 relay 目标或节点链为空 → 直连一次并标 x-api
     assert.equal(other.headers.get('x-api-node'), 'direct');
     assert.deepEqual(calls.map((call) => call.url), ['https://example.com/anything']);
     calls.length = 0;
-    // netease 未配置路由 → 直连
-    const ne = await apiRelay.apiFetch(env, 'netease', 'https://music.163.com/api/x', {}, 1000);
+    // netease：没有任何可用节点（proxies 为空）→ 直连
+    const ne = await apiRelay.apiFetch(apiEnv([], {}), 'netease', 'https://music.163.com/api/x', {}, 1000);
     assert.equal(ne.headers.get('x-api-node'), 'direct');
     assert.deepEqual(calls.map((call) => call.url), ['https://music.163.com/api/x']);
   });

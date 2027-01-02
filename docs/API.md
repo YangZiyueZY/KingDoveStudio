@@ -420,6 +420,7 @@ TV 成功响应 `data`（在 Web 结构上追加/固定）：
 - `dash.video[].proxyUrl`：仅当存在「A 类可代理候选」时才签发（本站 `/api/proxy`），否则空串；`backups` 只放 A 类候选（≤3）；
 - `dash.video[].directUrl`：`signProxyUrl({ …, download:true, src:'tv' })` 再 `directUrlFromProxyUrl` 得到的 `/api/dl?...`；
 - `baseUrl` / `backupUrls` **保持上游原样**（含 `http://`），供 aria2 等工具直接使用。
+- **「转发下载 MP4」（前端）**：TV 源没有 `durl` 单文件 MP4，但前端把该按钮接到与 Web 高清档相同的路径 —— 用 `format=dash` 取回的全档位流，下载 `pickVideoStream`（优先 `avc1`）的视频轨与 `pickAacAudioStream` 的音频轨，通过 `/api/proxy` 读流后在浏览器用 Mediabunny 重封装为 MP4（不重新编码）；要求所选清晰度同时有可代理的视频轨与 AAC 音频轨（`proxyUrl` 非空）。整条 `play` 没有任何 A 类可代理候选时，默认/兼容模式禁用「转发下载 DASH」与「转发下载 MP4」并提示改用下载工具模式；工具模式保持可用（导出 aria2 清单）。后端 `format=mp4` 仍返回 400（仅用于单文件 MP4）。
 
 直链分类（`src/lib/bili-tv.ts`）：
 - **A 类**（可经本站 `/api/proxy`）：host 命中 `isAllowedProxyHost(host,'bilibili')` 且端口 ∈ {80,443}（无显式端口即空串）；

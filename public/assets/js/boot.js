@@ -7,7 +7,7 @@
   if (!global || global.__bsBootInstalled) return;
   global.__bsBootInstalled = true;
 
-  var VERSION = clean(global.__BS_BUILD__ || '2.0.1', 40) || '2.0.1';
+  var VERSION = clean(global.__BS_BUILD__ || '2.1.0', 40) || '2.1.0';
   var ENDPOINT = '/api/client-error';
   var WINDOW_MS = 60000;
   var MAX_PER_MIN = 24; // 普通错误每分钟配额，给 manual/feedback 预留余量
