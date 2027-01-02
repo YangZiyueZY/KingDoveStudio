@@ -1359,6 +1359,33 @@ function sleepMs(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
+// 发起下载请求（首个响应）时的抖动重试：边缘 429/5xx 或网络失败退避重试几次；4xx 业务错误立即抛。
+async function fetchStartWithRetry(factory, signal, prefix) {
+  let lastRes = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    let res = null;
+    try {
+      res = await factory();
+    } catch (error) {
+      if (signal && signal.aborted) throw abortError();
+      lastErr = error;
+    }
+    if (res) {
+      if (res.ok) return res;
+      if (res.status === 429 || res.status >= 500) {
+        if (res.body) { try { await res.body.cancel(); } catch (e) { /* 忽略 */ } }
+        lastRes = res;
+      } else {
+        throw await httpDownloadError(res, prefix);
+      }
+    }
+    await sleepMs(700 * (attempt + 1));
+  }
+  if (lastRes) throw await httpDownloadError(lastRes, prefix);
+  throw lastErr || createDownloadError('下载请求失败', { phase: 'fetch-network', code: 'network' });
+}
+
 // 可续传的流读取：代理/网络在长连接上被中途掐断（响应没有 content-length 可校验）时，
 // 用 Range: bytes=<已读>- 续传同一个 URL，直到读满 total（最多 maxResume 次）。
 // firstResponse 是已经拿到的首个成功响应；onChunk 负责消费每个字节块。
@@ -1373,17 +1400,35 @@ export async function streamResumable(options) {
   for (;;) {
     if (!response) {
       const resumeUrl = withOpQuery(baseUrl, getActiveOperationId());
-      let res;
-      try {
-        res = await fetch(resumeUrl, { credentials: 'same-origin', headers: { Range: 'bytes=' + loaded + '-' }, signal: signal });
-      } catch (error) {
-        if (signal && signal.aborted) throw abortError();
-        throw createDownloadError('续传请求失败（已下载 ' + loaded + ' 字节）：' + (error && error.message ? error.message : 'NetworkError'), {
-          name: (error && error.name) || 'TypeError', code: 'network', phase: 'fetch-network', cause: error,
+      // 续传请求失败（边缘 503/429/网络抖动）时退避重试若干次；4xx 业务错误直接抛。
+      let res = null;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          res = await fetch(resumeUrl, { credentials: 'same-origin', headers: { Range: 'bytes=' + loaded + '-' }, signal: signal });
+        } catch (error) {
+          if (signal && signal.aborted) throw abortError();
+          res = null;
+          lastErr = error;
+        }
+        if (res) {
+          if (res.status === 416) return { loaded: loaded, total: expected };
+          if (res.ok) break;
+          if (res.status === 429 || res.status >= 500) {
+            if (res.body) { try { await res.body.cancel(); } catch (e) { /* 忽略 */ } }
+            lastErr = new Error('HTTP ' + res.status);
+            res = null;
+          } else {
+            throw await httpDownloadError(res, '续传');
+          }
+        }
+        await sleepMs(800 * (attempt + 1));
+      }
+      if (!res) {
+        throw createDownloadError('续传请求失败（已下载 ' + loaded + ' 字节）：' + (lastErr && lastErr.message ? lastErr.message : '网络错误'), {
+          name: (lastErr && lastErr.name) || 'Error', code: 'network', phase: 'fetch-network', cause: lastErr,
         });
       }
-      if (res.status === 416) return { loaded: loaded, total: expected };
-      if (!res.ok) throw await httpDownloadError(res, '续传');
       response = res;
     }
     if (!expected) {
@@ -1492,11 +1537,10 @@ async function runFileTask(task, url, picked, tag, directUrl) {
   emit();
   let sink = null;
   try {
-    const response = await fetchWithDirectFallback({
+    const response = await fetchStartWithRetry(() => fetchWithDirectFallback({
       directUrl, proxyUrl: url, signal: controller.signal,
       onFallback: (info) => reportRecoveredFallback(info, task),
-    });
-    if (!response.ok) throw await httpDownloadError(response, '下载失败');
+    }), controller.signal, '下载失败');
     const headerLen = responseTotalBytes(response);
     if (headerLen > 0) entry.total = headerLen;
     if (!response.body && typeof response.arrayBuffer !== 'function') {
@@ -2044,8 +2088,7 @@ async function runZipTask(task, picked, prepare) {
           const url = src.url || '';
           if (!url) throw new Error(ui.name + '：缺少下载地址');
           // 必须在 zip.add(pass) 之前完成请求、校验与回退；一旦开始写入条目，失败就保持整包失败，不重试。
-          const response = await fetchWithDirectFallback({ directUrl: src.directUrl, proxyUrl: url, signal: controller.signal, onFallback: (info) => reportRecoveredFallback(info, task) });
-          if (!response.ok) throw await httpDownloadError(response, ui.name);
+          const response = await fetchStartWithRetry(() => fetchWithDirectFallback({ directUrl: src.directUrl, proxyUrl: url, signal: controller.signal, onFallback: (info) => reportRecoveredFallback(info, task) }), controller.signal, ui.name);
           const headerLen = responseTotalBytes(response);
           if (headerLen > 0) ui.total = headerLen;
           const pass = new ZipPassThrough(ui.name);

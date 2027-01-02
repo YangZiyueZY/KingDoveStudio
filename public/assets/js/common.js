@@ -104,23 +104,32 @@ export async function apiJSON(path, options = {}, legacyOpId) {
   }
   if (opId && isSameOriginApi) init.headers['x-op-id'] = String(opId).slice(0, 80);
   if (signal) init.signal = signal;
-  let response;
-  try {
-    response = await fetch(path, init);
-  } catch (error) {
-    if (error && error.name === 'AbortError') throw error;
-    throw new ApiError('网络连接失败，请检查网络后重试', 'network', 0, { opId });
+  // 边缘层（站点前置网关）偶发 429/5xx 时会返回一个 HTML 错误页而不是我们的 JSON；
+  // 这类「非 JSON 的 429/5xx」以及网络抖动做有限退避重试，业务错误（JSON 信封，如风控 502）不重试。
+  let response = null;
+  let payload = null;
+  let bodyText = '';
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => { setTimeout(resolve, 600 * attempt); });
+    try {
+      response = await fetch(path, init);
+    } catch (error) {
+      if (error && error.name === 'AbortError') throw error;
+      if (attempt < 2) continue;
+      throw new ApiError('网络连接失败，请检查网络后重试', 'network', 0, { opId });
+    }
+    try {
+      bodyText = await response.text();
+      payload = bodyText ? JSON.parse(bodyText) : null;
+    } catch (error) {
+      payload = null;
+    }
+    const transient = !payload && (response.status === 429 || response.status >= 500);
+    if (transient && attempt < 2) continue;
+    break;
   }
   const upstreamHeader = response.headers && response.headers.get ? response.headers.get('x-upstream-status') : '';
   const upstreamStatus = upstreamHeader && Number.isFinite(Number(upstreamHeader)) ? Number(upstreamHeader) : undefined;
-  let payload = null;
-  let bodyText = '';
-  try {
-    bodyText = await response.text();
-    payload = bodyText ? JSON.parse(bodyText) : null;
-  } catch (error) {
-    payload = null;
-  }
   if (!response.ok || !payload || payload.ok !== true) {
     const detail = payload && payload.error;
     let message = (detail && detail.message) || '';
