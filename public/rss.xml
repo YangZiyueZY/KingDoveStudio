@@ -5,8 +5,15 @@
     <link>https://studio.sumuxi.cfd/</link>
     <description>KingDove Studio 使用指南与更新日志</description>
     <language>zh-CN</language>
-    <lastBuildDate>Sat, 26 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Sat, 02 Jan 2027 00:00:00 GMT</lastBuildDate>
     <atom:link href="https://studio.sumuxi.cfd/rss.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析</title>
+      <link>https://studio.sumuxi.cfd/changelog</link>
+      <guid isPermaLink="true">https://studio.sumuxi.cfd/changelog</guid>
+      <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
+      <description>KingDove Studio 的功能更新记录：去水印解析（TV 源）、多节点 API 代理与平台路由、网易云风控与指纹优化、安全加固（限流、CSP、逐跳白名单）、清晰度本地切换、品牌更名、SEO、公告、格式转换、302 直连、访客统计与管理后台。</description>
+    </item>
     <item>
       <title>网易云音乐解析指南：会员音质、专辑与歌单批量解析｜KingDove Studio</title>
       <link>https://studio.sumuxi.cfd/guide/netease</link>
@@ -27,13 +34,6 @@
       <guid isPermaLink="true">https://studio.sumuxi.cfd/guide/netease-playlist</guid>
       <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
       <description>KingDove Studio 网易云歌单批量解析与专辑解析：输入歌单或专辑链接 / ID 展开全部曲目，批量勾选、逐文件下载或 ZIP 打包，支持歌词与封面。</description>
-    </item>
-    <item>
-      <title>更新日志｜KingDove Studio 网易云音乐与哔哩哔哩解析</title>
-      <link>https://studio.sumuxi.cfd/changelog</link>
-      <guid isPermaLink="true">https://studio.sumuxi.cfd/changelog</guid>
-      <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
-      <description>KingDove Studio 的功能更新记录：品牌更名、SEO 与关键词覆盖、公告弹窗、网易云本地格式转换、网易云下载 302 直连、匿名访客统计、站点图标、B 站 DASH 浏览器重封装与管理后台。</description>
     </item>
     <item>
       <title>哔哩哔哩视频解析指南：大会员高清、番剧解析与批量下载｜KingDove Studio</title>

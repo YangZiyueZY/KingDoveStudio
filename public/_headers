@@ -1,5 +1,5 @@
 # 静态资源响应头（Cloudflare Workers Static Assets：wrangler.jsonc assets.directory = ./public）
-# 安全加固项见 docs/plans/2027-01-02-安全审计报告.md（L5）与实施契约 v6 §6。
+# 安全响应头：CSP / HSTS / 防嵌套等，说明见 docs/OPERATIONS.md 与 docs/API.md。
 #
 # 维护须知（改内联脚本前必读）：
 # 1. script-src 不使用 'unsafe-inline'。站点可执行内联 <script> 共 5 段唯一内容（每页主题引导 + legacy 兜底），

@@ -5,16 +5,13 @@ KingDove Studio 的 B 站 API / 登录 / 弹幕 / 短链中转（EdgeOne Makers 
 
 ## 当前部署
 
-- 项目名：`betterstudio-bili-relay-overseas`（overseas 区）
-- Worker 中转 URL：`https://bilibili-proxy.sumuxi.cfd`（自定义域，HTTPS 已生效）
-- 备用预设域名：`https://betterstudio-bili-relay-overseas.edgeone.dev`
-- Worker 端通过 `wrangler.jsonc` 的 `vars.BILI_RELAY_URL` 使用自定义域。
+- 项目名：`<你的 relay 项目名>`（overseas 区）
+- Worker 中转 URL：`https://<你的 relay 域名>`（自定义域，HTTPS 已生效）
+- 备用预设域名：EdgeOne 控制台里的 `*.edgeone.dev` 预设域名
+- Worker 端不再用 `wrangler.jsonc` 的 vars：在管理后台「API 代理（中转）」里配置节点地址与密钥。
 - EdgeOne 环境变量 `BILI_RELAY_SECRET` 必须存在，否则中转返回 503。
 
-> **部署目录注意**：线上这个项目当初是从仓库外的 `KingDoveStudio/EdgeOneBiliRelay/` 部署的（那里有 `.edgeone/project.json`：
-> `Name=betterstudio-bili-relay-overseas`、`ProjectId=makers-hwta8jhydwqd`，以及 `.env` 里的 `BILI_RELAY_SECRET`）。
-> 本目录是仓库内的源码镜像，两份 `cloud-functions/api/relay.js` 必须保持一致。
-> 改完代码后请把本目录的 `relay.js` 同步过去，再从那个目录执行 `edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas`（不要在别处新建项目）。
+> **部署目录注意**：仓库内 `edgeone/bili-relay/` 是源码镜像；实际部署的项目目录里有 `.edgeone/project.json` 与 `.env`（含 `BILI_RELAY_SECRET`），不进仓库。改完代码请把 `relay.js` 同步到部署目录的 `cloud-functions/api/relay.js`，再从部署目录执行 `edgeone makers deploy --name <你的 relay 项目名> --area overseas`（不要在别处新建项目）。
 
 ## Secret 约定
 
@@ -39,7 +36,7 @@ TV 请求打到旧 relay 上（旧 relay 不认识 `api.snm0516.aisee.tv` / `pas
 
 ```bash
 cd edgeone/bili-relay
-edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas
+edgeone makers deploy --name <你的 relay 项目名> --area overseas
 ```
 
 设置环境变量：
@@ -47,7 +44,7 @@ edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas
 ```bash
 edgeone makers env set BILI_RELAY_SECRET "<derived secret or explicit shared secret>" -e production
 # 重新部署让 env 生效
-edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas
+edgeone makers deploy --name <你的 relay 项目名> --area overseas
 ```
 
 ## 行为
@@ -82,7 +79,7 @@ edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas
   - **上游基础设施类错误不带该头**：只有 `502 upstream fetch failed`（relay 自己连不上 B 站）。
     此时 Worker 判为 infra → 回退直连一次（relay 到 B 站不通时直连兜底有价值）。
   - 换句话说：relay 返回的 502 是唯一会触发 Worker 直连回退的 relay 失败响应；400/401/403/405/413/503 都不会。
-- 生产 Worker 使用自定义域 `bilibili-proxy.sumuxi.cfd`；`*.edgeone.dev` 预设域名在非中国大陆网络可直连，可作为备用。若需中国大陆直连，请给项目绑定自定义域名并配置 HTTPS 证书/备案。
+- 生产 Worker 可用自定义域（HTTPS）访问；`*.edgeone.dev` 预设域名在非中国大陆网络可直连，可作为备用。若需中国大陆直连，请给项目绑定自定义域名并配置 HTTPS 证书/备案。
 
 ## POST 与签名 v2
 

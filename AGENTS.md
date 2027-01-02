@@ -1,4 +1,4 @@
-# KingDove Studio（KingDoveStudio-Main）· Agent 上手指南
+# KingDove Studio · Agent 上手指南
 
 > 面向协作者/Agent 的精简说明（纳入 git）。更详细的实现笔记与踩坑记录在本机 .agent-memory/（已被 .gitignore 忽略，不随仓库走）。
 
@@ -12,9 +12,9 @@ Cloudflare Workers 单 Worker 项目：静态前端（Workers Assets）+ JSON AP
 - src/lib/api-relay.ts（代理节点链）、sign.ts（HMAC 链接）、proxy.ts（流式代理/图片）、bili-tv.ts（TV 源）、http.ts、ratelimit.ts、crypto.ts；store.ts 在 src/store.ts
 - src/durable/stats.ts：统计/错误/反馈 SQLite DO
 - public/：静态页面；public/assets/js 改完必须 npm run build:client；public/_headers 是 CSP 等响应头
-- edgeone/bili-relay/：EdgeOne 中转源码（真实部署目录在 ../EdgeOneBiliRelay/，不进 git）
+- edgeone/bili-relay/：EdgeOne 中转源码镜像（真实部署项目目录含 .edgeone/.env，不进仓库）
 - tests/*.test.mjs：node --test（esbuild 打包 TS 到 os.tmpdir 再跑）
-- docs/：API.md、OPERATIONS.md、SEO.md；docs/plans/ 为历次计划与审计
+- docs/：API.md、OPERATIONS.md、SEO.md
 - .agent-memory/：本机长期记忆（gitignored）
 
 ## 常用命令
@@ -27,10 +27,10 @@ Cloudflare Workers 单 Worker 项目：静态前端（Workers Assets）+ JSON AP
 
 ## 必须知道的约定
 1. 推送即上线：推 main 触发 GitHub Actions 自动部署 Worker。未经用户同意不要 commit/push/deploy。
-2. EdgeOne 中转：先部署 relay（../EdgeOneBiliRelay/，edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas）再推 Worker；两份 relay 源码必须一致；relay 密钥在 EdgeOne 环境变量 BILI_RELAY_SECRET，Worker 端在后台「API 代理」里配节点地址与密钥。
+2. EdgeOne 中转：先部署 relay（在你的 relay 项目目录执行 `edgeone makers deploy --name <项目名> --area overseas`）再推 Worker；仓库里的 relay 源码要与部署目录一致；relay 密钥在 EdgeOne 环境变量 BILI_RELAY_SECRET，Worker 端在后台「API 代理」里配节点地址与密钥。
 3. 代理节点与平台路由：Settings.api = { proxies[], routing: { bilibili:[], netease:[] } }；节点类型 relay（中转）或 direct（主 Worker 直连）。默认 bilibili:['edgeone']、netease:['direct']。412/风控码只换 relay 节点，不落 direct。
 4. 下载方式继承：public/assets/js/settings.js 的 getDownloadMode()（auto/native/tool）与 getToolKind()（idm/aria2）；不要另造下载模式。
 5. 去水印解析 = TV 源（channel=tv，显式按钮，仅单视频、≤1080P、无 MP4、无番剧）；Web 路径是默认，不能被回退。
-6. 不要写死任何代理 URL/密钥；不要提交 .dev.vars、.env、.agent-memory、EdgeOneBiliRelay/.env。
+6. 不要写死任何代理 URL/密钥；不要提交 .dev.vars、.env、.agent-memory。
 7. 改 public/*.html 内联脚本 → 重算 public/_headers CSP 的 sha256(base64) hash（有 tests/headers-csp.test.mjs 校验）。
 8. 前端源码保持 ES2017（无 ?. / ??）并跑 build:client；innerHTML 一律 esc()；服务端 JSON 读取用 readJson（64KB 上限）。

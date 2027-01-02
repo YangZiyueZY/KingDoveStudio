@@ -4,7 +4,7 @@
 > - 用户端「下载方式」默认 `auto`（保持原有流式下载）；手动切到「浏览器兼容模式」才会启用原生下载并禁用专辑/ZIP；「下载工具模式」提供 IDM 接管与 aria2 清单导出。
 > - B 站 302 直连后台开关 `bili.biliDirect` 默认关闭；B 站媒体下载默认仍走 `/api/proxy`。
 > - **API 代理节点（EdgeOne 中转 / 主 Worker 直连）全部在管理后台「API 代理」里配置**：仓库与 `wrangler.jsonc` 不写死任何代理地址与密钥，`wrangler.jsonc` 已无 `vars`。
-> - v6（2027-01-02）起**家宽节点整套删除**：`src/lib/home-resolver.ts`、`home-node/`、`HOME_*` 五个环境变量、`settings.bilibili.homeNode`、`BILI_RELAY_URL` / `BILI_RELAY_SECRET`、`src/index.ts` 的 scheduled 检查都不存在了；不再有第二条解析通道。
+> - 2027-01-02 起**家宽节点整套删除**：`src/lib/home-resolver.ts`、`home-node/`、`HOME_*` 五个环境变量、`settings.bilibili.homeNode`、`BILI_RELAY_URL` / `BILI_RELAY_SECRET`、`src/index.ts` 的 scheduled 检查都不存在了；不再有第二条解析通道。
 
 ## 一、管理后台新增能力
 
@@ -17,7 +17,7 @@
   - 保存模式 `saveMode`（`fs_picker` / `blob_buffer` / `native` 等）、下载通道 `channel` 与回退链路信息（如直连失败后回退代理成功只记 `warn/recovered`）。
 - 列表支持按严重级别/大类/关键词筛选、「隐藏已知噪声」开关、指纹分组聚合、游标加载更多与按 `operationId` 查看整条前后端链路时间线。
 - 存储保留：错误明细保留 14 天（最多 1 万条）、用户反馈保留 30 天、小时聚合保留 90 天；数据库升级通过 `PRAGMA user_version` + `table_info` 幂等迁移，重复启动不会报 `duplicate column`。
-- v6 追加：管理侧错误信息 `taskErrorMessage` 过 `sanitizeTextSecrets` 脱敏；`hideNoise` 的 SQL 条件补了括号（原来会绕过其它筛选，审计 L4）。
+- 2027-01-02 追加：管理侧错误信息 `taskErrorMessage` 过 `sanitizeTextSecrets` 脱敏；`hideNoise` 的 SQL 条件补了括号（原来会绕过其它筛选，审计 L4）。
 
 ### 2. 用户一键反馈与诊断闭环
 - 下载任务失败卡片显示具体失败原因，并提供「一键反馈」按钮；设置页也有「问题反馈与自检」入口。
@@ -33,14 +33,14 @@
   3. 滚动 1 小时下载失败率超阈值（带样本量下限防误报）；
   4. 疑似页面 OOM/中断恢复事件 `suspected_interrupted` 短时多访客出现。
 
-### 4. 管理后台登录锁定与设置脱敏（v6 安全加固）
+### 4. 管理后台登录锁定与设置脱敏（安全加固）
 - 登录失败按 IP 哈希计数（KV `login:fail:<sha256(ip)>`）：15 分钟内失败 **10 次** 后该 IP 直接 `429 too_many_attempts` + `Retry-After`；登录成功即清零。锁定期内正确密码也拒。
 - `GET /api/admin/settings` 与 `POST /api/admin/settings` 的响应里，`api.proxies[].secret` 恒为 `''`，只附 `secretSet: true/false`；保存节点时 `secret` 留空 + `keepSecret: true` 表示「沿用原密钥」。
 - 未登录访问 `GET /api/admin/session` 只回 `{ authenticated: false }`（不再暴露「是否已配置管理员密码」）。
 
 ## 二、API 代理（EdgeOne 中转）部署与运维
 
-接口契约见 [`API.md`](API.md) 的「API 代理节点与平台路由（v6）」；测试见 `tests/api-relay.test.mjs`。
+接口契约见 [`API.md`](API.md) 的「API 代理节点与平台路由（）」；测试见 `tests/api-relay.test.mjs`。
 
 ### 1. 代理链怎么工作（一句话版）
 
@@ -70,31 +70,31 @@
 
 ### 3. 密钥从哪来 / 怎么轮换
 
-- **relay 侧**：EdgeOne 项目的环境变量 `BILI_RELAY_SECRET`。真实部署目录是 `../EdgeOneBiliRelay/`（不进 git，含 `.env`）；本仓库 `edgeone/bili-relay/` 是同一份源码，**两份必须一致**。
+- **relay 侧**：EdgeOne 项目的环境变量 `BILI_RELAY_SECRET`。部署目录就是你的 relay 项目目录（含 `.edgeone/` 与 `.env`，不进仓库）；仓库内 `edgeone/bili-relay/` 是源码镜像，**两份必须一致**。
 - **Worker 侧**：后台节点行的「密钥」（存 KV 设置）。两处必须一致，否则 relay 返回 401/403 —— 注意这类响应**带** `x-bili-relay: edgeone`，Worker 会当成 relay 的答复，**不会**误判成 infra 去直连重试。
 - **向后兼容的派生值**：后台节点密钥留空时，Worker 用 `hex(HMAC-SHA256(PROXY_SECRET, 'betterstudio-bili-relay-v1'))` 当密钥（与历史部署值一致）。所以只要 Worker 的 `PROXY_SECRET` 没变，老 relay 仍能验签。
 - **轮换建议**：直接在后台给节点设显式密钥，别依赖派生值。轮换顺序 —— 改 relay 环境变量并重新 deploy → **立刻**在后台把节点密钥改成同一个新值（中间的请求会 401）。只改 `PROXY_SECRET` 会同时改变派生值，等于同时换了 relay 密钥。
 
 ### 4. 部署顺序：**先部署 relay，再部署 Worker**（不要反序）
 
-EdgeOne CLI（1.7.7）放在 `~/.local/eo-cli`，并已软链为 `~/.local/bin/edgeone`：
+需要 EdgeOne CLI ≥ 1.7.7（`edgeone --version` 自查；不在 PATH 时用绝对路径调用）：
 
 ```bash
-edgeone --version        # 期望 1.7.7；不在 PATH 就用 ~/.local/bin/edgeone
+edgeone --version        # 期望 ≥ 1.7.7
 export PAGES_SOURCE=skills
 edgeone whoami --json    # 未登录则 edgeone login（浏览器授权，需要人工给授权码）
 
-# 1) 先发 relay（必须在真实部署目录，源码与本仓库 edgeone/bili-relay/ 保持一致）
-cd ../EdgeOneBiliRelay
-edgeone makers deploy --name betterstudio-bili-relay-overseas --area overseas --json
+# 1) 先发 relay（在 relay 项目目录里；源码与仓库 edgeone/bili-relay/ 保持一致）
+cd <你的 relay 项目目录>
+edgeone makers deploy --name <你的 relay 项目名> --area overseas --json
 
 # 2) 再发 Worker
-cd ../KingDoveStudio-Main
+cd <本项目目录>
 npm test && npx tsc --noEmit && npm run check:seo
 npx wrangler deploy
 ```
 
-**为什么不能反序**：新 Worker 会请求 relay 白名单里的新主机 —— 网易云 `music.163.com` / `interface3.music.163.com` / `interface.music.163.com`（v6 新增），以及 TV 端 `api.snm0516.aisee.tv` / `passport.snm0516.aisee.tv`。旧 relay 不认识它们，会直接返回 `403` `target not allowed`（**带** `x-bili-relay: edgeone`，Worker 不当成 infra 故障），结果是网易云解析（在 netease 路由被指到 relay 时）与去水印解析 / 管理后台 TV 扫码全部失败。
+**为什么不能反序**：新 Worker 会请求 relay 白名单里的新主机 —— 网易云 `music.163.com` / `interface3.music.163.com` / `interface.music.163.com`，以及 TV 端 `api.snm0516.aisee.tv` / `passport.snm0516.aisee.tv`。旧 relay 不认识它们，会直接返回 `403` `target not allowed`（**带** `x-bili-relay: edgeone`，Worker 不当成 infra 故障），结果是网易云解析（在 netease 路由被指到 relay 时）与去水印解析 / 管理后台 TV 扫码全部失败。
 反过来「先 relay 后 Worker」期间，新 relay 对老的 GET/v1 请求行为逐字节不变，**老 Worker 零影响**，可以放心先发。回滚顺序相反：**先回滚 Worker（或先关开关），再回滚 relay**。
 
 ### 5. 上线验证清单
@@ -156,7 +156,7 @@ node -e "const fs=require('fs'),c=require('crypto');for(const f of process.argv.
 ## 四、MV3 浏览器插件（侧载自用 PoC）
 
 - 代码目录：`extension/`，详细安装说明见 [`../extension/README.md`](../extension/README.md)。
-- 能力：从 `studio.sumuxi.cfd` 网页接收下载指令，临时为该 URL 添加 DNR `set` Referer 规则并调用 `chrome.downloads.download`（批量支持相对目录命名），下载完成自动清除规则；支持后台代推本机 aria2 RPC。
+- 能力：从站点网页接收下载指令，临时为该 URL 添加 DNR `set` Referer 规则并调用 `chrome.downloads.download`（批量支持相对目录命名），下载完成自动清除规则；支持后台代推本机 aria2 RPC。
 - 安全合规：**不上架商店**，不读取 Cookie，不调用 `IDMan.exe` 命令行（规避 IDM 官方禁令），不承诺绕过会员/版权/风控。
 
 ---
@@ -177,11 +177,11 @@ node -e "const fs=require('fs'),c=require('crypto');for(const f of process.argv.
 
 ### 3. relay 侧变更（TV 相关）
 
-- 白名单新增 TV 端主机：`api.snm0516.aisee.tv`（`/x/tv/playurl`）、`passport.snm0516.aisee.tv`（TV 扫码登录）。这两个**不是** `api.bilibili.com` / `passport.bilibili.com`。v6 又把网易云 3 个主机加进同一份 `ALLOWED_HOSTS`（`edgeone/bili-relay/cloud-functions/api/relay.js` 与 `src/lib/api-relay.ts` 的 `RELAY_HOSTS` 必须同步）。
+- 白名单新增 TV 端主机：`api.snm0516.aisee.tv`（`/x/tv/playurl`）、`passport.snm0516.aisee.tv`（TV 扫码登录）。这两个**不是** `api.bilibili.com` / `passport.bilibili.com`。又把网易云 3 个主机加进同一份 `ALLOWED_HOSTS`（`edgeone/bili-relay/cloud-functions/api/relay.js` 与 `src/lib/api-relay.ts` 的 `RELAY_HOSTS` 必须同步）。
 - 头透传新增 4 个：`x-bili-buvid→buvid`、`x-bili-app-key→app-key`、`x-bili-env→env`、`x-bili-content-type→content-type`（Worker 只在调用方给了对应头时才发，缺省不发）。
 - 支持 **POST**（仅白名单主机）：Worker 仍以 `GET` 调 relay，用 `x-bili-method: POST` + `x-bili-body`（标准 base64，解码后 ≤64 KiB）表达；签名走 v2：
   `x-bili-sig2 = hex(HMAC-SHA256(secret, ts + "\n" + "POST" + "\n" + target + "\n" + sha256Hex(bodyBytes)))`。老 GET/v1（`x-bili-sig`）逐字节不变。
-- v6 安全加固（审计 M3）：`visit()` **每跳**重新 `allowedTarget`，**跨主机时剥离 `cookie` / `authorization` / `x-bili-*`**（避免把账号 Cookie 送给跳转目标），跳数上限 5。
+- 安全加固（审计 M3）：`visit()` **每跳**重新 `allowedTarget`，**跨主机时剥离 `cookie` / `authorization` / `x-bili-*`**（避免把账号 Cookie 送给跳转目标），跳数上限 5。
 - `fail()` 分类：relay 自身失败里**只有 `502 upstream fetch failed` 不带 `x-bili-relay: edgeone`**（Worker 据此回退直连一次）；`400/401/403/405/413/503` 仍带该头，Worker 视作 relay 的答复、不回退。
 - 细节与示例见 [`../edgeone/bili-relay/README.md`](../edgeone/bili-relay/README.md)。
 
@@ -196,7 +196,7 @@ TV 端凭据全部有内置默认值（appkey/appsec 是公开常量），**正�
 | `BILI_TV_ACCESS_KEY` | 否 | TV 端 access_key。**按 secret 处理**（`wrangler secret put BILI_TV_ACCESS_KEY`），只在没有 KV 账号会话时兜底；优先级：KV `bilitv:session`.accessKey → 本变量 → 内置游客 key |
 | `BILI_TV_BUVID` | 否 | TV 请求头 `buvid`，缺省内置固定值 |
 
-**relay 地址与密钥不在环境变量里**：v6 起它们只存在后台「API 代理（中转）」的节点配置（KV 设置），`wrangler.jsonc` 已无 `vars`；`BILI_RELAY_URL` / `BILI_RELAY_SECRET` 两个 env 已删除。`PROXY_SECRET` 仍有用途 —— 签名代理链接，以及（节点密钥留空时）relay 密钥派生。
+**relay 地址与密钥不在环境变量里**：起它们只存在后台「API 代理（中转）」的节点配置（KV 设置），`wrangler.jsonc` 已无 `vars`；`BILI_RELAY_URL` / `BILI_RELAY_SECRET` 两个 env 已删除。`PROXY_SECRET` 仍有用途 —— 签名代理链接，以及（节点密钥留空时）relay 密钥派生。
 
 ### 5. 上线验证清单
 
@@ -216,7 +216,7 @@ curl -s 'https://<站点>/api/bilibili/playinfo?kind=video&bvid=BV1xx411c7mD&cid
 # 4) Web 缺省回归（不应出现 channel / userAgent 字段）
 curl -s 'https://<站点>/api/bilibili/playinfo?bvid=BV1xx411c7mD&cid=<cid>&qn=80' | grep -c '"channel"'
 
-# 5) 走的哪个节点（v6 新增）
+# 5) 走的哪个节点
 curl -s -D - -o /dev/null 'https://<站点>/api/bilibili/playinfo?kind=video&channel=tv&aid=<aid>&cid=<cid>&qn=80' | grep -i '^x-api-node'
 ```
 
@@ -232,7 +232,7 @@ curl -s -D - -o /dev/null 'https://<站点>/api/bilibili/playinfo?kind=video&cha
 ### 7. 已知限制与排查
 
 - TV 端**不认 Cookie**：带 Cookie 调 `/x/tv/playurl` 仍是 `is_login=false`、只有 80/64/32 三档；高清要走账号 `access_key`（TV 扫码登录）而不是网页 Cookie。
-- TV 直链常是 `http://`（IP 节点 + 8000/4480 端口），这类链接**不能**经 `/api/proxy`（白名单 + 端口限制），只能走 `/api/dl` 302 或用下载工具直连；`/api/dl` 对 TV 目标额外做公网 IPv4 校验（拒绝私网/环回/CGNAT/链路本地/组播与 IPv6 字面量）。
+- TV 直链常是 `http://`（IP 节点 + 8000/4480 端口），这类链接**不能**经 `/api/proxy`（白名单 + 端口限制），只能走 `/api/dl` 302 或用下载工具直连；`/api/dl` 对 TV 目标额外做公网 IPv4 校验（拒绝私网/环回/CGNAT/链路本地/组播与 IP字面量）。
 - 浏览器内播放/合并对 TV 直链不适用（http 混合内容 + 无 CORS），去水印解析在工具模式（aria2）下交付：清单**省略 Referer**、`User-Agent` 用 BiliTV UA、**不改写镜像域名**（host 与签名绑定）。
-- **v6：TV 与 Web 共用同一条 `settings.api.routing.bilibili` 节点链**（家宽回退节点已删除）。遇到 `-10403` 直接返回 `bilibili_region`，不会再去试别的通道；要换出口只能在后台给 bilibili 路由加 relay 节点。
+- **：TV 与 Web 共用同一条 `settings.api.routing.bilibili` 节点链**（家宽回退节点已删除）。遇到 `-10403` 直接返回 `bilibili_region`，不会再去试别的通道；要换出口只能在后台给 bilibili 路由加 relay 节点。
 - 排查顺序：`/api/config` 看 `unwatermark` → 看响应头 `x-api-node` → 看 `/api/admin/bilibili-tv/status` 是否已登录 → 看 relay 是否返回 `403 target not allowed`（说明 relay 还是旧版，见「二、4」部署顺序）→ 看 `/api/dl` 的 403 错误码（`bad_port` / `bad_path` / `host_not_allowed` / `bad_signature`）。
