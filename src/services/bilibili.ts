@@ -5,6 +5,7 @@ import { md5Hex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
 import { applySetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
 import { apiFetch, apiNodes, isRelayInfraFailure, relayFinalUrl } from '../lib/api-relay';
+import { cacheGetJson, cacheSetJson } from '../lib/cache-store';
 import type { ApiFetchOptions, ApiNode } from '../lib/api-relay';
 import { renderQrSvg } from '../lib/qr';
 import {
@@ -197,26 +198,16 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '');
 }
 
-// ===== KV 短缓存（读/写失败都不影响主流程） ===== //
+// ===== 短缓存（读/写失败都不影响主流程） ===== //
+// 存取走 src/lib/cache-store.ts：优先 SQLite Durable Object（免费额度远高于 KV 的 1000 次写/天），
+// 没有 DO 绑定或 DO 失败时才回退 KV。键名保持 cache:bili:* 不变。
 
 async function kvGetJson<T>(env: Env, key: string): Promise<T | null> {
-  try {
-    if (!env.KV || typeof env.KV.get !== 'function') return null;
-    const raw = await env.KV.get(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
+  return cacheGetJson<T>(env, key);
 }
 
 async function kvPutJson(env: Env, key: string, value: unknown, ttlSeconds: number): Promise<void> {
-  try {
-    if (!env.KV || typeof env.KV.put !== 'function') return;
-    await env.KV.put(key, JSON.stringify(value), { expirationTtl: ttlSeconds });
-  } catch {
-    // KV 写失败不影响主流程
-  }
+  await cacheSetJson(env, key, value, ttlSeconds);
 }
 
 /** 登录态指纹：有 SESSDATA 用其哈希（区分账号），游客统一 guest；缓存 key 必须带上它。 */

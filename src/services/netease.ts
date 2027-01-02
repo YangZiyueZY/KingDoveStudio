@@ -4,6 +4,7 @@ import { aesEcbEncrypt, md5Bytes, md5Hex, randomToken, sha256Hex, toHex } from '
 import { cookieString, parseCookieString } from '../lib/cookie';
 import { getSetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
 import { apiFetch } from '../lib/api-relay';
+import { cacheGetJson, cacheSetJson } from '../lib/cache-store';
 
 /** 网易云单曲（统一归一化结构，前端与管理后台共用）。 */
 export interface NeteaseSong {
@@ -281,26 +282,16 @@ async function neteaseFetch(env: Env, url: string, init: RequestInit, timeoutMs:
   return apiFetch(env, 'netease', url, init, timeoutMs);
 }
 
-// ===== KV 短缓存（P0：搜索 90s / 播放地址 90s / 歌词 3 天） ===== //
+// ===== 短缓存（P0：搜索 90s / 播放地址 90s / 歌词 3 天） ===== //
+// 存取走 src/lib/cache-store.ts：优先 SQLite Durable Object（免费额度远高于 KV 的 1000 次写/天），
+// 没有 DO 绑定或 DO 失败时才回退 KV。键名保持 cache:ne:* 不变。
 
 async function kvGetJson<T>(env: Env, key: string): Promise<T | null> {
-  if (!env || !env.KV || typeof env.KV.get !== 'function') return null;
-  try {
-    const raw = await env.KV.get(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
+  return cacheGetJson<T>(env, key);
 }
 
 async function kvPutJson(env: Env, key: string, value: unknown, ttlSec: number): Promise<void> {
-  if (!env || !env.KV || typeof env.KV.put !== 'function') return;
-  try {
-    await env.KV.put(key, JSON.stringify(value), { expirationTtl: ttlSec });
-  } catch {
-    // 缓存写失败不影响主流程
-  }
+  await cacheSetJson(env, key, value, ttlSec);
 }
 
 /** 登录态指纹：换账号 / 换 Cookie 后缓存自动失效，同时不把 Cookie 原文写进 KV key。 */

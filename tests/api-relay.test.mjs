@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, createHmac } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { makeFakeStatsDo } from './helpers/fake-cache-do.mjs';
 
 // API 代理节点链（v6 契约 §2/§3）：节点解析 / apiFetch 顺序切换 / 412 不落 direct / infra 兜底 /
 // x-api-node / 熔断 KV / 缓存 KV key / POST v2 签名；另迁移原 tests/bili-home.test.mjs 里仍有价值的断言
@@ -41,7 +42,8 @@ function makeEnv(overrides = {}) {
   return {
     PROXY_SECRET,
     KV: makeKv(),
-    STATS: { idFromName: () => ({}), get: () => ({ fetch: async () => new Response('{"ok":true}') }) },
+    // 短缓存 / 限流计数 / 熔断计数都走 DO（cache-store），这里用可断言的内存假 DO。
+    STATS: makeFakeStatsDo(),
     ...overrides,
   };
 }
@@ -387,7 +389,7 @@ test('apiFetch：熔断——连续 3 次失败后 60s 内跳过该节点；成�
       const res = await apiRelay.apiFetch(env, 'bilibili', TARGET, {}, 1000);
       assert.equal(res.headers.get('x-api-node'), 'direct-fallback', '第 ' + (i + 1) + ' 次失败后仍应直连兜底成功');
     }
-    const record = JSON.parse(env.KV.store.get('cache:relay:fail:r1'));
+    const record = JSON.parse(env.STATS.store.get('cache:relay:fail:r1'));
     assert.equal(record.failures, 3);
     assert.ok(record.openUntil > Date.now(), 'openUntil 必须是未来的时间戳（60s 冷却）');
     // 冷却期内 apiNodes 直接过滤掉该节点 → 下一次请求不再打 relay，只直连
@@ -409,10 +411,10 @@ test('apiFetch：熔断——连续 3 次失败后 60s 内跳过该节点；成�
     return jsonResponse({ code: 0 });
   }, async () => {
     await apiRelay.apiFetch(env2, 'bilibili', TARGET, {}, 1000);
-    assert.ok(env2.KV.store.has('cache:relay:fail:r1'), '第一次失败要落熔断计数');
+    assert.ok(env2.STATS.store.has('cache:relay:fail:r1'), '第一次失败要落熔断计数');
     const ok = await apiRelay.apiFetch(env2, 'bilibili', TARGET, {}, 1000);
     assert.equal(ok.headers.get('x-api-node'), 'r1', '第二次命中 relay 成功');
-    assert.equal(env2.KV.store.has('cache:relay:fail:r1'), false, '成功后必须清零熔断计数');
+    assert.equal(env2.STATS.store.has('cache:relay:fail:r1'), false, '成功后必须清零熔断计数');
   });
 });
 
@@ -616,10 +618,10 @@ test('KV 短缓存：wbi / buvid / search 90s / resolve 60s 落 cache:bili:*，�
     const first = await biliService.biliSearch(env, '', { keyword: '测试', type: 'video' });
     assert.equal(first.items.length, 1);
     assert.equal(searchHits.length, 1, '首次搜索应打一次上游');
-    const searchKey = [...env.KV.store.keys()].find((key) => key.startsWith('cache:bili:search:'));
+    const searchKey = [...env.STATS.store.keys()].find((key) => key.startsWith('cache:bili:search:'));
     assert.ok(searchKey, '必须写入 cache:bili:search:* 短缓存');
-    assert.ok(env.KV.store.has('cache:bili:wbi'), 'wbi 密钥要落 cache:bili:wbi');
-    assert.ok(env.KV.store.has('cache:bili:buvid'), 'buvid 要落 cache:bili:buvid');
+    assert.ok(env.STATS.store.has('cache:bili:wbi'), 'wbi 密钥要落 cache:bili:wbi');
+    assert.ok(env.STATS.store.has('cache:bili:buvid'), 'buvid 要落 cache:bili:buvid');
     // 2) 同一关键词再搜一次：命中缓存，不再打上游（也不占出口）
     const second = await biliService.biliSearch(env, '', { keyword: '测试', type: 'video' });
     assert.deepEqual(second.items, first.items);
@@ -629,7 +631,7 @@ test('KV 短缓存：wbi / buvid / search 90s / resolve 60s 落 cache:bili:*，�
     const resolved1 = await biliService.biliResolve(env, '', 'BV1xx411c7mD');
     assert.equal(resolved1.kind, 'video');
     assert.equal(resolved1.cid, 67890);
-    const resolveKey = [...env.KV.store.keys()].find((key) => key.startsWith('cache:bili:resolve:'));
+    const resolveKey = [...env.STATS.store.keys()].find((key) => key.startsWith('cache:bili:resolve:'));
     assert.ok(resolveKey, '必须写入 cache:bili:resolve:* 短缓存');
     const resolved2 = await biliService.biliResolve(env, '', 'BV1xx411c7mD');
     assert.deepEqual(resolved2, resolved1);
@@ -648,7 +650,7 @@ test('KV 短缓存：resolve 缓存 key 含 source + 登录态（换账号不复
   }, async (calls) => {
     await biliService.biliResolve(env, '', 'BV1xx411c7mD');
     await biliService.biliResolve(env, 'SESSDATA=account-a', 'BV1xx411c7mD');
-    const resolveKeys = [...env.KV.store.keys()].filter((key) => key.startsWith('cache:bili:resolve:'));
+    const resolveKeys = [...env.STATS.store.keys()].filter((key) => key.startsWith('cache:bili:resolve:'));
     assert.equal(resolveKeys.length, 2, '游客与登录态各存一份缓存 key');
     const views = calls.filter((call) => call.url.includes('web-interface/view')).length;
     assert.equal(views, 2, '两个登录态各打一次上游');

@@ -3,6 +3,7 @@ import type { ApiNodeType, ApiPlatform, Settings } from '../types';
 import { getSettings } from '../store';
 import { hmacSha256Hex } from './crypto';
 import { fetchUpstream } from './upstream';
+import { cacheDelete, cacheGetJson, cacheSetJson } from './cache-store';
 
 /**
  * API 代理链（v6 契约 §2）：按平台的有序节点链（relay 中转 / direct 主 Worker 出口）访问上游。
@@ -92,24 +93,14 @@ interface RelayFailRecord {
 }
 
 async function readFailRecord(env: Env, nodeId: string): Promise<RelayFailRecord | null> {
-  try {
-    if (!env.KV || typeof env.KV.get !== 'function') return null;
-    const raw = await env.KV.get(RELAY_FAIL_KEY_PREFIX + nodeId);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<RelayFailRecord>;
-    return { failures: Number(parsed.failures) || 0, openUntil: Number(parsed.openUntil) || 0 };
-  } catch {
-    return null;
-  }
+  const parsed = await cacheGetJson<Partial<RelayFailRecord>>(env, RELAY_FAIL_KEY_PREFIX + nodeId);
+  if (!parsed || typeof parsed !== 'object') return null;
+  return { failures: Number(parsed.failures) || 0, openUntil: Number(parsed.openUntil) || 0 };
 }
 
 async function writeFailRecord(env: Env, nodeId: string, record: RelayFailRecord, ttlSeconds: number): Promise<void> {
-  try {
-    if (!env.KV || typeof env.KV.put !== 'function') return;
-    await env.KV.put(RELAY_FAIL_KEY_PREFIX + nodeId, JSON.stringify(record), { expirationTtl: ttlSeconds });
-  } catch {
-    // 熔断状态写失败不影响主流程
-  }
+  // 熔断计数走 cache-store（DO 优先）；写失败不影响主流程。
+  await cacheSetJson(env, RELAY_FAIL_KEY_PREFIX + nodeId, record, ttlSeconds);
 }
 
 /** 该节点是否在熔断冷却期内（连续失败 3 次 → 60s 跳过）。 */
@@ -130,9 +121,8 @@ async function recordNodeFailure(env: Env, nodeId: string): Promise<void> {
 
 async function recordNodeSuccess(env: Env, nodeId: string): Promise<void> {
   try {
-    if (!env.KV || typeof env.KV.delete !== 'function') return;
     const prev = await readFailRecord(env, nodeId);
-    if (prev) await env.KV.delete(RELAY_FAIL_KEY_PREFIX + nodeId);
+    if (prev) await cacheDelete(env, RELAY_FAIL_KEY_PREFIX + nodeId);
   } catch {
     // 清零失败不影响主流程
   }

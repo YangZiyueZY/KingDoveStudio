@@ -181,6 +181,11 @@ export const BASE_SCHEMA: string[] = [
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL DEFAULT 0
   )`,
+  `CREATE TABLE IF NOT EXISTS cache_kv (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL,
+    exp INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS alert_state (
     rule_key TEXT PRIMARY KEY,
     status TEXT NOT NULL DEFAULT 'resolved',
@@ -196,6 +201,7 @@ export const INDEX_STATEMENTS: string[] = [
   'CREATE INDEX IF NOT EXISTS idx_ce_severity_ts ON client_errors(severity, ts)',
   'CREATE INDEX IF NOT EXISTS idx_ce_dedup_ts ON client_errors(dedup_key, ts)',
   'CREATE INDEX IF NOT EXISTS idx_ce_op ON client_errors(operation_id)',
+  'CREATE INDEX IF NOT EXISTS idx_cache_kv_exp ON cache_kv(exp)',
   'CREATE INDEX IF NOT EXISTS idx_recent_op ON recent(op_id)',
 ];
 
@@ -560,6 +566,14 @@ export class Stats implements DurableObject {
           return request.method === 'GET' ? this.handleTasks() : methodNotAllowed();
         case '/visit':
           return request.method === 'POST' ? this.handleVisit(request) : methodNotAllowed();
+        case '/cache/get':
+          return request.method === 'POST' ? this.handleCacheGet(request) : methodNotAllowed();
+        case '/cache/set':
+          return request.method === 'POST' ? this.handleCacheSet(request) : methodNotAllowed();
+        case '/cache/delete':
+          return request.method === 'POST' ? this.handleCacheDelete(request) : methodNotAllowed();
+        case '/counter/incr':
+          return request.method === 'POST' ? this.handleCounterIncr(request) : methodNotAllowed();
         case '/client-error':
           return request.method === 'POST' ? this.handleClientErrorWrite(request) : methodNotAllowed();
         case '/client-errors':
@@ -626,6 +640,7 @@ export class Stats implements DurableObject {
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - 14 * DAY_MS);
     sql.exec(`DELETE FROM feedback_rate_limits WHERE ts < ?`, now - FEEDBACK_RATE_WINDOW_MS * 2);
     sql.exec(`DELETE FROM ceh_visitors WHERE bucket < ?`, now - HOURLY_RETAIN_DAYS * DAY_MS);
+    sql.exec('DELETE FROM cache_kv WHERE exp <= ?', now);
   }
 
 private async handleInc(request: Request): Promise<Response> {
@@ -768,6 +783,81 @@ private async handleInc(request: Request): Promise<Response> {
       }
     });
     return json({ ok: true, day });
+  }
+
+  // ===== 通用短缓存 / 计数器（替代 KV 高频写；见 src/lib/cache-store.ts） ===== //
+
+  private cacheKeyOf(body: Record<string, unknown>): string {
+    return String(body.key ?? '').slice(0, 512);
+  }
+
+  private cacheTtlOf(body: Record<string, unknown>): number {
+    const n = Math.floor(Number(body.ttlSec ?? 0) || 0);
+    if (!Number.isFinite(n) || n < 1) return 0;
+    return Math.min(n, 30 * 24 * 3600);
+  }
+
+  private async handleCacheGet(request: Request): Promise<Response> {
+    const body = await readObjectBody(request);
+    if (!body) return badRequest('bad_json', '请求体不是合法的 JSON 对象');
+    const key = this.cacheKeyOf(body);
+    if (!key) return badRequest('bad_key', '缺少 key');
+    const now = Date.now();
+    const rows = this.ctx.storage.sql.exec<{ v: string; exp: number }>('SELECT v, exp FROM cache_kv WHERE k = ?', key).toArray();
+    const row = rows[0];
+    if (!row || Number(row.exp) <= now) {
+      if (row) this.ctx.storage.sql.exec('DELETE FROM cache_kv WHERE k = ?', key);
+      return json({ ok: true, value: null });
+    }
+    return json({ ok: true, value: String(row.v), exp: Number(row.exp) });
+  }
+
+  private async handleCacheSet(request: Request): Promise<Response> {
+    const body = await readObjectBody(request);
+    if (!body) return badRequest('bad_json', '请求体不是合法的 JSON 对象');
+    const key = this.cacheKeyOf(body);
+    if (!key) return badRequest('bad_key', '缺少 key');
+    const ttlSec = this.cacheTtlOf(body);
+    if (!ttlSec) return badRequest('bad_ttl', 'ttlSec 必须为正整数');
+    const value = typeof body.value === 'string' ? body.value : JSON.stringify(body.value ?? null);
+    if (value.length > 512 * 1024) return badRequest('too_large', '缓存值过大（上限 512KB）');
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cache_kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp`,
+      key, value, Date.now() + ttlSec * 1000,
+    );
+    return json({ ok: true });
+  }
+
+  private async handleCacheDelete(request: Request): Promise<Response> {
+    const body = await readObjectBody(request);
+    if (!body) return badRequest('bad_json', '请求体不是合法的 JSON 对象');
+    const key = this.cacheKeyOf(body);
+    if (!key) return badRequest('bad_key', '缺少 key');
+    this.ctx.storage.sql.exec('DELETE FROM cache_kv WHERE k = ?', key);
+    return json({ ok: true });
+  }
+
+  /** 原子自增（限流计数）：同一 key 在 ttl 内累加，过期后从 1 重新开始。 */
+  private async handleCounterIncr(request: Request): Promise<Response> {
+    const body = await readObjectBody(request);
+    if (!body) return badRequest('bad_json', '请求体不是合法的 JSON 对象');
+    const key = this.cacheKeyOf(body);
+    if (!key) return badRequest('bad_key', '缺少 key');
+    const ttlSec = this.cacheTtlOf(body);
+    if (!ttlSec) return badRequest('bad_ttl', 'ttlSec 必须为正整数');
+    const now = Date.now();
+    let count = 0;
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql.exec<{ v: string; exp: number }>('SELECT v, exp FROM cache_kv WHERE k = ?', key).toArray();
+      const row = rows[0];
+      const prev = row && Number(row.exp) > now ? (Number.parseInt(String(row.v), 10) || 0) : 0;
+      count = prev + 1;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cache_kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp`,
+        key, String(count), now + ttlSec * 1000,
+      );
+    });
+    return json({ ok: true, count });
   }
 
   /** DO 内滑动窗口限流：按 rateKey 哈希在 60 秒内最多 30 次（按事件条数计）。返回该批允许写入的最大条数。 */

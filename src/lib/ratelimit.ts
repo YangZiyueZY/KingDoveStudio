@@ -2,6 +2,7 @@
 // 键空间 rl:<bucket>:<windowStart>，窗口结束自然过期，不保存原始 IP。
 import type { Env } from '../env';
 import { sha256Hex } from './crypto';
+import { counterIncr } from './cache-store';
 
 /** KV 计数键前缀（测试/清理脚本可复用）。 */
 export const RATE_LIMIT_PREFIX = 'rl:';
@@ -37,6 +38,13 @@ export async function hitRateLimit(
   const table = env && (env as { KV?: KVNamespace }).KV;
   if (!table) return { ok: true, remaining: max, retryAfter: 0 };
   const key = RATE_LIMIT_PREFIX + String(bucket || 'unknown').slice(0, MAX_BUCKET_LEN) + ':' + windowStart;
+  // 计数优先放 SQLite Durable Object：KV 免费额度只有 1000 次写/天，而限流是「每请求写一次」，
+  // 会直接把额度打满（KV put() limit exceeded for the day）→ 全站报错。DO 不可用时回退 KV 计数。
+  const counted = await counterIncr(env, key, Math.max(KV_MIN_TTL_SEC, resetIn + 1));
+  if (counted !== null) {
+    if (counted > max) return { ok: false, remaining: 0, retryAfter: resetIn };
+    return { ok: true, remaining: Math.max(0, max - counted), retryAfter: 0 };
+  }
   let used = 0;
   try {
     const raw = await table.get(key);

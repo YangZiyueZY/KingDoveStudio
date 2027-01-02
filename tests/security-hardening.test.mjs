@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { makeFakeStatsDo } from './helpers/fake-cache-do.mjs';
 
 // 安全加固回归（审计 H2/M1/M2/M4/M3 + L6，契约 v6 §6）：
 // readJson 64KB 上限 → 413、hitRateLimit 计数/超限/无 KV fail-open、/api/visit 同源校验与限流、
@@ -199,6 +200,20 @@ test('hitRateLimit：固定窗口计数，第 N+1 次拒绝并给出 retryAfter'
   assert.ok(ttl.expirationTtl >= 60, 'expirationTtl 至少 60s');
   // 不同 bucket 互不影响
   assert.equal((await rateLib.hitRateLimit(env, 'other-bucket', 3, 60)).ok, true);
+});
+
+test('hitRateLimit：计数走 Durable Object（不再写 KV，避免打满 KV 每日 1000 次写额度）', async () => {
+  const stats = makeFakeStatsDo();
+  const env = makeEnv({ STATS: stats });
+  assert.equal((await rateLib.hitRateLimit(env, 'do-bucket', 2, 60)).remaining, 1);
+  assert.equal((await rateLib.hitRateLimit(env, 'do-bucket', 2, 60)).remaining, 0);
+  const blocked = await rateLib.hitRateLimit(env, 'do-bucket', 2, 60);
+  assert.equal(blocked.ok, false, '第 3 次必须被限流');
+  const keys = [...stats.store.keys()].filter((key) => key.startsWith('rl:do-bucket:'));
+  assert.equal(keys.length, 1, '计数应落在 DO 存储的 rl:<bucket>:<windowStart>');
+  assert.equal(stats.store.get(keys[0]), '3');
+  const kvKeys = [...env.KV.store.keys()].filter((key) => key.startsWith('rl:'));
+  assert.deepEqual(kvKeys, [], '有 DO 时不得再写 KV 限流键（KV 写额度只留给设置/账号）');
 });
 
 test('hitRateLimit：没有 KV 绑定或 KV 抛错时 fail-open（绝不因限流设施故障阻断业务）', async () => {

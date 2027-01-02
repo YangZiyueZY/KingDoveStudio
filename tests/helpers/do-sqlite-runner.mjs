@@ -116,7 +116,34 @@ const al = await call('/alerts/evaluate', 'POST', {});
 assert.equal(al.status, 200, 'alerts evaluate failed: ' + al.text);
 assert.equal((await call('/alerts')).status, 200);
 
-// 6. 重复删除错误接口
+// 6. 短缓存 / 限流计数器（替代 KV 高频写）：写入、读取、自增、删除、过期
+r = await call('/cache/set', 'POST', { key: 'cache:bili:search:demo', value: JSON.stringify({ items: [1, 2, 3] }), ttlSec: 90 });
+assert.equal(r.status, 200, '/cache/set failed: ' + r.text);
+r = await call('/cache/get', 'POST', { key: 'cache:bili:search:demo' });
+assert.equal(r.status, 200, '/cache/get failed: ' + r.text);
+assert.deepEqual(JSON.parse(r.json.value), { items: [1, 2, 3] }, '缓存值应原样读回');
+r = await call('/cache/get', 'POST', { key: 'cache:missing:key' });
+assert.equal(r.json.value, null, '未命中返回 value:null');
+// 过期即失效
+r = await call('/cache/set', 'POST', { key: 'cache:expired', value: '"x"', ttlSec: 1 });
+assert.equal(r.status, 200);
+sql._db.prepare('UPDATE cache_kv SET exp = ? WHERE k = ?').run(Date.now() - 1, 'cache:expired');
+r = await call('/cache/get', 'POST', { key: 'cache:expired' });
+assert.equal(r.json.value, null, '过期缓存必须视为未命中');
+// 限流计数：连续自增并保持窗口计数
+for (const expect of [1, 2, 3]) {
+  r = await call('/counter/incr', 'POST', { key: 'rl:test:1720000000', ttlSec: 60 });
+  assert.equal(r.status, 200, '/counter/incr failed: ' + r.text);
+  assert.equal(r.json.count, expect, '计数应为 ' + expect + '，实际 ' + r.json.count);
+}
+assert.equal((await call('/cache/delete', 'POST', { key: 'rl:test:1720000000' })).status, 200);
+r = await call('/cache/get', 'POST', { key: 'rl:test:1720000000' });
+assert.equal(r.json.value, null, '删除后应读不到');
+// 参数校验
+assert.equal((await call('/cache/set', 'POST', { key: 'k', value: 'v', ttlSec: 0 })).status, 400);
+assert.equal((await call('/cache/set', 'POST', { key: '', value: 'v', ttlSec: 10 })).status, 400);
+
+// 7. 重复删除错误接口
 assert.equal((await call('/client-errors', 'DELETE')).status, 200);
 console.log('ALL REAL SQLITE DO E2E CHECKS PASSED');
 process.exit(0);
