@@ -84,7 +84,6 @@ function normalizePlay(raw) {
       length: Number(d.length || 0),
     })),
     loggedIn: Boolean(firstDefined(p.loggedIn, p.logged_in)),
-    resolvedBy: p.resolvedBy || '',
     format: p.format || '',
     // 去水印解析（TV 源）：后端只在 TV 分支下发这两个字段；Web 分支没有，缺省按普通解析处理。
     channel: p.channel === 'tv' ? 'tv' : 'web',
@@ -138,6 +137,32 @@ function pickTvPreferredUrl(candidates) {
   const list = Array.isArray(candidates) ? candidates : [];
   for (const item of list) if (isProxyableBiliUrl(item)) return item;
   return list.length ? list[0] : '';
+}
+
+// 「转发下载 DASH」按钮文案：TV 源没有任何 A 类可代理候选时换成禁用提示。
+const TV_DASH_TITLE = '通过代理转发下载 DASH 音视频轨，在浏览器内打成 ZIP';
+const TV_DASH_BLOCK_TITLE = '该视频仅支持下载工具模式：TV 源直链都不在可代理白名单内（或端口不是 80/443）';
+// TV 源没有任何 A 类（可代理）候选时的统一提示（前半句固定为「该视频仅支持下载工具模式」）。
+// 默认 / 兼容模式下「转发下载 DASH」是 ZIP 打包（直链不可代理 → ZIP 里只剩空链接），必须禁用；
+// 下载工具模式下它本身就是导出 aria2 清单的入口，保持可用，只换提示文案。
+const TV_DASH_BLOCK_NOTICE = '该视频仅支持下载工具模式：去水印解析（TV 源）返回的直链均不可经本站 /api/proxy 读流（host 不在白名单或端口不是 80/443），「转发下载 DASH」的 ZIP 打包已禁用；请切换到下载工具模式导出 aria2 清单。';
+const TV_DASH_TOOL_NOTICE = '该视频仅支持下载工具模式：去水印解析（TV 源）返回的直链均不可经本站 /api/proxy 读流（host 不在白名单或端口不是 80/443），ZIP 打包不可用；点「转发下载 DASH」导出 aria2 清单即可（已按 TV 源省略 Referer、使用 BiliTV User-Agent）。';
+
+// 整条 play 里是否存在 A 类可代理候选（视频 / 音频流各自的 baseUrl → backupUrls）。
+// 判定规则与 src/lib/bili-tv.ts 的 isProxyableTvUrl 一致；全部不命中时 ZIP 里只会出现空链接。
+function tvHasProxyableCandidate(play) {
+  const dash = (play && play.dash) || {};
+  const groups = [dash.video, dash.audio, dash.dolby, dash.flac];
+  for (let i = 0; i < groups.length; i += 1) {
+    const streams = groups[i] || [];
+    for (let j = 0; j < streams.length; j += 1) {
+      const stream = streams[j];
+      if (!stream) continue;
+      if (stream.proxyUrl) return true;
+      if (streamCandidates(stream).some(isProxyableBiliUrl)) return true;
+    }
+  }
+  return false;
 }
 
 // 打包条目（dashEntries 产出）上的候选直链；老条目 / MP4 条目只有 upstreamUrl，退化成单候选。
@@ -353,6 +378,10 @@ export function initBilibili() {
     unwatermark: true,
     play: null,
     playQn: 0,
+    // 最近一次 playinfo 是否失败（失败后点「重试」chip 必须重新请求，不能走本地切档）。
+    playError: false,
+    // TV 源没有任何 A 类可代理候选：已提示「该视频仅支持下载工具模式」（并禁用 ZIP 打包）。
+    tvNoProxyable: false,
     playSeq: 0,
     parseSeq: 0,
     searchSeq: 0,
@@ -512,7 +541,7 @@ export function initBilibili() {
     return '<p class="ef-actions">' +
       '<button class="ef-btn go" type="button" data-bi-action="play"' + (tv ? ' disabled title="去水印解析（TV 源）不提供页内播放，请改用「转发下载 DASH」或下载工具模式"' : '') + '>本页播放</button>' +
       '<button class="ef-btn" type="button" data-bi-action="mp4"' + (tv ? ' disabled title="去水印解析（TV 源）只返回 DASH，没有 MP4 直链"' : ' title="720P 以下直接下载；1080P 及以上在浏览器内合并 DASH 为 MP4（不重新编码）"') + '>转发下载 MP4</button>' +
-      '<button class="ef-btn" type="button" data-bi-action="dash" title="通过代理转发下载 DASH 音视频轨，在浏览器内打成 ZIP">转发下载 DASH</button>' +
+      '<button class="ef-btn" type="button" data-bi-action="dash" title="' + TV_DASH_TITLE + '">转发下载 DASH</button>' +
       '<button class="ef-btn" type="button" data-bi-action="pack">加入打包</button>' +
       '<button class="ef-btn small" type="button" data-bi-action="direct" title="查看 MP4 / DASH 上游直链，可复制或直接打开">直链</button>' +
       (ownerMid ? '<button class="ef-btn small" type="button" data-bi-action="space" data-mid="' + esc(ownerMid) + '">UP 投稿</button>' : '') +
@@ -524,6 +553,8 @@ export function initBilibili() {
   }
 
   function renderDetailView(detail) {
+    // 详情视图整块重绘：按钮回到默认态，TV 源守卫的提示标记随之作废。
+    state.tvNoProxyable = false;
     if (detail.kind === 'bangumi') {
       const episodes = Array.isArray(detail.episodes) ? detail.episodes : [];
       const stat = detail.stat || {};
@@ -583,6 +614,7 @@ export function initBilibili() {
   }
 
   function renderQualityError() {
+    state.playError = true;
     const grid = document.getElementById('bi-quality-grid');
     const now = document.getElementById('bi-quality-now');
     if (grid) {
@@ -592,9 +624,10 @@ export function initBilibili() {
   }
 
   function renderQuality(play) {
+    state.playError = false;
     const grid = document.getElementById('bi-quality-grid');
     const now = document.getElementById('bi-quality-now');
-    if (!grid) return;
+    if (!grid) { applyTvDashGuard(play); return; }
     let list = play.qualities || [];
     if (!list.length) {
       const fallbackQn = play.qn || state.qn;
@@ -611,9 +644,9 @@ export function initBilibili() {
     const actual = list.find((q) => Number(q.qn) === Number(play.qn));
     if (now) {
       now.textContent = '返回 ' + (play.qualityLabel || (actual && actual.label) || biliQualityLabel(play.qn)) +
-        (play.resolvedBy === 'home' ? ' · 大陆家中节点解析' : '') +
         (isTvPlay(play) ? ' · 来源：去水印解析（TV 源）' : '');
     }
+    applyTvDashGuard(play);
   }
 
   function setChipPressed(qn) {
@@ -625,6 +658,56 @@ export function initBilibili() {
   function setQualityBusy(busy) {
     const grid = document.getElementById('bi-quality-grid');
     if (grid) grid.setAttribute('aria-busy', busy ? 'true' : 'false');
+  }
+
+  // 去水印解析（TV 源）守卫：整条 play 没有任何 A 类可代理候选时，「转发下载 DASH」的 ZIP 里
+  // 只会出现空链接 —— 提示「该视频仅支持下载工具模式」并禁用 ZIP 打包。
+  // 下载工具模式下这个按钮就是导出 aria2 清单的入口（TV 源唯一可用路径），不能禁用，只换提示。
+  function applyTvDashGuard(play) {
+    const dashBtn = $('[data-bi-action="dash"]', result);
+    if (!dashBtn) return;
+    const tvNoProxy = isTvPlay(play) && !tvHasProxyableCandidate(play);
+    const wasNoProxy = state.tvNoProxyable === true;
+    const toolMode = getDownloadMode() === 'tool';
+    const blocked = tvNoProxy && !toolMode;
+    state.tvNoProxyable = tvNoProxy;
+    dashBtn.disabled = blocked;
+    dashBtn.title = tvNoProxy ? TV_DASH_BLOCK_TITLE : TV_DASH_TITLE;
+    if (tvNoProxy) setNotice(qualityNote, blocked ? TV_DASH_BLOCK_NOTICE : TV_DASH_TOOL_NOTICE, '去水印解析');
+    else if (wasNoProxy) setNotice(qualityNote, '', '');
+  }
+
+  // 清晰度本地切换：首次解析 / 重试 / 换格式 / 切 channel 取到的那份 play 已带回全部档位
+  // （每条 dash.video 流自带 proxyUrl），点 chip 只改 state.qn 并本地重选流，不再请求
+  // /api/bilibili/playinfo。拿不到可用 play（未解析 / 上次失败 / channel 不符 / 没有该档位流）
+  // 时返回 false，由调用方回落到请求。
+  function switchQualityLocally(qn) {
+    const play = state.play;
+    if (!play || state.playError) return false;
+    if (play.channel !== state.channel) return false;
+    const video = pickVideoStream(play, qn);
+    if (!video) return false;
+    state.playQn = qn;
+    const actualId = Number(video.id);
+    const actual = (play.qualities || []).find((q) => Number(q.qn) === actualId);
+    const now = document.getElementById('bi-quality-now');
+    if (now) {
+      now.textContent = '所选 ' + ((actual && actual.label) || biliQualityLabel(actualId)) +
+        (isTvPlay(play) ? ' · 来源：去水印解析（TV 源）' : '');
+    }
+    // TV 源「仅支持下载工具模式」提示要保留；其余临时提示（上次失败原因等）随档位切换清掉（与旧行为一致）。
+    if (!state.tvNoProxyable) setNotice(qualityNote, '');
+    return true;
+  }
+
+  // 点清晰度 chip：本地能切就本地切，否则（首次解析 / 重试 / 换格式 / 切 channel）才请求 playinfo。
+  function selectQuality(qn) {
+    state.qn = qn;
+    state.qnTouched = true;
+    if (defaultQnEl) defaultQnEl.textContent = '所选 ' + biliQualityLabel(qn);
+    setChipPressed(qn);
+    if (switchQualityLocally(qn)) return;
+    loadPlayinfo({ format: 'dash' });
   }
 
   async function loadPlayinfo({ format = 'dash', qn = state.qn } = {}) {
@@ -1883,12 +1966,8 @@ function rewriteBiliMirror(rawUrl) {
     const chip = event.target.closest('[data-bi-qn]');
     if (chip && !chip.disabled) {
       const qn = Number(chip.dataset.biQn);
-      if (qn === state.qn && state.play && state.playQn === qn) return;
-      state.qn = qn;
-      state.qnTouched = true;
-      if (defaultQnEl) defaultQnEl.textContent = '所选 ' + biliQualityLabel(qn);
-      setChipPressed(qn);
-      loadPlayinfo({ format: 'dash' });
+      if (qn === state.qn && state.play && state.playQn === qn && !state.playError) return;
+      selectQuality(qn);
       return;
     }
     const pageBtn = event.target.closest('[data-bi-page]');
@@ -2056,6 +2135,8 @@ function rewriteBiliMirror(rawUrl) {
 
   window.addEventListener('bs-settings-change', applyDownloadModeUI);
   window.addEventListener('bs-download-mode-change', applyDownloadModeUI);
+  // 下载方式切换会改变「转发下载 DASH」在 TV 源下的可用性：工具模式是导出 aria2 清单，其余模式是 ZIP 打包。
+  window.addEventListener('bs-download-mode-change', () => { applyTvDashGuard(state.play); });
   applyDownloadModeUI();
   return { applyConfig };
 }

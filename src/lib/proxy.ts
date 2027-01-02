@@ -3,6 +3,7 @@ import { fail } from './http';
 import { recordStat } from '../stats';
 import { fetchUpstream, UA_PC } from './upstream';
 import { UA_TV } from './bili-tv';
+import { clientIpHash, hitRateLimit } from './ratelimit';
 
 function hostMatches(host: string, suffixes: string[]): boolean {
   return suffixes.some((suffix) => host === suffix || host.endsWith('.' + suffix));
@@ -10,7 +11,9 @@ function hostMatches(host: string, suffixes: string[]): boolean {
 
 export function isAllowedProxyHost(host: string, service: string): boolean {
   const h = host.toLowerCase();
-  if (service === 'netease') return hostMatches(h, ['music.126.net', '126.net', 'music.163.com', '163.com']);
+  // 网易云只放行音频 CDN（music.126.net，含 m701/p3 等子域）与 music.163.com 系（interface/interface3 均在子域内）：
+  // 不再整域放行 163.com / 126.net（会被任意子域当作开放代理入口）。
+  if (service === 'netease') return hostMatches(h, ['music.126.net', 'music.163.com', 'interface3.music.163.com']);
   if (service === 'bilibili') {
     return hostMatches(h, [
       'bilivideo.com', 'bilivideo.cn', 'hdslb.com', 'biliimg.com', 'akamaized.net',
@@ -32,7 +35,80 @@ export function isAllowedDirectHost(host: string, service: string): boolean {
 }
 
 export function isAllowedImageHost(host: string): boolean {
+  // 图片白名单保持原样（含 126.net 整域：网易云封面 p1/p2/p3/p4.music.126.net）。
   return hostMatches(host.toLowerCase(), ['hdslb.com', '126.net', 'biliimg.com', 'bilivideo.com', 'bilivideo.cn']);
+}
+
+/** /api/img 限流：每 IP 每分钟 60 次。 */
+export const IMAGE_RATE_LIMIT = 60;
+export const IMAGE_RATE_WINDOW_SEC = 60;
+/** /api/img 响应体上限 8MB：超限中断并回 502，避免大图/无限流占满内存与带宽。 */
+export const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+/** 手动跟随的重定向最大跳数（/api/img 与 /api/proxy 共用，每跳都重新校验主机白名单）。 */
+export const PROXY_MAX_REDIRECTS = 3;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+interface GuardedHopResult {
+  /** 非 3xx 的最终响应；失败（网络错误 / 白名单拒绝 / 跳数超限）时为 null。 */
+  response: Response | null;
+  /** 最终（或失败时最后校验的）主机名。 */
+  host: string;
+  /** 失败原因，成功为空串；格式与 lastErrorText 既有文案一致。 */
+  error: string;
+  /** 最近一次上游 HTTP 状态（网络错误为 0）。 */
+  status: number;
+}
+
+/**
+ * 手动跟随重定向（redirect:'manual'）：最多 maxRedirects 跳，每跳都重新校验主机白名单与协议，
+ * 避免「白名单域 302 到任意主机」被当作开放代理/SSRF 通道；跨主机时不复用上一条响应的 body。
+ */
+async function fetchGuardedHops(
+  start: URL,
+  options: {
+    method: string;
+    /** 每跳按目标 URL 生成请求头（/api/img 的 Referer 依赖主机）。 */
+    headersFor: (url: URL) => Headers;
+    timeoutMs: number;
+    allow: (host: string) => boolean;
+    maxRedirects?: number;
+  },
+): Promise<GuardedHopResult> {
+  const maxRedirects = options.maxRedirects ?? PROXY_MAX_REDIRECTS;
+  let current = start;
+  let host = start.hostname;
+  let status = 0;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    let response: Response;
+    try {
+      response = await fetchUpstream(current.toString(), {
+        method: options.method,
+        headers: options.headersFor(current),
+        redirect: 'manual',
+      }, options.timeoutMs);
+    } catch {
+      return { response: null, host, error: `network:${host}`, status: 0 };
+    }
+    status = response.status;
+    if (!REDIRECT_STATUSES.has(response.status)) return { response, host, error: '', status };
+    const location = response.headers.get('location') || '';
+    if (response.body) await response.body.cancel().catch(() => undefined);
+    if (!location) return { response: null, host, error: `upstream_http_${response.status}:${host}`, status };
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      return { response: null, host, error: `upstream_http_${response.status}:${host}`, status };
+    }
+    if ((next.protocol !== 'https:' && next.protocol !== 'http:') || !options.allow(next.hostname)) {
+      return { response: null, host: next.hostname, error: `host_not_allowed:${next.hostname}`, status };
+    }
+    if (hop === maxRedirects) return { response: null, host: next.hostname, error: `redirect_limit:${host}`, status };
+    current = next;
+    host = next.hostname;
+  }
+  return { response: null, host, error: `redirect_limit:${start.hostname}`, status };
 }
 
 function contentDisposition(filename: string): string {
@@ -114,24 +190,31 @@ export async function proxyFetch(
       lastErrorText = `host_not_allowed:${candidateUrl.hostname}`;
       continue;
     }
-    try {
-      const response = await fetchUpstream(candidateUrl.toString(), { method, headers, redirect: 'follow' }, 30000);
-      if (!response.ok && response.status !== 206) {
-        const text = await response.text().catch(() => '');
-        lastUpstreamStatus = response.status;
-        lastErrorText = `upstream_http_${response.status}:${candidateUrl.hostname}${text ? ':' + text.slice(0, 80) : ''}`;
-        lastHost = candidateUrl.hostname;
-        continue;
-      }
-      upstream = response;
-      lastHost = candidateUrl.hostname;
-      break;
-    } catch {
-      lastErrorText = `network:${candidateUrl.hostname}`;
-      lastUpstreamStatus = 0;
-      lastHost = candidateUrl.hostname;
+    // 手动逐跳跟随重定向（≤3 跳），每跳重新校验 isAllowedProxyHost：
+    // 避免白名单域 302 到任意主机（审计 M3）。
+    const hop = await fetchGuardedHops(candidateUrl, {
+      method,
+      headersFor: () => headers,
+      timeoutMs: 30000,
+      allow: (host) => isAllowedProxyHost(host, target.service),
+    });
+    if (!hop.response) {
+      lastErrorText = hop.error;
+      lastUpstreamStatus = hop.status;
+      lastHost = hop.host;
       continue;
     }
+    const response = hop.response;
+    if (!response.ok && response.status !== 206) {
+      const text = await response.text().catch(() => '');
+      lastUpstreamStatus = response.status;
+      lastErrorText = `upstream_http_${response.status}:${hop.host}${text ? ':' + text.slice(0, 80) : ''}`;
+      lastHost = hop.host;
+      continue;
+    }
+    upstream = response;
+    lastHost = hop.host;
+    break;
   }
   if (!upstream) {
     recordStat(env, ctx, {
@@ -147,8 +230,10 @@ export async function proxyFetch(
     const hostNotAllowed = /^host_not_allowed:(.+)$/.exec(lastErrorText);
     const httpFailed = /^upstream_http_(\d+):([^:]+)/.exec(lastErrorText);
     const networkFailed = /^network:(.+)$/.exec(lastErrorText);
+    const redirectLoop = /^redirect_limit:(.+)$/.exec(lastErrorText);
     if (hostNotAllowed) message = `上游 CDN 域名不在允许列表（${hostNotAllowed[1]}）`;
     else if (httpFailed) message = `上游 CDN 拒绝访问（HTTP ${httpFailed[1]}，${httpFailed[2]}）`;
+    else if (redirectLoop) message = `上游 CDN 重定向次数过多（${redirectLoop[1]}）`;
     else if (networkFailed) message = `上游 CDN 连接失败（${networkFailed[1]}）`;
     const errHeaders = new Headers({
       'x-upstream-status': String(Math.max(0, Math.trunc(lastUpstreamStatus || 0))),
@@ -244,7 +329,21 @@ export async function proxyFetch(
   return new Response(stream, { status: upstream.status, headers: out });
 }
 
+/**
+ * /api/img：图片代理。
+ * - 每 IP 每分钟 60 次限流（bucket 只含 IP 哈希）；
+ * - 手动跟随重定向（≤3 跳），每跳重新校验 isAllowedImageHost（审计 M2）；
+ * - 响应体上限 8MB（先看 content-length，再逐块计数），超限中断并回 502。
+ */
 export async function imageFetch(request: Request, env: Env, ctx: ExecutionContext | undefined, rawUrl: string): Promise<Response> {
+  void ctx;
+  const ipHash = await clientIpHash(request);
+  const limit = await hitRateLimit(env, 'img:' + ipHash, IMAGE_RATE_LIMIT, IMAGE_RATE_WINDOW_SEC);
+  if (!limit.ok) {
+    return fail('请求过于频繁，请稍后再试', 429, 'rate_limited', {
+      headers: { 'retry-after': String(limit.retryAfter), 'cache-control': 'no-store' },
+    });
+  }
   let target: URL;
   try {
     target = new URL(rawUrl);
@@ -254,12 +353,22 @@ export async function imageFetch(request: Request, env: Env, ctx: ExecutionConte
   if ((target.protocol !== 'https:' && target.protocol !== 'http:') || !isAllowedImageHost(target.hostname)) {
     return fail('图片域名不在允许列表内', 403, 'host_not_allowed');
   }
-  const headers = new Headers({
-    'user-agent': UA_PC,
-    'accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-    'referer': target.hostname.endsWith('126.net') ? 'https://music.163.com/' : 'https://www.bilibili.com/',
+  const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
+  const hop = await fetchGuardedHops(target, {
+    method,
+    headersFor: (url) => new Headers({
+      'user-agent': UA_PC,
+      'accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      'referer': url.hostname.endsWith('126.net') ? 'https://music.163.com/' : 'https://www.bilibili.com/',
+    }),
+    timeoutMs: 15000,
+    allow: isAllowedImageHost,
   });
-  const upstream = await fetchUpstream(target.toString(), { method: 'GET', headers, redirect: 'follow' }, 15000);
+  const upstream = hop.response;
+  if (!upstream) {
+    if (hop.error.startsWith('host_not_allowed:')) return fail('图片域名不在允许列表内', 403, 'host_not_allowed');
+    return fail('图片获取失败', 502, 'image_failed');
+  }
   const type = upstream.headers.get('content-type') || '';
   if (!upstream.ok || !type.startsWith('image/')) {
     if (upstream.body) await upstream.body.cancel().catch(() => undefined);
@@ -270,7 +379,43 @@ export async function imageFetch(request: Request, env: Env, ctx: ExecutionConte
     'cache-control': 'public, max-age=86400',
     'x-content-type-options': 'nosniff',
   });
-  const length = upstream.headers.get('content-length');
-  if (length) out.set('content-length', length);
-  return new Response(upstream.body, { status: 200, headers: out });
+  if (method === 'HEAD' || !upstream.body) {
+    const length = upstream.headers.get('content-length');
+    if (length) out.set('content-length', length);
+    return new Response(null, { status: 200, headers: out });
+  }
+  // 响应体上限：content-length 预检。
+  const declared = Number(upstream.headers.get('content-length') || '');
+  if (Number.isFinite(declared) && declared > IMAGE_MAX_BYTES) {
+    await upstream.body.cancel().catch(() => undefined);
+    return fail('图片体积过大', 502, 'image_too_large');
+  }
+  // 无 content-length 或声明不实时逐块计数，超限中断。
+  const reader = upstream.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      total += value.byteLength;
+      if (total > IMAGE_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return fail('图片体积过大', 502, 'image_too_large');
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return fail('图片获取失败', 502, 'image_failed');
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  out.set('content-length', String(total));
+  return new Response(merged, { status: 200, headers: out });
 }

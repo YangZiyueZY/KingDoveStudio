@@ -10,7 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bili-tv-test-'));
 
 // 去水印解析（TV 端）测试：签名向量 / 直链分类 / sign 7-8 段兼容 / /api/dl / proxyFetch / 路由 / admin / aria2。
-// 与 tests/bili-home.test.mjs 同款做法：esbuild 把 src/**.ts 打包到 os.tmpdir() 再加载。
+// 与 tests/api-relay.test.mjs 同款做法：esbuild 把 src/**.ts 打包到 os.tmpdir() 再加载。
+// 家宽节点（home-node / HOME_* / settings.bilibili.homeNode）已在 v6 整体删除，本文件不再有任何回退用例。
 
 const PROXY_SECRET = 'test-proxy-secret-for-hmac';
 const TV_UA =
@@ -783,12 +784,10 @@ test('channel=tv：主链非 A 类时 proxyUrl 从 backup 里挑 A 类，directU
   });
 });
 
-test('channel=tv：跳过 home-node 回退（家中 relay 不认 TV 端接口）', async () => {
-  const env = makeEnv({
-    KV: makeKv({ settings: JSON.stringify({ bilibili: { homeNode: { enabled: true } } }) }),
-    HOME_TUNNEL_URL: 'http://127.0.0.1:1',
-    HOME_TUNNEL_SECRET: 'home-secret',
-  });
+test('channel=tv：-10403 直接报 bilibili_region，只打一次上游（v6：家宽节点已删除，不存在任何回退协议）', async () => {
+  // 旧的 settings.bilibili.homeNode 与 HOME_TUNNEL_* 已随家宽节点（home-resolver / home-node）一起删除，
+  // 代理链现在只由 settings.api.routing 决定；节点链为空时 apiFetch 自动直连。
+  const env = makeEnv();
   const req = new Request('https://site.example/api/bilibili/playinfo?kind=video&channel=tv&aid=12345&cid=67890&qn=80');
   await withStubFetch(async () => jsonResponse({ code: -10403, message: '抱歉您所在地区不可观看！' }), async (calls) => {
     const res = await biliRoutes.handleBilibiliRoutes(req, env, noCtx, new URL(req.url));
@@ -796,7 +795,8 @@ test('channel=tv：跳过 home-node 回退（家中 relay 不认 TV 端接口）
     const body = await res.json();
     assert.equal(body.ok, false);
     assert.equal(body.error.code, 'bilibili_region');
-    assert.equal(calls.length, 1, 'TV 通道只应请求一次上游，不应触发家中回退（重试仅针对 5xx/网络错误）');
+    assert.equal(calls.length, 1, 'TV 通道只应请求一次上游，不应触发任何回退（重试仅针对 5xx/网络错误）');
+    assert.equal(calls[0].url.startsWith('https://api.snm0516.aisee.tv/'), true, '节点链为空时自动直连 TV 接口: ' + calls[0].url);
   });
 });
 

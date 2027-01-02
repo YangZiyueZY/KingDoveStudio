@@ -1,21 +1,14 @@
 import type { Env } from '../env';
 import type { Settings } from '../types';
 import { BILI_QUALITY_SHORT } from '../types';
-import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
+import { HttpError, errorResponse, fail, ok, readJson, readTextPrefix, sanitizeFilename, str } from '../lib/http';
+import { clientIpHash, hitRateLimit } from '../lib/ratelimit';
 import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
 import type { ProxyTarget } from '../lib/sign';
 import { isProxyableTvUrl, pickTvDirectUrl, pickTvProxyableUrl } from '../lib/bili-tv';
 import { formatErrorDetail, recordStat } from '../stats';
 import { getDefaultCookie, getSettings } from '../store';
 import { BiliUpstreamError, isBiliStructuredError } from '../services/bilibili';
-import {
-  callHomePlayinfo,
-  callHomeResolve,
-  isCookieModeCoolingDown,
-  isHomeConfigured,
-  isHomeHealthy,
-} from '../lib/home-resolver';
-import type { HomeCookieMode } from '../lib/home-resolver';
 import {
   biliCollection,
   biliDanmaku,
@@ -26,6 +19,8 @@ import {
 } from '../services/bilibili';
 
 const SERVICE = 'bilibili';
+/** 每 IP 每 60 秒的接口配额（与 CF WAF 限流互补；KV 不可用时 fail-open）。 */
+const BILI_RATE_LIMITS: Record<string, number> = { resolve: 30, playinfo: 60, search: 30, collections: 20, subtitles: 30, danmaku: 60 };
 const DEFAULT_QN = 80;
 const SEARCH_TYPES = ['video', 'bangumi', 'pgc'];
 const COLLECTION_KEYS = ['kind', 'season_id', 'mid', 'page', 'page_size', 'series_id', 'media_id', 'ep_id', 'keyword'];
@@ -49,7 +44,8 @@ async function captureTaskInput(action: string, request: Request): Promise<strin
     }
   }
   try {
-    const text = await request.clone().text();
+    // 只读前 2KB 并 cancel 余流（诊断采样不需要完整请求体）。
+    const text = await readTextPrefix(request.clone(), 2048);
     if (!text) return '';
     let body: Record<string, unknown>;
     try {
@@ -94,6 +90,11 @@ async function dispatch(
       detail: 'method_not_allowed · 仅支持 ' + methods.join(' / ') + '，实际为 ' + request.method.toUpperCase(),
     });
     return fail('请求方法不允许', 405, 'method_not_allowed');
+  }
+  const rl = await hitRateLimit(env, 'bili:' + action + ':' + (await clientIpHash(request)), BILI_RATE_LIMITS[action] ?? 60, 60);
+  if (!rl.ok) {
+    recordStat(env, ctx, { service: SERVICE, action, ok: false, outcome: 'client', ms: Date.now() - started, detail: 'rate_limited' });
+    return fail('请求过于频繁，请稍后再试', 429, 'rate_limited', { headers: { 'retry-after': String(rl.retryAfter) } });
   }
   const isTask = TASK_ACTIONS.has(action);
   const taskInput = isTask ? await captureTaskInput(action, request) : '';
@@ -143,8 +144,6 @@ async function dispatch(
       const headers = new Headers(response.headers);
       const biliCode = (error as { biliCode?: number }).biliCode;
       const kind = (error as { kind?: string }).kind;
-      const homeFailed = (error as { homeFailed?: string }).homeFailed;
-      if (homeFailed) headers.set('x-home-fallback', homeFailed);
       headers.set('x-biz-code', biliCode ? String(biliCode) : (headers.get('x-biz-code') || ''));
       if (kind) headers.set('x-error-kind', kind);
       return new Response(response.body, { status: response.status, headers });
@@ -172,84 +171,16 @@ function parseOptionalId(raw: unknown, label: string): number | undefined {
 
 // ===== 接口实现 ===== //
 
-function errorKindOf(error: unknown): string {
-  return (error && typeof error === 'object' && typeof (error as { kind?: unknown }).kind === 'string')
-    ? (error as { kind: string }).kind
-    : '';
-}
-
-function isHomeFallbackEnabled(env: Env, settings: Settings): boolean {
-  if (!isHomeConfigured(env)) return false;
-  if (settings.bilibili.homeNode && settings.bilibili.homeNode.enabled === false) return false;
-  return true;
-}
-
-/**
- * 家中回退尝试策略（绝不转发主站 Cookie，只传 cookieMode）：
- * - region / infra：先 'vip'（家中小号大会员），失败再试一次 'guest'；
- * - risk / auth：只用 'guest' 尝试一次（家中独立游客 buvid，主站海外 IP 风控换家宽常可恢复）；
- * - bad_param：不回退。
- * 全部失败时把失败摘要挂回原海外错误 homeFailed，并抛出【海外原始错误】。
- */
-async function runWithHomeFallback<T>(
-  env: Env,
-  settings: Settings,
-  originalError: unknown,
-  runner: (mode: HomeCookieMode) => Promise<T>,
-): Promise<{ value: T } | null> {
-  if (!isHomeFallbackEnabled(env, settings)) return null;
-  const kind = errorKindOf(originalError);
-  let plan: HomeCookieMode[] = [];
-  if (kind === 'region' || kind === 'infra') plan = ['vip', 'guest'];
-  else if (kind === 'risk' || kind === 'auth') plan = ['guest'];
-  else return null;
-
-  const healthy = await isHomeHealthy(env);
-  if (!healthy) return null;
-
-  const homeNotes: string[] = [];
-  for (const mode of plan) {
-    if (await isCookieModeCoolingDown(env, mode)) {
-      homeNotes.push(mode + ':cooldown');
-      continue;
-    }
-    try {
-      const value = await runner(mode);
-      return { value };
-    } catch (homeError) {
-      const homeKind = errorKindOf(homeError) || 'error';
-      homeNotes.push(mode + ':' + homeKind);
-      // region 或权限类失败才值得换下一个模式；infra / 熔断失败直接停止剩余尝试
-      if (homeKind === 'infra') break;
-      if (plan.length === 2 && homeKind !== 'region' && homeKind !== 'auth' && homeKind !== 'biz' && homeKind !== 'risk') break;
-    }
-  }
-  if (homeNotes.length && originalError && typeof originalError === 'object') {
-    (originalError as { homeFailed?: string }).homeFailed = ('home_failed:' + homeNotes.join(',')).slice(0, 120);
-  }
-  return null;
-}
-
-async function handleResolve(request: Request, env: Env, settings: Settings): Promise<HandlerResult> {
+async function handleResolve(request: Request, env: Env): Promise<HandlerResult> {
   const body = await readJson<Record<string, unknown>>(request);
   const source = (str(body.source) || str(body.url)).slice(0, 2000);
   if (!source) throw new HttpError('请输入视频链接或 BV 号', 400, 'bad_source');
   const cookie = await getDefaultCookie(env, SERVICE);
-  let detail: any;
-  let viaHome = false;
-  try {
-    detail = await biliResolve(env, cookie, source);
-  } catch (error) {
-    const fallback = await runWithHomeFallback(env, settings, error, (mode) =>
-      callHomeResolve(env, { source, cookieMode: mode }));
-    if (!fallback) throw error;
-    detail = fallback.value;
-    viaHome = true;
-  }
+  const detail = await biliResolve(env, cookie, source);
   const ident = str(detail?.bvid) || (detail?.season_id ? `season:${detail.season_id}` : '');
   return {
-    data: viaHome ? { ...detail, resolvedBy: 'home' } : detail,
-    detail: 'kind:' + str(detail?.kind || 'unknown') + (ident ? ' ' + ident : '') + (viaHome ? ' via:home' : ''),
+    data: detail,
+    detail: 'kind:' + str(detail?.kind || 'unknown') + (ident ? ' ' + ident : ''),
   };
 }
 
@@ -445,19 +376,7 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
     ...(channel === 'tv' ? { aid, channel } : {}),
   };
   let play: any;
-  let viaHome = false;
-  try {
-    play = await biliPlayinfo(env, cookie, playParams);
-  } catch (error) {
-    // TV 通道没有家中回退（家中的 relay 不认识 TV 端接口），直接抛原始错误。
-    const fallback = channel === 'tv'
-      ? null
-      : await runWithHomeFallback(env, settings, error, (mode) =>
-        callHomePlayinfo(env, { params: playParams, cookieMode: mode }));
-    if (!fallback) throw error;
-    play = fallback.value;
-    viaHome = true;
-  }
+  play = await biliPlayinfo(env, cookie, playParams);
 
   // title 只用于文件名，必须 sanitizeFilename。
   const base = sanitizeFilename(title || bvid || `bilibili_${cid}`, `bilibili_${cid}`);
@@ -468,10 +387,9 @@ async function handlePlayinfo(env: Env, settings: Settings, url: URL): Promise<H
   if (videoCount + audioCount + durlCount === 0) {
     console.warn('bilibili playinfo returned no streams', { bvid, cid, kind, qn, format });
   }
-  if (viaHome) play.resolvedBy = 'home';
   return {
     data: play,
-    detail: `cid:${cid} bvid:${bvid || '-'} qn:${play?.qn ?? qn} format:${format} streams:${videoCount}/${audioCount}/${durlCount}${viaHome ? ' via:home' : ''}${channel === 'tv' ? ' channel:tv' : ''}`,
+    detail: `cid:${cid} bvid:${bvid || '-'} qn:${play?.qn ?? qn} format:${format} streams:${videoCount}/${audioCount}/${durlCount}${channel === 'tv' ? ' channel:tv' : ''}`,
   };
 }
 
@@ -567,7 +485,7 @@ export async function handleBilibiliRoutes(
 
   switch (path) {
     case '/api/bilibili/resolve':
-      return dispatch('resolve', ['POST'], request, env, ctx, (settings) => handleResolve(request, env, settings));
+      return dispatch('resolve', ['POST'], request, env, ctx, () => handleResolve(request, env));
     case '/api/bilibili/playinfo':
       return dispatch('playinfo', ['GET'], request, env, ctx, (settings) => handlePlayinfo(env, settings, url));
     case '/api/bilibili/search':

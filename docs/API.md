@@ -19,6 +19,7 @@ KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态
 
 - 响应统一信封：成功 `{ ok: true, data: ... }`，失败 `{ ok: false, error: { code, message } }`。
 - 使用 `src/lib/http.ts` 的 `ok(data)` / `fail(message, status, code)` / `readJson<T>(request)` / `HttpError` / `int` / `str` / `sanitizeFilename`。路由抛出的错误由 `src/index.ts` 统一转成失败信封。
+- `readJson` 有 **64KB** 请求体上限（先看 `content-length`，再按实际读取字节截断；超限抛 `HttpError(413, 'payload_too_large')`，超 `content-length` 预检时不读请求体）。只要前 2KB 做诊断采样时用 `readTextPrefix(request)`（超限不抛错、自动取消余流）；`readTextLimited(request, maxBytes)` 是严格版。
 - 路由模块导出：
   ```ts
   export async function handleNeteaseRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response | null>
@@ -38,12 +39,12 @@ KingDove Studio 是部署在 Cloudflare Workers 上的单 Worker 项目：静态
 参考实现：`../WangYiMusic/music_api.py`、`../WangYiMusic/qr_login_web.py`、`../WangYiMusic/account_store.py`。
 关键点：
 - 请求 `https://interface3.music.163.com/eapi/...` 的 `params` 用 AES-ECB（key `e82ckenh8dichen8`，PKCS#7，hex 输出）。加密原文：`urlPath.replace('/eapi/', '/api/') + '-36cd479b6b5-' + JSON.stringify(payload) + '-36cd479b6b5-' + md5hex('nobody' + apiPath + 'use' + JSON.stringify(payload) + 'md5forencrypt')`。
-- eapi 请求头：`User-Agent`（原项目 UA 或 `UA_PC` 均可）、`Referer: https://music.163.com/`、`Cookie`（账号 cookie 合并 `os=pc; appver=8.9.70; deviceId=pyncm!`），`Content-Type: application/x-www-form-urlencoded`，body `params=<hex>`。
+- eapi 请求头：`User-Agent`（`UA_PC`）、`Referer: https://music.163.com/`、`Origin: https://music.163.com`、`Cookie`（账号 Cookie 合并设备字段，见下）、`Content-Type: application/x-www-form-urlencoded`，body `params=<hex>`。**v6 P1：彻底去掉第三方库特征 `deviceId=pyncm!`**，设备指纹改为模块级随机固定值（同一 isolate 内不变）：`os=pc`、`appver=8.9.70`、`osver=10.0.19045`、`deviceId`（16 位 hex）、`NMTID`（32 位 hex）、`_ntes_nuid`（32 位 hex）、`_ntes_nnid=nuid,毫秒时间戳`、`WNMCID`（16 位 hex）、`WEVNSM=1.0.0`、`channel=netease`；账号自带 Cookie 的值优先（覆盖默认值）；`eapiHeader()` 的 `os/appver/osver/deviceId` 必须与 Cookie 三处完全一致（`requestId` 仍是 `2` 开头的 8 位数字串）。
 - 公开接口（可直接普通 POST 表单）：搜索 `https://music.163.com/api/cloudsearch/pc`（`s,type,limit`；`type=1` 单曲、`10` 专辑、`1000` 歌单，一次请求只搜一类，返回对应分类的 `result.songs` / `result.albums` / `result.playlists`）；歌单 `https://music.163.com/api/v6/playlist/detail`（`id`）；歌曲详情 `https://interface3.music.163.com/api/v3/song/detail`（`c=[{"id":ID,"v":0}]`）；专辑 `https://music.163.com/api/v1/album/{id}`；歌词 `https://interface3.music.163.com/api/song/lyric`（`id,cp=false,tv=0,lv=0,rv=0,kv=0,yv=0,ytv=0,yrv=0`）；账号资料 `https://music.163.com/api/nuser/account/get`（带 Cookie）。
 - 歌曲详情/搜索的歌曲对象：`{ id:number, name:string, artists:string /* 'A/B' */, album:string, picUrl:string, duration:number /* 毫秒 */ }`。封面直接取 `al.picUrl` / `album.picUrl`，没有再走加密图片 ID。
 - 歌单需要先用 `trackIds` 拿全部 id，再按 100 个一批调用歌曲详情。歌单返回 `{ id,name,cover,creator,trackCount,description,tracks }`；专辑返回 `{ id,name,cover,artist,publishTime,description,songs }`。`trackCount` 用接口给的数，tracks 数量可能少于它（无版权），以实际返回为准。
 - 搜索结果对象：单曲即上面的 `NeteaseSong`；专辑 `NeteaseAlbumSummary` 为 `{ id,name,cover,artist,songCount,publishTime,company }`（`cover` 取 `picUrl`，没有则用 `picId_str` / `pic` 加密拼接；`artist` 兼容 `artist[]`（对象或字符串）、`artist` 字符串、`artist.name` 与 `artists[]`，多歌手以 `/` 拼接；`songCount` 取上游 `size`；`publishTime` 为毫秒时间戳；`company` 为发行公司）；歌单 `NeteasePlaylistSummary` 为 `{ id,name,cover,creator,trackCount,playCount }`（`cover` 取 `coverImgUrl`，`creator` 取 `creator.nickname`，`playCount` 为播放数）。三类搜索都会丢弃 `id <= 0` 的条目并按 `limit` 截断，`cover` 统一升级为 `https://`。
-- 音质列表：`standard, exhigh, lossless, hires, jyeffect, sky, jymaster, dolby`。`dolby` 时 eapi payload `encodeType:'mp4'`，其它 `'flac'`；payload 另有 `ids:[id]`、`level`、`header: JSON.stringify({os:'pc',appver:'',osver:'',deviceId:'pyncm!',requestId:'2xxxxxxx'})`；`sky` 加 `immerseType:'c51'`。歌曲播放地址接口：`https://interface3.music.163.com/eapi/song/enhance/player/url/v1`。
+- 音质列表：`standard, exhigh, lossless, hires, jyeffect, sky, jymaster, dolby`。`dolby` 时 eapi payload `encodeType:'mp4'`，其它 `'flac'`；payload 另有 `ids:[id]`、`level`、`header: JSON.stringify({os:'pc',appver:'8.9.70',osver:'10.0.19045',deviceId:'<16 位 hex>',requestId:'2xxxxxxx'})`（v6：`appver/osver/deviceId` 与 Cookie 相同，不再是 `''`/`pyncm!`）；`sky` 加 `immerseType:'c51'`。歌曲播放地址接口：`https://interface3.music.163.com/eapi/song/enhance/player/url/v1`。
 - 网易云返回的 code 可能是 200 但 `data[].url` 为 null（无版权/无会员）：返回 `url:''`，不要编造。`code` 字段是 HTTP 层；业务失败用 `code` 或 message。
 
 ### 服务导出（管理后台也会调用，名字固定）
@@ -180,8 +181,8 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 
 ### 路由（`src/routes/admin.ts`，前缀 `/api/admin`）
 公共（无需登录）：
-- `GET /api/admin/session` → `{ authenticated:boolean, configured:boolean }`（`isAdmin(request, env)`、`adminConfigured(env)`）。
-- `POST /api/admin/login` body `{ password }` → 校验 `verifyAdminPassword`；成功 `Set-Cookie: await createAdminSession(env, isHttps)`（`isHttps = new URL(request.url).protocol === 'https:'`），返回 `ok({authenticated:true})`；失败 delay 400ms 后 401 `bad_password`；未配置 `ADMIN_PASSWORD` 时 503 `admin_not_configured`。
+- `GET /api/admin/session` → 已登录 `{ authenticated:true, configured:boolean }`（`isAdmin(request, env)`、`adminConfigured(env)`）；**未登录只返回 `{ authenticated:false }`**（v6 审计 L6：不再泄露「是否已配置管理员密码」）。
+- `POST /api/admin/login` body `{ password }` → 校验 `verifyAdminPassword`；成功 `Set-Cookie: await createAdminSession(env, isHttps)`（`isHttps = new URL(request.url).protocol === 'https:'`），返回 `ok({authenticated:true})`；失败 delay 400ms 后 401 `bad_password`；未配置 `ADMIN_PASSWORD` 时 503 `admin_not_configured`。**v6 审计 M1：按 IP 哈希做失败滑窗**——KV `login:fail:<sha256(ip)>` 存 `{ count, firstAt }`（TTL 15 分钟）；15 分钟内失败满 **10 次** 后该 IP 的后续登录直接 `429 too_many_attempts` + `Retry-After`（锁定期内不再校验密码，正确密码也拒）；每次失败 `count+1`，登录成功即删除该键清零；窗口过期后旧计数不再拦人。IP 取 `cf-connecting-ip`（缺失时退 `x-forwarded-for` 首跳，再退 `unknown`）的 `sha256Hex`。
 - `POST /api/admin/logout` → 清除 Cookie（`clearAdminSession(isHttps)`），返回 `ok({authenticated:false})`。
 其余全部要求 `await isAdmin(request, env)`，否则 `fail('未登录管理后台', 401, 'unauthorized')`。
 
@@ -201,8 +202,11 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 
 用量与设置：
 - `GET /api/admin/stats?days=14` → 调 DO `GET https://stats/snapshot?days=N`，返回 `ok(snapshot)`；`snapshot` 现已包含 `visitors`（见上文 DO 契约与文末「访客活跃统计」）。
-- `GET /api/admin/settings` → `ok(await getSettings(env))`，包含 `announcement: { title, content, active, updatedAt }`。
-- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string, direct?:boolean }, bilibili?: { enabled?:boolean, defaultQn?:number, proxyUrl?:string, biliDirect?:boolean, unwatermark?:boolean, homeNode?:{enabled?:boolean} }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验（`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`direct` 必须为布尔值，`defaultQn` 必须为正整数；`proxyUrl` 为空或 http(s) URL、≤300 字、无 userinfo/query/hash，保存时去掉末尾斜杠；公告标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空），`saveSettings` 后返回 `ok(settings)`（含 `netease.direct`、`bilibili.proxyUrl`）。公告内容/状态变化时 `updatedAt` 递增，记录最后更新时间（工作台每次进入都会显示当前生效公告）。
+- `GET /api/admin/settings` → `ok(await getSettings(env))`，包含 `announcement: { title, content, active, updatedAt }` 与 `api: { proxies, routing }`；**各代理节点密钥脱敏：`api.proxies[].secret = ''` 并追加 `secretSet: boolean`**（密钥永不回显，POST 的响应走同一套脱敏）。
+- `POST /api/admin/settings` body `{ netease?: { enabled?:boolean, defaultLevel?:string, direct?:boolean }, bilibili?: { enabled?:boolean, defaultQn?:number, biliDirect?:boolean, unwatermark?:boolean }, api?: { proxies?: ApiProxyNode[], routing?: Record<string,string[]> }, announcement?: { title?:string, content?:string, active?:boolean } }` → 校验后 `saveSettings`，返回 `ok(settings)`（**脱敏**：`api.proxies[].secret=''` + `secretSet`）。
+  - `netease`：`defaultLevel` 必须在 `NETEASE_LEVELS` 内，`direct` 必须为布尔值；`bilibili`：`defaultQn` 必须为正整数，`biliDirect` / `unwatermark` 必须为布尔值。**v6 已删除 `bilibili.homeNode` 与 `bilibili.proxyUrl`**：家宽节点整套砍掉，relay 地址改由 `api.proxies[]` 管理，旧字段提交会被忽略。
+  - `api`：见下节「API 代理节点与平台路由（v6）」的完整校验规则。
+  - `announcement`：标题 ≤100 字、正文 ≤4000 字，`active:true` 时标题和正文不能为空；内容/状态变化时 `updatedAt` 递增。
 - `GET /api/config` 包含 `announcement: { title, content, updatedAt } | null`（仅 `active` 且标题/正文非空时返回，`cache-control: no-store`），以及 `services.netease: { enabled, defaultLevel, direct }`、`services.bilibili: { enabled, defaultQn, biliDirect, unwatermark }`（`unwatermark = settings.bilibili.unwatermark !== false`，缺省 `true`）。
 
 ## 前端约定（主工作台 + 管理后台）
@@ -271,7 +275,8 @@ export async function pollBiliQr(env: Env, key: string): Promise<{ state:'waitin
 - 请求：`POST /api/visit`，`content-type: application/json`，body `{ id: string, event: 'open' | 'use' }`。
   - `id`：访客本地随机 ID，允许标准 UUID（36 位带连字符）或 16–64 位字母数字（`[0-9a-zA-Z]{16,64}`）。
   - `event`：`open`（打开页面）或 `use`（成功调用一次业务接口，前端同一会话只报一次）。
-- 响应：成功 `204 No Content`，`Cache-Control: no-store`，无响应体；非法请求返回 400 JSON 失败信封：JSON 解析失败 `bad_json`、body 非对象 `bad_body`、`id` 非法 `bad_id`、`event` 非法 `bad_event`；非 POST 返回 405 `method_not_allowed`。
+- 响应：成功 `204 No Content`，`Cache-Control: no-store`，无响应体；非法请求返回 400 JSON 失败信封：JSON 解析失败 `bad_json`、body 非对象 `bad_body`、`id` 非法 `bad_id`、`event` 非法 `bad_event`；非 POST 返回 405 `method_not_allowed`；**跨站来源 403 `forbidden_origin`；限流 429 `rate_limited`（带 `Retry-After`）；请求体超 64KB 413 `payload_too_large`**。
+- 安全（v6 审计 H2）：① 同源校验 `isCrossSiteTelemetryRequest(request, url)`（实现在 `src/lib/http.ts`，与 `client-error` / `feedback` 同一套规则：`sec-fetch-site: cross-site`，或 `Origin` 与请求源 origin/host 不一致、`Origin` 解析失败 → 一律 403）；② 限流 `hitRateLimit(env, 'visit:' + clientIpHash(request), 60, 60)`（每 IP 哈希每分钟 60 次，KV `rl:visit:<ipHash>:<windowStart>`），超限 429。管理员与 bot 的静默跳过发生在限流之前，因此不消耗额度。
 - 处理：校验通过后用 `sha256Hex(id)`（`src/lib/crypto.ts`）作为 `visitor`，经 `recordVisit(env, ctx, { visitor, event })`（`src/stats.ts`）在 `ctx.waitUntil` 中调用 DO `POST https://stats/visit`；**不保存原始 id、不保存 IP、不写 Cookie**（管理员会话 Cookie 仅用于判断是否跳过管理员），也不调用 `recordStat`（不污染请求统计）。
 - 跳过：`isAdmin(request, env)` 为 true 的管理员请求、以及常见爬虫/自动化 UA（`bot|crawl|spider|slurp|bingpreview|headless|curl|wget|python-requests|undici|node-fetch|axios|go-http-client` 等；空 UA 也跳过）静默返回 204、不记录。
 - 客户端约定：`localStorage` 保存随机 ID，`open` 用 `keepalive`/`sendBeacon` 上报；`navigator.webdriver` 时不埋点。
@@ -377,7 +382,7 @@ visitors: {
    - `keywords` 必填，取前 100 字；空则 400 `bad_request`「请输入搜索关键词」。
    - `type` 缺省或空串按 `song`；仅接受 `all` / `song` / `album` / `playlist`，其它值 400 `bad_request`「type 只支持 all / song / album / playlist」。
    - `limit` 必须是 1–100 的整数（越界或非整数 400 `bad_request`，不会夹取），缺省 10；`limit` 按分类计数。
-   - 响应 `data` 为 `{ type, songs: NeteaseSong[], albums: NeteaseAlbumSummary[], playlists: NeteasePlaylistSummary[] }`：`type` 为实际生效类型（缺省请求时为 `'song'`）；未选分类为空数组；`type=all` 并发搜索三类，每类最多 `limit` 条。
+   - 响应 `data` 为 `{ type, songs: NeteaseSong[], albums: NeteaseAlbumSummary[], playlists: NeteasePlaylistSummary[] }`：`type` 为实际生效类型（缺省请求时为 `'song'`）；未选分类为空数组；**v6 P0 起 `type=all` 改为串行三路（歌曲 → 专辑 → 歌单），不再瞬时并发三次上游请求**（同出口 3 并发是 -460 / 405 风控的主要触发点），每类最多 `limit` 条。
    - 统计 `detail` 为 `type:<type> limit:<limit>` 加本次请求各分类的 `<分类>:<条数>`（如 `type:all limit:20 songs:20 albums:20 playlists:20`、`type:album limit:30 albums:20`）。
 2. **上游**：cloudsearch/pc 一次只搜一类，body `s,type,limit`，数字 `type`：`1` 单曲 → `result.songs`、`10` 专辑 → `result.albums`、`1000` 歌单 → `result.playlists`。公开接口的字符串 `type` 与上游数字 `type` 是两个字段，`all` 由路由层拆成三次请求。
 3. **服务导出**：新增 `NeteaseSearchType`、`NeteaseAlbumSummary`（`id,name,cover,artist,songCount,publishTime,company`）、`NeteasePlaylistSummary`（`id,name,cover,creator,trackCount,playCount`）、`searchNeteaseAlbums`、`searchNeteasePlaylists`；`searchNeteaseSongs` 保留。字段来源：专辑 `cover` 取 `picUrl` 或 `picId_str` / `pic` 加密拼接、`artist` 兼容 `artist[]` / `artist` / `artists[]`、`songCount` 取 `size`；歌单 `cover` 取 `coverImgUrl`、`creator` 取 `creator.nickname`；`id <= 0` 的条目丢弃。
@@ -404,7 +409,7 @@ TV 通道校验（均 HTTP 400 `bad_request`，不发起任何上游请求）：
 TV 通道行为：
 - 上游 `GET ${TV_HOST}/x/tv/playurl`（`TV_HOST = https://api.snm0516.aisee.tv`，**不是** `api.bilibili.com`），query 由 `tvSignedQuery()` 生成：`keys` 升序 → `encodeURIComponent(k)=encodeURIComponent(v)` 拼 `&` → `sign = md5(sortedQuery + appsec)`，自动补 `ts=Math.floor(Date.now()/1000)`，`undefined/null` 按空串参与签名；`appkey` 默认 `4409e2ce8ffd12b8`、`appsec` 默认 `59b43e04ad6965f34319062b478f83dd`（公开常量，可用 `BILI_TV_APPKEY` / `BILI_TV_APPSEC` 覆盖）。
 - 请求头：`user-agent: UA_TV`（`Mozilla/5.0 BiliTV/1.9.0.2 os/android model/HEY2-W09 …`）、`buvid`、`app-key: android_tv_yst`、`env: prod`；**不发 Referer**（带 Referer 上游 403）。
-- `access_key` 取值顺序：KV `bilitv:session`.accessKey（未过期）→ `env.BILI_TV_ACCESS_KEY` → 内置游客 key。TV 通道不带主站 Cookie，**跳过 home-node 回退**。
+- `access_key` 取值顺序：KV `bilitv:session`.accessKey（未过期）→ `env.BILI_TV_ACCESS_KEY` → 内置游客 key。TV 通道不带主站 Cookie；**v6 已整体删除家宽节点**（`src/lib/home-resolver.ts`、`home-node/`、`HOME_*` 五个 env、`settings.bilibili.homeNode`、`src/index.ts` 的 scheduled 检查），TV 与 Web 通道统一只走 `settings.api.routing.bilibili` 节点链（relay 中转 / direct 主 Worker 出口）。
 - 归一化：`normalizeStreams(dash, false)`（`forceHttps=false`，TV 直链常是 `http://`，不能改 https，否则签名直链失效）；stream 额外带 `codecid`、`size`；`qn = max(dash.video[].id)`（**不用** `data.quality`，TV 端回报会虚高）；`qualities` 取 `accept_quality`（缺失用实际 video id 集合），`vip` 取 `qn_extras[].need_vip`（缺失回退 `VIP_QUALITIES`）。
 
 TV 成功响应 `data`（在 Web 结构上追加/固定）：
@@ -451,7 +456,193 @@ TV 成功响应 `data`（在 Web 结构上追加/固定）：
 
 ### 7. EdgeOne relay（TV 主机与 POST 签名 v2）
 
-- 白名单新增 `api.snm0516.aisee.tv`、`passport.snm0516.aisee.tv`（`edgeone/bili-relay/cloud-functions/api/relay.js` 与 `src/lib/bili-relay.ts` 的 `RELAY_HOSTS` 同步）。
+- 白名单新增 `api.snm0516.aisee.tv`、`passport.snm0516.aisee.tv`（`edgeone/bili-relay/cloud-functions/api/relay.js` 与 `src/lib/api-relay.ts` 的 `RELAY_HOSTS` 同步；v6 又把网易云 `music.163.com` / `interface3.music.163.com` / `interface.music.163.com` 加进这两处）。
 - 头透传新增 `x-bili-buvid→buvid`、`x-bili-app-key→app-key`、`x-bili-env→env`、`x-bili-content-type→content-type`（Worker 侧只从 `init.headers` 取，缺省不发）。
 - POST（仅白名单主机）：relay 请求头 `x-bili-method: POST` + `x-bili-body`（base64），签名 `x-bili-sig2 = HMAC(secret, ts + '\n' + method + '\n' + target + '\n' + sha256Hex(bodyBytes))`；GET / 老 v1 路径逐字节不变。
 - `fail()` 分类：relay 自身失败的 502 **不带** `x-bili-relay: edgeone`（Worker 据此回退直连一次），其余响应带 `x-bili-relay: edgeone`（视为上游业务/风控响应，412 不回退）。
+
+---
+
+## API 代理节点与平台路由（v6，2027.01.02 新增）
+
+把原来写死在 `wrangler.jsonc` 的单个 EdgeOne 中转，换成一整套「多节点 + 平台路由」的代理链：节点地址与密钥全部存后台 KV 设置，源码不写死任何 URL / 密钥；**家宽节点（`src/lib/home-resolver.ts` / `home-node/` / `HOME_*` / `settings.bilibili.homeNode`）在 v6 整体删除**。实现：`src/lib/api-relay.ts`（新）、`src/lib/bili-relay.ts`（兼容层）、`src/services/bilibili.ts`、`src/services/netease.ts`、`src/routes/admin.ts`、`public/admin.html` + `public/assets/js/admin.js`。测试：`tests/api-relay.test.mjs`、`tests/netease-risk-retry.test.mjs`。
+
+### 1. `Settings.api` 结构
+
+```ts
+export type ApiPlatform = 'bilibili' | 'netease';
+export type ApiNodeType = 'relay' | 'direct';
+export interface ApiProxyNode { id: string; name: string; type: ApiNodeType; url: string; secret: string; enabled: boolean; }
+export interface ApiSettings { proxies: ApiProxyNode[]; routing: Partial<Record<ApiPlatform, string[]>> & Record<string, string[]>; }
+// Settings.api: ApiSettings
+DEFAULT_SETTINGS.api = {
+  proxies: [
+    { id: 'edgeone', name: 'EdgeOne 海外中转', type: 'relay', url: '', secret: '', enabled: true },
+    { id: 'direct',  name: 'Cloudflare 直连（主 Worker 出口）', type: 'direct', url: '', secret: '', enabled: true },
+  ],
+  routing: { bilibili: ['edgeone'], netease: ['direct'] },
+};
+```
+
+- `type: 'relay'`：外部中转（EdgeOne 等），需要 `url`（例如 `https://relay.example`）与 `secret`；`type: 'direct'`：主 Worker 直接出网，`url` / `secret` 被忽略。
+- `routing[platform]` 是**有序**节点 id 链。`bilibili` 默认只有 EdgeOne（Cloudflare 直连在 B 站必被风控，默认不进链），`netease` 默认只有 direct。后续新增平台只需给 routing 加 key。
+- 默认 `edgeone` 的 `url` 为空 → `apiNodes` 会过滤掉它 → 没在后台填节点地址与密钥时，B 站链路退化为直连。部署后必须先在后台「API 代理」里填好（见 docs/OPERATIONS.md）。
+- `settings.bilibili.homeNode` 已删除；旧 KV 里残留该字段无害（代码不再读取）。
+
+### 2. 节点解析 `apiNodes(env, platform)`
+
+`async function apiNodes(env: Env, platform: ApiPlatform): Promise<ApiNode[]>`，`ApiNode = { id, name, type, url, secret }`。
+
+1. `getSettings(env)` → 取 `settings.api.routing[platform]` 的有序 id；
+2. 按 `settings.api.proxies` 解析，**返回顺序即 routing 顺序**；
+3. 过滤掉：`enabled === false`、id 不存在于 proxies、`relay` 节点 `url` 为空、`relay` 节点无可用密钥（自身 `secret` 与派生值都为空）、**熔断冷却中**的节点；
+4. `relay` 节点的 `url` 去掉末尾斜杠；`secret` 为空时回退旧派生值 `hex(HMAC-SHA256(PROXY_SECRET, 'betterstudio-bili-relay-v1'))`（与历史 relay 部署值一致，向后兼容；连 `PROXY_SECRET` 都没有时该节点被跳过）。
+
+### 3. `apiFetch(env, platform, url, init, timeoutMs, options)`
+
+```ts
+interface ApiFetchOptions {
+  method?: 'GET' | 'POST';
+  body?: string | URLSearchParams | Uint8Array;
+  startIndex?: number;      // 从节点链第几个节点开始
+  directFallback?: boolean; // 默认 true：全链 infra 失败后直连兜底一次
+  directTimeoutMs?: number; // 默认 4000ms
+}
+```
+
+1. **非 relay 目标**（`isRelayTarget(url) === false`）或节点链为空 → `fetchUpstream(url, init, timeoutMs)` 直连一次，响应头 `x-api-node: direct`。
+2. 否则从 `startIndex`（默认 0）遍历节点：
+   - `relay` 节点：打 `{url}/api/relay`（中转协议本身是 GET）。头：`x-bili-target` + `x-bili-ts` + `x-bili-sig = HMAC(secret, ts + '\n' + target)`；透传 `cookie → x-bili-cookie`、`user-agent → x-bili-ua`、`referer / origin / accept / accept-language`、`buvid / app-key / env / content-type → x-bili-*`（调用方没给就不发）。`POST` 再加 `x-bili-method: POST`、`x-bili-body`（base64）与 `x-bili-sig2 = HMAC(secret, ts + '\n' + 'POST' + '\n' + target + '\n' + sha256Hex(bodyBytes))`。**`isRelayInfraFailure(res)` 为真或抛错 → 换下一个节点**；否则返回并加 `x-api-node: <节点 id>`。
+   - `direct` 节点：`fetchUpstream(url, init, timeoutMs)`；失败 → 下一个节点；成功 → `x-api-node: direct`。
+3. **全部 infra 失败**：`directFallback !== false`（默认）→ 再直连一次，响应头 `x-api-node: direct-fallback`；`directFallback === false` → 把最后一个失败响应打上 `x-bili-relay-error: 1` 返回（或抛最后的错误）。
+
+### 4. infra 与风控的分界（关键契约）
+
+`isRelayInfraFailure(res)`（语义沿用 v6 之前）：
+- `x-bili-relay-error: 1` → 是 infra；
+- `x-bili-relay: edgeone` → **不是** infra（那是上游业务/风控响应，relay 只是转发）；
+- HTTP 412 → **不是** infra；
+- `401 / 403 / 5xx` → 是 infra；其它（2xx 等）不是。
+
+风控码与 412 的换节点决策在 **service 层**（`src/services/bilibili.ts`），`apiFetch` 只管 infra：
+- `biliRawResponse`：`res.status === 412` → `nextRelayAfterNode(nodes, responseNode(res))`；有下一个 **relay** 节点就用 `startIndex` 重打；**没有就抛 `BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', { kind:'risk', code:'bilibili_risk', httpStatus:412, retryable:false, node })`——绝不落到 direct 节点**。
+- `fetchJsonWithHeaders`：业务码命中 `RISK_BILI_CODES = {-352, -10403, -688, -689, -509}` 时同样只换下一个 relay 节点；没有下一个 relay 节点则按原样抛业务错误（例如 `-10403` → `bilibili_region`）。
+- 内层重试（`biliRawResponse`）仍只针对 5xx / 网络异常，最多 2 次尝试；退避由旧的固定 300ms 改成**指数 + 抖动**：第 n 次 `300ms·2ⁿ + random(0..250ms)`（300 → 600）。
+
+### 5. 熔断（KV `cache:relay:fail:<nodeId>`）
+
+- 记录 `{ failures, openUntil }`：每次 infra 失败 `failures+1`；累计到 **3 次** 时 `openUntil = now + 60000`（TTL 60s，未达阈值 TTL 300s）。
+- `apiNodes` 读取后过滤冷却期内的节点（`failures >= 3 && openUntil > now`）；冷却期过后重新计数。
+- 任一节点成功即**删除**该键（计数清零）。
+
+### 6. 响应标识与统计
+
+- 上游响应都带 `x-api-node`（relay 节点 id / `direct` / `direct-fallback`）；service 层 `responseNode(res) = res.headers.get('x-api-node') || 'direct'`。`BiliResolveNode` 已放宽为 `string`。
+- `BiliUpstreamError.node` 记录命中节点；路由在响应头写 `x-biz-code` / `x-error-kind`（`kind` ∈ `region` / `risk` / `auth` / `infra` / `bad_param` / `biz`）。
+- `src/lib/bili-relay.ts` 变成**兼容层**：`biliFetch(env, url, init, timeoutMs, options) === apiFetch(env, 'bilibili', ...)`，并 re-export `isRelayTarget` / `isRelayInfraFailure` / `tagRelayInfraFailure` / `relayFinalUrl`，原有 import 方不用改。
+
+### 7. 中转白名单 `RELAY_HOSTS`
+
+- B 站 8 个（原有）：`api.bilibili.com`、`passport.bilibili.com`、`comment.bilibili.com`、`b23.tv`、`bili2233.cn`、`www.bilibili.com`、`api.snm0516.aisee.tv`、`passport.snm0516.aisee.tv`。
+- v6 新增网易云 3 个：`music.163.com`、`interface3.music.163.com`、`interface.music.163.com`。
+- `isRelayTarget(url)` 要求 **https** 且 hostname 精确命中（小写比较）。`edgeone/bili-relay/cloud-functions/api/relay.js` 的 `ALLOWED_HOSTS` 是同一份清单，**两边必须同步**。
+
+### 8. 网易云接链
+
+- `src/services/netease.ts` 的上游出口统一走 `apiFetch(env, 'netease', url, init, timeoutMs)`（`neteaseFetch`）：节点链为空或目标不在白名单时自动直连；保留原有错误文案与状态码语义（HTTP 405 例外，见下）。
+- 同出口自限速 `waitUpstreamSlot()`：模块级 `neteaseNextSlotAt` 保证同一 isolate 内任意两次网易云上游请求间隔 **≥1200ms**；命中 KV 缓存不发上游请求，也就不占名额。
+- 风控退避：`NETEASE_RISK_CODES = {-460, -352, -509, 405}`（**405 新增**，`HTTP 405` 响应体会被读成 JSON 走同一套判断）；`NETEASE_RISK_RETRY_DELAYS = [1500]` → **最多重试 1 次**（首次 + 1 次重试 = 最多 2 次上游请求）。
+
+### 9. 缓存与 KV 键一览
+
+| KV 键 | TTL | 内容 / key 规则 |
+| --- | --- | --- |
+| `cache:bili:wbi` | 1800s | WBI 签名密钥 `{ img, sub }`（KV 优先，模块缓存兜底） |
+| `cache:bili:buvid` | 1800s | 游客指纹 `{ b3, b4 }` |
+| `cache:bili:search:<md5>` | 90s | 搜索结果；md5 覆盖 关键词 / 页 / type / order / duration + 登录态 |
+| `cache:bili:resolve:<md5>` | 60s | 解析结果；md5 覆盖 source + 登录态 |
+| `cache:ne:search:<loginTag>:<type>:<limit>:<关键词>` | 90s | 只缓存 `code=200`；风控码不进缓存 |
+| `cache:ne:url:<loginTag>:<level>:<idsBrief>:<sha12>` | 90s | 播放地址结果（`bypassCache` 可跳过，供 Cookie 校验用） |
+| `cache:ne:lyric:<id>` | 3 天 | 歌词（含翻译），与账号无关 |
+| `cache:relay:fail:<nodeId>` | 60s / 300s | 熔断计数 `{ failures, openUntil }` |
+| `rl:<bucket>:<windowStart>` | 窗口 | 限流计数，见「安全加固」一节 |
+
+登录态指纹 `loginTag(cookie) = sha256Hex(cookie).slice(0, 12)`：换账号缓存自动失效，同时不把 Cookie 原文写进 KV key。**缓存命中不打上游、不计上游失败统计。**
+
+### 10. `api` 设置的后台校验（`POST /api/admin/settings`）
+
+- `api.proxies`：必须数组、**≤8 条**。每项 `id` 命中现有节点则复用（保持 routing 引用稳定），否则服务端生成 `p` + 8 位随机 hex（`API_NODE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/`，重复/非法一律重新生成）；`name` ≤40（缺省沿用旧值或 id）；`type` ∈ `relay | direct`；`relay` 的 `url` 必填、必须 http(s)、**无 userinfo / 无 query / 无 hash**、≤300 字、保存时去末尾斜杠（`direct` 忽略提交的 `url`）；`secret` ≤200 字，**`keepSecret: true` 且本次 `secret` 为空 → 保留原密钥**，否则空串表示清除；`enabled` 必须是布尔值（缺省沿用旧值）。
+- `api.routing`：必须是对象；key 只能是 `bilibili` / `netease`（其它平台 → 400 `bad_settings`）；值为节点 id 数组，**≤8 条**，每个 id 必须存在于本次提交后的 `proxies`，重复 id 去重。
+- 未提交的 `routing` 平台沿用旧链，并剔除已不存在的节点 id；routing 始终只引用现存节点。
+- 失败一律 400（`bad_settings` / `bad_proxy_url`）；成功后返回脱敏后的 `ok(settings)`（`secret:''` + `secretSet`）。
+- 后台 UI（`public/admin.html` + `public/assets/js/admin.js`）：「API 代理（中转）」区块可增删节点、改名称 / 类型 / 地址 / 密钥 / 启用、上下移；「平台路由」区给 bilibili / netease 各排一条有序链；保存时随其它设置一起 POST `api`。
+
+### 11. 删除项（v6）
+
+- 删 `src/lib/home-resolver.ts` 与 `home-node/` 整套家宽节点。
+- 删 `src/env.ts` 的 `HOME_*` 五个 env 与 `BILI_RELAY_URL` / `BILI_RELAY_SECRET`；**`wrangler.jsonc` 不再有 `vars`**——代理地址与密钥只在后台 KV 设置里维护（`wrangler.jsonc` 现在只剩 `kv_namespaces` / `durable_objects` / `migrations` / `observability`）。
+- 删 `src/index.ts` 的 `scheduled` 与 `runHomeScheduledCheck`；删 `src/routes/bilibili.ts` 的 home 回退（`isHomeFallbackEnabled` / `runWithHomeFallback` / `viaHome` / `resolvedBy: 'home'`）。
+- 删 `Settings.bilibili.homeNode`；`public/assets/js/bilibili.js` 不再输出 `resolvedBy === 'home'` 文案。
+
+---
+
+## 安全加固（v6，2027.01.02 新增）
+
+对应 `docs/plans/2027-01-02-安全审计报告.md` 的 H2 / M1 / M2 / M3 / M4 / L4 / L5 / L6 与契约 v6 §6。测试：`tests/security-hardening.test.mjs`、`tests/headers-csp.test.mjs`。
+
+### 1. JSON 请求体上限（审计 M4，`src/lib/http.ts`）
+
+- `JSON_BODY_MAX_BYTES = 64 * 1024`：`readJson(request, maxBytes = 64KB)` 先看 `content-length`（超限立刻 413、不读请求体），再在读取流时按累计字节截断；超限取消余流并抛 `HttpError('请求体过大（上限 64KB）', 413, 'payload_too_large')`。所有 JSON POST 入口（`/api/visit`、`/api/netease/*`、`/api/bilibili/*`、`/api/admin/*`）都走它。
+- `CAPTURE_INPUT_MAX_BYTES = 2048`：`readTextPrefix(request, maxBytes = 2KB)` 只读前 2KB 并 `cancel()` 余流、永不抛错，供 `captureTaskInput` 诊断采样（不再为统计把整个请求体重读一遍）。
+- `readTextLimited(request, maxBytes)` 是严格版（同样 413 语义）。
+
+### 2. 限流工具（`src/lib/ratelimit.ts`，新文件）
+
+```ts
+export async function hitRateLimit(env: Env, bucket: string, limit: number, windowSec: number)
+  : Promise<{ ok: boolean; remaining: number; retryAfter: number }>;
+export async function clientIpHash(request: Request): Promise<string>; // sha256Hex('ip:' + (cf-connecting-ip || 'unknown'))
+```
+
+- 固定窗口 + KV 计数：键 `rl:<bucket>:<windowStart>`（`windowStart = now - now % windowSec`），TTL `max(60, resetIn + 1)`；bucket 由调用方拼好并含 IP 哈希（`RATE_LIMIT_PREFIX = 'rl:'`）。被拒绝的请求不再自增。
+- **fail-open**：无 KV 绑定 / KV 读写出错时一律放行（`ok: true, remaining = limit`），不因限流设施故障阻断业务。
+- `clientIpHash` 只读 Cloudflare 注入的 `cf-connecting-ip`（不采用可伪造的 `x-forwarded-for`），只保留 `sha256` 哈希，不落原始 IP。
+
+### 3. `/api/visit`（审计 H2）
+
+同源校验 `isCrossSiteTelemetryRequest` → 403 `forbidden_origin`；`hitRateLimit(env, 'visit:' + ipHash, 60, 60)` → 429 `rate_limited` + `Retry-After`；请求体 >64KB → 413 `payload_too_large`（其余 400 契约不变）。管理员与 bot 静默 204 且不消耗额度。详见上文「访客活跃统计」。
+
+### 4. `/api/img`（审计 M2，`src/lib/proxy.ts` 的 `imageFetch`）
+
+- 每 IP 每分钟 60 次（`IMAGE_RATE_LIMIT = 60`，bucket `img:<ipHash>`）→ 429 `rate_limited`；
+- `redirect: 'manual'` 逐跳跟随，**每跳重新校验 `isAllowedImageHost` 与协议**，最多 3 跳（`PROXY_MAX_REDIRECTS`）：跳到非白名单 → 403 `host_not_allowed`；跳数超限 → 502 `image_failed`；首跳主机不在白名单 → 403 `host_not_allowed`；
+- 响应体上限 **8MB**（`IMAGE_MAX_BYTES`）：先看 `content-length`，再逐块计数，超限中断并 502 `image_too_large`；非 `image/*` → 502 `image_failed`。
+
+### 5. `/api/proxy` 与中转 3xx（审计 M3）
+
+- `proxyFetch` 也改成手动逐跳跟随（≤3 跳），每跳重新校验 `isAllowedProxyHost`；跨主机不复用上一条响应 body。失败文案沿用原格式，响应头 `x-upstream-status` / `x-upstream-host` 会指出最后校验过的主机。
+- `isAllowedProxyHost(host, 'netease')` **收窄**为 `music.126.net`、`music.163.com`、`interface3.music.163.com`（去掉整域 `163.com` / `126.net`）；`music.163.com` 的后缀匹配同时覆盖 `interface.music.163.com`。`/api/img` 的 `isAllowedImageHost` 不受影响（仍含 `126.net` 整域，网易云封面是 `p1..p4.music.126.net`）。
+- `edgeone/bili-relay/cloud-functions/api/relay.js`：`visit()` **每跳** 重新 `allowedTarget(next)`（不通过即 reject）；**跨主机时剥离 `cookie` / `authorization` / `x-bili-*`**；跳数上限保持 5；`ALLOWED_HOSTS` 增加网易云 3 个主机。
+
+### 6. 管理员登录锁定（审计 M1）与 `/api/admin/session`（L6）
+
+见上文「管理后端」：10 次 / 15 分钟按 IP 哈希锁定 → 429 `too_many_attempts`；成功清零；未认证的 `/api/admin/session` 只回 `{ authenticated: false }`。
+
+### 7. 其它加固
+
+- `src/durable/stats.ts`：`taskErrorMessage` 过 `sanitizeTextSecrets`（密钥/令牌脱敏）；`hideNoise` 的 SQL 条件补括号（原来 `A AND B OR C` 会绕过其它筛选条件，审计 L4）。
+- 根 `.gitignore` 增补 `.env`、`.env.*`（保留 `*.example`），relay 侧 `edgeone/bili-relay/.env` 不再可能入库（L3）。
+- `src/routes/admin.ts` 的设置 GET/POST 均脱敏（见「API 代理节点与平台路由」）。
+
+### 8. `public/_headers`（CSP 等站点响应头，审计 L5）
+
+- 安全头：`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`、`X-Frame-Options: DENY`、`Strict-Transport-Security`，以及基础 CSP：`default-src 'self'; script-src 'self' <5 个 sha256 hash> 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' blob: ws://127.0.0.1:* ...（本机 aria2 RPC）; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`。
+- `script-src` **不使用 `'unsafe-inline'`**：站内可执行内联 `<script>` 只有 5 段唯一内容（各页主题引导 + legacy 兜底），用 `sha256-<base64>` 精确放行；`application/ld+json` 是数据块，不受 `script-src` 约束。
+- `'unsafe-eval'` 暂留（已知技术债）：`public/assets/js/common.js` 的 `loadModule()` 用 `new Function('u', 'return import(u)')` 兼容 Chrome 61-62；改成原生 `import()` 后即可删除。
+- `style-src` 保留 `'unsafe-inline'`（`index.html` 的 `style=` 属性与 `admin.html` 的内联 `<style>`）；`worker-src blob:` 供 fflate / mediabunny 创建 Worker；`connect-src` 额外放行本机 aria2 RPC 与 `blob:` 下载。
+- **维护规则**：任何 `public/**/*.html` 内联脚本内容变化（哪怕只改 legacy 兜底脚本里的 `?v=` 版本号）都必须重算 `_headers` 里的 hash，否则浏览器会拦截该脚本（主题闪烁 / 老内核兜底失效）。重算命令见 `public/_headers` 顶部注释与 docs/OPERATIONS.md；`tests/headers-csp.test.mjs` 会双向比对「页面实际 hash ↔ CSP 白名单」，**缺一个或多一个都会失败**。
+
+### 9. 本轮未做（留待下一轮）
+
+- 审计 H1 的「公开业务接口全局限流 + 批量上限收敛 + Cloudflare WAF Rate Limiting」**尚未落地**：`MAX_URL_IDS` 仍是 500、`MAX_LYRIC_IDS` 仍是 200，`/api/netease/*` 与 `/api/bilibili/*` 目前只有出口侧保护（网易云 1.2s 自限速 + 风控退避 + KV 短缓存；B 站节点切换 + 熔断）。Worker 内限流目前只覆盖 `/api/visit` 与 `/api/img`。
+- M5（`__Host-` Cookie 前缀、GET 副作用改 POST / Origin 校验）、M6（relay nonce 重放保护）、M7（`names` / `filenames` 整体上限）与其余 L 项未做。

@@ -1,5 +1,5 @@
 import type { Env } from '../env';
-import type { AccountMeta, AccountProfile, NeteaseLevel, Service, Settings } from '../types';
+import type { AccountMeta, AccountProfile, ApiNodeType, ApiPlatform, ApiProxyNode, ApiSettings, NeteaseLevel, Service, Settings } from '../types';
 import { NETEASE_LEVELS } from '../types';
 import type { DeepPartial } from '../store';
 import {
@@ -23,7 +23,9 @@ import {
   verifyAdminPassword,
 } from '../auth';
 import { fail, HttpError, int, ok, readJson, sleep, str } from '../lib/http';
+import { clientIpHash } from '../lib/ratelimit';
 import { clampClientErrorLimit } from '../lib/client-error';
+import { randomToken, sha256Hex } from '../lib/crypto';
 import { renderQrSvg } from '../lib/qr';
 import {
   createNeteaseQr,
@@ -43,6 +45,50 @@ import {
 const PREFIX = '/api/admin';
 const MAX_DAYS = 90;
 const DEFAULT_DAYS = 14;
+
+/* ---------- API 代理（中转）设置上限 ---------- */
+const MAX_API_PROXIES = 8;
+const MAX_API_ROUTE_NODES = 8;
+const MAX_API_NAME = 40;
+const MAX_API_URL = 300;
+const MAX_API_SECRET = 200;
+/** 节点 id 由服务端生成/复用：只接受常见安全字符，长度上限 32。 */
+const API_NODE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const API_PLATFORMS: ApiPlatform[] = ['bilibili', 'netease'];
+const API_NODE_TYPES: ApiNodeType[] = ['relay', 'direct'];
+
+/* ---------- 管理后台登录限流（审计 M1） ---------- */
+const LOGIN_FAIL_LIMIT = 10;
+const LOGIN_FAIL_WINDOW_SEC = 15 * 60;
+
+function loginFailKey(ipHash: string): string {
+  return 'login:fail:' + ipHash;
+}
+
+/**
+ * 登录失败计数用的 IP 哈希。生产环境由 Cloudflare 注入 cf-connecting-ip（客户端无法伪造）；
+ * 本地 wrangler dev / node 本地运行时没有该头，退化为 x-forwarded-for 首跳或 'unknown'。
+ */
+interface LoginFailRecord {
+  count: number;
+  firstAt: number;
+}
+
+async function readLoginFail(env: Env, key: string): Promise<LoginFailRecord> {
+  const raw = await env.KV.get(key);
+  if (!raw) return { count: 0, firstAt: 0 };
+  try {
+    const parsed = JSON.parse(raw) as { count?: unknown; firstAt?: unknown };
+    const count = Number(parsed && parsed.count);
+    const firstAt = Number(parsed && parsed.firstAt);
+    if (!Number.isFinite(count) || count <= 0 || !Number.isFinite(firstAt) || firstAt <= 0) {
+      return { count: 0, firstAt: 0 };
+    }
+    return { count: Math.floor(count), firstAt: Math.floor(firstAt) };
+  } catch {
+    return { count: 0, firstAt: 0 };
+  }
+}
 
 function methodNotAllowed(): Response {
   return fail('请求方法不允许', 405, 'method_not_allowed');
@@ -83,13 +129,34 @@ function isHttpsRequest(request: Request): boolean {
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
   if (!adminConfigured(env)) return fail('尚未配置管理员密码（ADMIN_PASSWORD）', 503, 'admin_not_configured');
+  // 审计 M1：按 IP 哈希做失败滑窗（10 次 / 15 分钟），锁定期内直接 429，且不再校验密码。
+  const key = loginFailKey(await clientIpHash(request));
+  const now = Date.now();
+  const windowMs = LOGIN_FAIL_WINDOW_SEC * 1000;
+  const record = await readLoginFail(env, key);
+  const withinWindow = record.count > 0 && now - record.firstAt < windowMs;
+  const fails = withinWindow ? record.count : 0;
+  if (fails >= LOGIN_FAIL_LIMIT) {
+    const retryAfter = Math.max(1, Math.ceil((record.firstAt + windowMs - now) / 1000));
+    return fail(
+      `管理员登录失败次数过多，请在 ${Math.ceil(retryAfter / 60)} 分钟后重试`,
+      429,
+      'too_many_attempts',
+      { headers: { 'Retry-After': String(retryAfter) } },
+    );
+  }
   const body = await readJson<Record<string, unknown>>(request);
   const password = str(body.password);
   const valid = await verifyAdminPassword(env, password);
   if (!valid) {
+    const nextCount = fails + 1;
+    const firstAt = withinWindow ? record.firstAt : now;
+    await env.KV.put(key, JSON.stringify({ count: nextCount, firstAt }), { expirationTtl: LOGIN_FAIL_WINDOW_SEC });
     await sleep(400);
     return fail('管理员密码错误', 401, 'bad_password');
   }
+  // 登录成功即清零该 IP 的失败计数。
+  await env.KV.delete(key);
   const cookie = await createAdminSession(env, isHttpsRequest(request));
   return ok({ authenticated: true }, { headers: { 'Set-Cookie': cookie } });
 }
@@ -571,6 +638,150 @@ async function handleClearClientErrors(env: Env): Promise<Response> {
   }
 }
 
+/* ---------- API 代理（中转）设置：校验与脱敏 ---------- */
+
+interface SettingsParseError {
+  ok: false;
+  message: string;
+  code: string;
+}
+
+/** 深拷贝设置并把各节点密钥置空、附上 secretSet（密钥绝不回显）。 */
+function redactSettings(settings: Settings): Settings {
+  const out = JSON.parse(JSON.stringify(settings)) as Settings;
+  const api = out.api;
+  if (!api || typeof api !== 'object' || !Array.isArray(api.proxies)) return out;
+  api.proxies = api.proxies.map((node) => {
+    const safe = node && typeof node === 'object' ? node : { id: '', name: '', type: 'relay' as ApiNodeType, url: '', secret: '', enabled: false };
+    return { ...safe, secret: '', secretSet: Boolean(safe.secret) };
+  });
+  return out;
+}
+
+/** 校验并规范化中转节点地址：http(s)、无 userinfo/query/hash、≤300、末尾斜杠去掉。 */
+function normalizeProxyUrl(raw: string, position: number): { ok: true; url: string } | SettingsParseError {
+  const text = raw.trim();
+  if (!text) return { ok: false, message: `第 ${position} 个 API 代理节点缺少访问地址`, code: 'bad_proxy_url' };
+  if (text.length > MAX_API_URL) {
+    return { ok: false, message: `第 ${position} 个 API 代理地址不能超过 ${MAX_API_URL} 个字符`, code: 'bad_proxy_url' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return { ok: false, message: `第 ${position} 个 API 代理地址不是合法的 URL`, code: 'bad_proxy_url' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, message: `第 ${position} 个 API 代理地址只支持 http(s)`, code: 'bad_proxy_url' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, message: `第 ${position} 个 API 代理地址不能包含用户名或密码`, code: 'bad_proxy_url' };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, message: `第 ${position} 个 API 代理地址不能包含查询参数或锚点`, code: 'bad_proxy_url' };
+  }
+  if (!parsed.hostname) {
+    return { ok: false, message: `第 ${position} 个 API 代理地址缺少主机名`, code: 'bad_proxy_url' };
+  }
+  const url = (parsed.origin + parsed.pathname).replace(/\/+$/, '');
+  if (!url || url.length > MAX_API_URL) {
+    return { ok: false, message: `第 ${position} 个 API 代理地址不能超过 ${MAX_API_URL} 个字符`, code: 'bad_proxy_url' };
+  }
+  return { ok: true, url };
+}
+
+/**
+ * 解析 api.proxies。id 命中现有节点则复用（保持平台路由引用稳定），否则生成 p + 8 位随机 hex；
+ * 重复/非法 id 一律重新生成。
+ */
+function parseApiProxies(raw: unknown, current: ApiProxyNode[]): { ok: true; proxies: ApiProxyNode[] } | SettingsParseError {
+  if (!Array.isArray(raw)) return { ok: false, message: 'api.proxies 必须是数组', code: 'bad_settings' };
+  if (raw.length > MAX_API_PROXIES) {
+    return { ok: false, message: `API 代理节点最多 ${MAX_API_PROXIES} 个`, code: 'bad_settings' };
+  }
+  const usedIds = new Set<string>();
+  const proxies: ApiProxyNode[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const position = i + 1;
+    const entry: unknown = raw[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return { ok: false, message: `第 ${position} 个 API 代理节点格式不正确`, code: 'bad_settings' };
+    }
+    const item = entry as Record<string, unknown>;
+    const rawId = str(item.id);
+    const reusable = Boolean(rawId) && API_NODE_ID_RE.test(rawId)
+      && current.some((node) => node && node.id === rawId) && !usedIds.has(rawId);
+    let id = reusable ? rawId : '';
+    if (!id) {
+      do {
+        id = 'p' + randomToken(4);
+      } while (usedIds.has(id) || current.some((node) => node && node.id === id));
+    }
+    usedIds.add(id);
+    const prev = current.find((node) => node && node.id === id);
+    const type = str(item.type);
+    if (!API_NODE_TYPES.some((value) => value === type)) {
+      return { ok: false, message: `第 ${position} 个 API 代理节点的类型必须是 relay 或 direct`, code: 'bad_settings' };
+    }
+    const name = (str(item.name) || (prev ? prev.name : '') || id).slice(0, MAX_API_NAME);
+    // direct 节点走主 Worker 出口，不需要地址（直接忽略提交的 url）。
+    let url = '';
+    if (type === 'relay') {
+      const norm = normalizeProxyUrl(str(item.url), position);
+      if (!norm.ok) return norm;
+      url = norm.url;
+    }
+    if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
+      return { ok: false, message: `第 ${position} 个 API 代理节点的 enabled 必须为布尔值`, code: 'bad_settings' };
+    }
+    const enabled = item.enabled === undefined ? (prev ? prev.enabled !== false : true) : item.enabled === true;
+    if (item.secret !== undefined && typeof item.secret !== 'string') {
+      return { ok: false, message: `第 ${position} 个 API 代理节点的密钥必须为文本`, code: 'bad_settings' };
+    }
+    const rawSecret = typeof item.secret === 'string' ? item.secret.trim() : '';
+    if (rawSecret.length > MAX_API_SECRET) {
+      return { ok: false, message: `第 ${position} 个 API 代理节点的密钥不能超过 ${MAX_API_SECRET} 个字符`, code: 'bad_settings' };
+    }
+    // keepSecret=true 且提交的 secret 为空 → 保留原密钥；否则空串表示清除。
+    const secret = rawSecret || (item.keepSecret === true && prev ? (prev.secret || '') : '');
+    proxies.push({ id, name, type: type as ApiNodeType, url, secret, enabled });
+  }
+  return { ok: true, proxies };
+}
+
+/** 解析 api.routing：平台名只能是 bilibili/netease，值为有序节点 id 链（≤8 条且必须存在于 proxies）。 */
+function parseApiRouting(raw: unknown, proxyIds: Set<string>): { ok: true; routing: Record<string, string[]> } | SettingsParseError {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'api.routing 必须是对象', code: 'bad_settings' };
+  }
+  const input = raw as Record<string, unknown>;
+  const routing: Record<string, string[]> = {};
+  for (const platform of Object.keys(input)) {
+    if (API_PLATFORMS.indexOf(platform as ApiPlatform) === -1) {
+      return { ok: false, message: `不支持的平台路由：${platform}`, code: 'bad_settings' };
+    }
+    const chain = input[platform];
+    if (!Array.isArray(chain)) {
+      return { ok: false, message: `平台 ${platform} 的路由必须是节点 id 数组`, code: 'bad_settings' };
+    }
+    if (chain.length > MAX_API_ROUTE_NODES) {
+      return { ok: false, message: `平台 ${platform} 的路由最多 ${MAX_API_ROUTE_NODES} 个节点`, code: 'bad_settings' };
+    }
+    const out: string[] = [];
+    for (const entry of chain) {
+      if (typeof entry !== 'string' || !entry) {
+        return { ok: false, message: `平台 ${platform} 的路由包含无效的节点 id`, code: 'bad_settings' };
+      }
+      if (!proxyIds.has(entry)) {
+        return { ok: false, message: `平台 ${platform} 的路由引用了不存在的节点：${entry}`, code: 'bad_settings' };
+      }
+      if (out.indexOf(entry) === -1) out.push(entry);
+    }
+    routing[platform] = out;
+  }
+  return { ok: true, routing };
+}
+
 async function handleSaveSettings(env: Env, request: Request): Promise<Response> {
   const body = await readJson<Record<string, unknown>>(request);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -606,7 +817,7 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       return fail('bilibili 设置格式不正确', 400, 'bad_settings');
     }
     const input = raw as Record<string, unknown>;
-    const next: { enabled?: boolean; defaultQn?: number; biliDirect?: boolean; unwatermark?: boolean; homeNode?: { enabled?: boolean } } = {};
+    const next: { enabled?: boolean; defaultQn?: number; biliDirect?: boolean; unwatermark?: boolean } = {};
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') return fail('bilibili.enabled 必须为布尔值', 400, 'bad_settings');
       next.enabled = input.enabled;
@@ -625,20 +836,46 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
       if (typeof input.unwatermark !== 'boolean') return fail('bilibili.unwatermark 必须为布尔值', 400, 'bad_settings');
       next.unwatermark = input.unwatermark;
     }
-    if (input.homeNode !== undefined) {
-      const rawHome = input.homeNode;
-      if (!rawHome || typeof rawHome !== 'object' || Array.isArray(rawHome)) {
-        return fail('bilibili.homeNode 格式不正确', 400, 'bad_settings');
-      }
-      const homeIn = rawHome as Record<string, unknown>;
-      const homeOut: { enabled?: boolean } = {};
-      if (homeIn.enabled !== undefined) {
-        if (typeof homeIn.enabled !== 'boolean') return fail('bilibili.homeNode.enabled 必须为布尔值', 400, 'bad_settings');
-        homeOut.enabled = homeIn.enabled;
-      }
-      next.homeNode = homeOut;
-    }
     patch.bilibili = next;
+  }
+  if (body.api !== undefined) {
+    const raw = body.api;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return fail('api 设置格式不正确', 400, 'bad_settings');
+    }
+    const input = raw as Record<string, unknown>;
+    const current = await getSettings(env);
+    const currentProxies: ApiProxyNode[] = current.api && Array.isArray(current.api.proxies) ? current.api.proxies : [];
+    let proxies = currentProxies;
+    if (input.proxies !== undefined) {
+      const parsedProxies = parseApiProxies(input.proxies, currentProxies);
+      if (!parsedProxies.ok) return fail(parsedProxies.message, 400, parsedProxies.code);
+      proxies = parsedProxies.proxies;
+    }
+    const proxyIds = new Set(proxies.map((node) => node.id));
+    let submittedRouting: Record<string, string[]> = {};
+    if (input.routing !== undefined) {
+      const parsedRouting = parseApiRouting(input.routing, proxyIds);
+      if (!parsedRouting.ok) return fail(parsedRouting.message, 400, parsedRouting.code);
+      submittedRouting = parsedRouting.routing;
+    }
+    // 未提交的平台沿用旧路由，并剔除已不存在的节点 id：routing 始终只引用现存节点。
+    const existingRouting: Record<string, string[]> = current.api && current.api.routing && typeof current.api.routing === 'object'
+      ? current.api.routing
+      : {};
+    const nextRouting: Record<string, string[]> = {};
+    for (const platform of API_PLATFORMS) {
+      const baseChain = Object.prototype.hasOwnProperty.call(submittedRouting, platform)
+        ? submittedRouting[platform]
+        : (Array.isArray(existingRouting[platform]) ? existingRouting[platform] : []);
+      const chain: string[] = [];
+      for (const id of baseChain) {
+        if (typeof id === 'string' && proxyIds.has(id) && chain.indexOf(id) === -1 && chain.length < MAX_API_ROUTE_NODES) chain.push(id);
+      }
+      nextRouting[platform] = chain;
+    }
+    const apiPatch: DeepPartial<ApiSettings> = { proxies, routing: nextRouting };
+    patch.api = apiPatch;
   }
   if (body.announcement !== undefined) {
     const raw = body.announcement;
@@ -676,7 +913,8 @@ async function handleSaveSettings(env: Env, request: Request): Promise<Response>
     patch.announcement = next;
   }
   const settings = await saveSettings(env, patch);
-  return ok(settings);
+  // 密钥绝不回显：POST 返回同样脱敏（secret:'' + secretSet）。
+  return ok(redactSettings(settings));
 }
 
 export async function handleAdminRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response | null> {
@@ -690,7 +928,9 @@ export async function handleAdminRoutes(request: Request, env: Env, ctx: Executi
   // 公共接口：会话状态、登录、登出
   if (segments.length === 1 && segments[0] === 'session') {
     if (method !== 'GET') return methodNotAllowed();
-    return ok({ authenticated: await isAdmin(request, env), configured: adminConfigured(env) });
+    // 审计 L6：未认证时不暴露「是否已配置管理员密码」，只回 { authenticated:false }。
+    if (!(await isAdmin(request, env))) return ok({ authenticated: false });
+    return ok({ authenticated: true, configured: adminConfigured(env) });
   }
   if (segments.length === 1 && segments[0] === 'login') {
     if (method !== 'POST') return methodNotAllowed();
@@ -751,7 +991,7 @@ export async function handleAdminRoutes(request: Request, env: Env, ctx: Executi
     return methodNotAllowed();
   }
   if (segments.length === 1 && segments[0] === 'settings') {
-    if (method === 'GET') return ok(await getSettings(env));
+    if (method === 'GET') return ok(redactSettings(await getSettings(env)));
     if (method === 'POST') return handleSaveSettings(env, request);
     return methodNotAllowed();
   }

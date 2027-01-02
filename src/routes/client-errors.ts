@@ -1,6 +1,8 @@
 import type { Env } from '../env';
 import { sha256Hex } from '../lib/crypto';
-import { fail } from '../lib/http';
+import { fail, isCrossSiteTelemetryRequest } from '../lib/http';
+
+export { isCrossSiteTelemetryRequest };
 import {
   CLIENT_ERROR_APP_MAX,
   CLIENT_ERROR_BATCH_MAX_BODY_BYTES,
@@ -36,21 +38,6 @@ function noContent(accepted = 0, dropped = 0): Response {
       'x-telemetry-dropped': String(dropped),
     },
   });
-}
-
-/** 同源校验：跨站 Sec-Fetch-Site 或 Origin 与请求源不一致时丢弃（返回 true 表示拒绝）。 */
-export function isCrossSiteTelemetryRequest(request: Request, url: URL): boolean {
-  if ((request.headers.get('sec-fetch-site') || '').toLowerCase() === 'cross-site') return true;
-  const origin = request.headers.get('origin');
-  if (!origin) return false;
-  try {
-    const originUrl = new URL(origin);
-    if (originUrl.origin === url.origin) return false;
-    // Cloudflare 代理或本地 http/https 差异时兜底比较 host
-    return originUrl.host !== url.host;
-  } catch {
-    return true;
-  }
 }
 
 type PreparedItem = { event: ClientErrorInput; visitorRaw: string } | { errorCode: string; errorMessage: string };

@@ -648,7 +648,8 @@ private async handleInc(request: Request): Promise<Response> {
     const taskInput = rawTask ? redactTaskInput(String(rawTask.input || '').slice(0, 2000)).slice(0, 200) : '';
     const taskOutcome = rawTask ? cleanText(rawTask.outcome, 300) : '';
     const taskErrorCode = rawTask ? cleanText(rawTask.errorCode, 80) : '';
-    const taskErrorMessage = rawTask ? cleanText(rawTask.errorMessage, 300) : '';
+    // 管理侧错误信息脱敏：抹掉 URL query / Cookie / Authorization / token 等（审计 L4）。
+    const taskErrorMessage = rawTask ? sanitizeTextSecrets(cleanText(rawTask.errorMessage, 300), 300) : '';
     const ts = Date.now();
     const day = shanghaiDay(ts);
     const sql = this.ctx.storage.sql;
@@ -916,7 +917,8 @@ private async handleInc(request: Request): Promise<Response> {
     const until = Number(url.searchParams.get('until'));
     if (url.searchParams.get('until') && Number.isFinite(until) && until > 0) { clauses.push('ts <= ?'); params.push(Math.floor(until)); }
     if (url.searchParams.get('hideNoise') === '1') {
-      clauses.push("(kind != 'promise') OR (message NOT LIKE ? AND message NOT LIKE ? AND message NOT LIKE ?)");
+      // 括号必须包住整个 hideNoise 条件：外层按 AND 拼接，缺括号会变成 A AND B OR C 从而绕过其它筛选（审计 L4）。
+      clauses.push("((kind != 'promise') OR (message NOT LIKE ? AND message NOT LIKE ? AND message NOT LIKE ?))");
       params.push('%Transition was aborted because of invalid state%', '%ViewTransition opt-in disabled%', '%Skipping view transition%');
     }
     const cursorId = allowPagination ? Math.max(0, Math.floor(Number(url.searchParams.get('cursor')) || 0)) : 0;

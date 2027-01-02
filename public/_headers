@@ -1,0 +1,33 @@
+# 静态资源响应头（Cloudflare Workers Static Assets：wrangler.jsonc assets.directory = ./public）
+# 安全加固项见 docs/plans/2027-01-02-安全审计报告.md（L5）与实施契约 v6 §6。
+#
+# 维护须知（改内联脚本前必读）：
+# 1. script-src 不使用 'unsafe-inline'。站点可执行内联 <script> 共 5 段唯一内容（每页主题引导 + legacy 兜底），
+#    用 sha256 白名单精确放行；application/ld+json 是数据块，不受 script-src 约束。
+#    ⚠ 任何 public/*.html 里内联 <script> 的内容变化（哪怕只改 legacy 脚本里的 ?v= 版本号）
+#      都必须同步更新下面的 hash，否则该内联脚本会被浏览器拦截（主题闪烁 / 老内核兜底失效）。
+#    重算方式：
+#      node -e "const fs=require('fs'),c=require('crypto');for(const f of process.argv.slice(1)){const h=fs.readFileSync(f,'utf8');for(const m of h.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/gi)){const a=m[1]||'';if(/\\bsrc\\s*=/i.test(a)||/ld\\+json/i.test(a)||!m[2].trim())continue;console.log(f,'sha256-'+c.createHash('sha256').update(m[2],'utf8').digest('base64'));}}" public/*.html public/guide/*.html
+# 2. script-src 本轮保留 'unsafe-eval'（lead 2027-01-02 决定，属已知技术债）：
+#    public/assets/js/common.js 的 loadModule() 用 new Function('u','return import(u)') 兼容 Chrome 61-62 这类
+#    能跑 ES Module 但还不能解析动态 import 的内核，被音频转码 audio-convert / MP4 重封装 mp4-remux /
+#    telemetry-ui / aria2 RPC 测试调用；去掉会让这些功能报「当前浏览器不支持按需加载模块」。
+#    （legacy 渠道 app.legacy.js 里没有 loadModule，不受影响。）后续把 loadModule 改成原生 import() 后删掉此项。
+# 3. style-src 保留 'unsafe-inline'：index.html 有 6 处内联 style= 属性、admin.html 有 1 段内联 <style>。
+# 4. worker-src 放行 blob:：assets/vendor/fflate.js 与 mediabunny 用 Blob 创建 Worker（打包 / 重封装）。
+# 5. connect-src 额外放行本机 aria2 RPC（默认 ws://127.0.0.1:6800/jsonrpc，端口可在设置里改）与 blob: 下载。
+# 6. img-src / media-src 不放开外部域名：封面海报统一走本站 /api/img，音视频统一走 /api/proxy。
+
+/*
+	X-Content-Type-Options: nosniff
+	Referrer-Policy: strict-origin-when-cross-origin
+	X-Frame-Options: DENY
+	Strict-Transport-Security: max-age=31536000; includeSubDomains
+	Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-KF8IcGDPVV7qkPX2B0Lf3kj5lVbfGZq3jo0cUo3qBfc=' 'sha256-7WgJdwQyhOiI007sjPDbqfzwQ4UcMS8Jegom/dhq8cM=' 'sha256-hGMGfFH8uhd/j5U84JFUeFV3dt4snZN33S27dd6nnJI=' 'sha256-snIjMcQ5LlKJdQSb5v9a2lZo9UbRNZBOYM+FohBVXCc=' 'sha256-tDQD4lOxgcmn0WiBXh2J1LRZtyuM++yaltBFD6WcgRY=' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' blob: ws://127.0.0.1:* wss://127.0.0.1:* http://127.0.0.1:* https://127.0.0.1:* ws://localhost:* wss://localhost:* http://localhost:* https://localhost:*; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+
+# 内联脚本 hash 对应关系（内容变化时按上面命令重算并一并更新这两处）：
+#   sha256-KF8IcGDPVV7qkPX2B0Lf3kj5lVbfGZq3jo0cUo3qBfc=  404/about/changelog/faq/guide(s)/index 的主题引导
+#   sha256-7WgJdwQyhOiI007sjPDbqfzwQ4UcMS8Jegom/dhq8cM=  内容页 legacy 兜底（content.legacy.js）
+#   sha256-hGMGfFH8uhd/j5U84JFUeFV3dt4snZN33S27dd6nnJI=  admin.html 主题引导
+#   sha256-snIjMcQ5LlKJdQSb5v9a2lZo9UbRNZBOYM+FohBVXCc=  admin.html legacy 兜底（admin.legacy.js）
+#   sha256-tDQD4lOxgcmn0WiBXh2J1LRZtyuM++yaltBFD6WcgRY=  index.html legacy 兜底（app.legacy.js）

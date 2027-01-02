@@ -507,6 +507,8 @@ async function onLoginSubmit(event) {
     if (err && err.status === 503) {
       state.configured = false;
       showNotice(notice, (err && err.message) || '服务端尚未配置管理员密码。', '配置');
+    } else if (err && (err.status === 429 || err.code === 'too_many_attempts')) {
+      showNotice(notice, (err && err.message) || '登录失败次数过多，请稍后再试。', '锁定');
     } else {
       showNotice(notice, (err && err.message) || '登录失败，请重试。', '出错');
     }
@@ -2892,7 +2894,7 @@ function showSettingsLoadError(message) {
 }
 
 function setSettingsControlsDisabled(disabled) {
-  ['#settingsFieldset', '#settingsFieldsetBili'].forEach(function (sel) {
+  ['#settingsFieldset', '#settingsFieldsetBili', '#apiFieldset'].forEach(function (sel) {
     const el = $(sel);
     if (el) el.disabled = !!disabled;
   });
@@ -2964,6 +2966,314 @@ function fillAnnouncementForm(settings) {
   updateAnnouncementPreview();
 }
 
+/* ---------- API 代理（中转）与平台路由 ---------- */
+
+const API_PLATFORMS = [
+  { key: 'bilibili', label: 'B 站', suffix: 'Bilibili' },
+  { key: 'netease', label: '网易云', suffix: 'Netease' }
+];
+const API_NODE_TYPE_LABEL = { relay: '中转 relay', direct: '直连 direct' };
+const API_MAX_PROXIES = 8;
+const API_MAX_ROUTE_NODES = 8;
+const API_MAX_NAME = 40;
+const API_MAX_URL = 300;
+const API_MAX_SECRET = 200;
+
+// 编辑中的副本：从服务端设置初始化，保存时整表提交（密钥走 keepSecret，不回显）。
+let apiDraft = { proxies: [], routing: {} };
+
+function apiEmptyRouting() {
+  const routing = {};
+  API_PLATFORMS.forEach(function (p) { routing[p.key] = []; });
+  return routing;
+}
+
+function normalizeApiSettings(raw) {
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const rawProxies = Array.isArray(data.proxies) ? data.proxies : [];
+  const proxies = [];
+  const ids = {};
+  rawProxies.forEach(function (item) {
+    const node = item && typeof item === 'object' ? item : {};
+    const id = typeof node.id === 'string' ? node.id : '';
+    proxies.push({
+      id: id,
+      name: typeof node.name === 'string' ? node.name : '',
+      type: node.type === 'direct' ? 'direct' : 'relay',
+      url: typeof node.url === 'string' ? node.url : '',
+      secret: '',
+      secretSet: node.secretSet === true,
+      enabled: node.enabled !== false
+    });
+    if (id) ids[id] = true;
+  });
+  const rawRouting = data.routing && typeof data.routing === 'object' ? data.routing : {};
+  const routing = apiEmptyRouting();
+  API_PLATFORMS.forEach(function (p) {
+    const chain = Array.isArray(rawRouting[p.key]) ? rawRouting[p.key] : [];
+    chain.forEach(function (id) {
+      if (typeof id === 'string' && id && ids[id] && routing[p.key].indexOf(id) === -1) routing[p.key].push(id);
+    });
+  });
+  return { proxies: proxies, routing: routing };
+}
+
+function apiProxyLabel(node) {
+  if (!node) return '未知节点';
+  return String(node.name || '').trim() || node.id || '未命名节点';
+}
+
+function apiProxyRowHtml(node, index, total) {
+  const isDirect = node.type === 'direct';
+  const position = index + 1;
+  const urlPlaceholder = isDirect ? '直连节点无需地址' : 'https://relay.example.com';
+  const secretPlaceholder = node.secretSet ? '已设置（留空不变）' : '未设置';
+  return '<tr data-api-row="' + index + '">' +
+    '<td class="api-col-name"><input type="text" data-api-field="name" maxlength="' + API_MAX_NAME + '" autocomplete="off" value="' + esc(node.name) + '" aria-label="节点 ' + position + ' 名称"></td>' +
+    '<td><select data-api-field="type" aria-label="节点 ' + position + ' 类型">' +
+      '<option value="relay"' + (isDirect ? '' : ' selected') + '>中转 relay</option>' +
+      '<option value="direct"' + (isDirect ? ' selected' : '') + '>直连 direct</option>' +
+    '</select></td>' +
+    '<td class="api-col-url"><input type="url" data-api-field="url" maxlength="' + API_MAX_URL + '" inputmode="url" autocomplete="off" spellcheck="false" placeholder="' + urlPlaceholder + '" value="' + esc(node.url) + '"' + (isDirect ? ' disabled' : '') + ' aria-label="节点 ' + position + ' 地址"></td>' +
+    '<td class="api-col-secret"><input type="password" data-api-field="secret" maxlength="' + API_MAX_SECRET + '" autocomplete="new-password" placeholder="' + secretPlaceholder + '" value="' + esc(node.secret) + '" aria-label="节点 ' + position + ' 密钥"></td>' +
+    '<td class="api-col-enabled"><input type="checkbox" data-api-field="enabled"' + (node.enabled !== false ? ' checked' : '') + ' aria-label="节点 ' + position + ' 启用"></td>' +
+    '<td class="api-proxy-acts">' +
+      '<button class="ef-btn small" type="button" data-api-act="proxy-up" data-index="' + index + '"' + (index === 0 ? ' disabled' : '') + ' title="上移" aria-label="节点 ' + position + ' 上移">↑</button>' +
+      '<button class="ef-btn small" type="button" data-api-act="proxy-down" data-index="' + index + '"' + (index === total - 1 ? ' disabled' : '') + ' title="下移" aria-label="节点 ' + position + ' 下移">↓</button>' +
+      '<button class="ef-btn small danger" type="button" data-api-act="proxy-remove" data-index="' + index + '" aria-label="删除节点 ' + position + '">删除</button>' +
+    '</td>' +
+  '</tr>';
+}
+
+function apiRouteRowHtml(platform, id, index, total, byId) {
+  const node = byId[id] || { id: id, name: id, type: 'relay', enabled: true };
+  const position = index + 1;
+  const typeLabel = API_NODE_TYPE_LABEL[node.type] || '';
+  const disabledNote = node.enabled === false ? ' · 已禁用（会被跳过）' : '';
+  return '<li class="ef-setting" data-route-platform="' + platform + '" data-route-index="' + index + '">' +
+    '<span><b>' + position + '. ' + esc(apiProxyLabel(node)) + '</b><small>id: ' + esc(id) + ' · ' + esc(typeLabel) + esc(disabledNote) + '</small></span>' +
+    '<span class="api-proxy-acts">' +
+      '<button class="ef-btn small" type="button" data-api-act="route-up" data-platform="' + platform + '" data-index="' + index + '"' + (index === 0 ? ' disabled' : '') + ' title="上移" aria-label="路由第 ' + position + ' 项上移">↑</button>' +
+      '<button class="ef-btn small" type="button" data-api-act="route-down" data-platform="' + platform + '" data-index="' + index + '"' + (index === total - 1 ? ' disabled' : '') + ' title="下移" aria-label="路由第 ' + position + ' 项下移">↓</button>' +
+      '<button class="ef-btn small danger" type="button" data-api-act="route-remove" data-platform="' + platform + '" data-index="' + index + '" aria-label="从路由移除第 ' + position + ' 项">移除</button>' +
+    '</span>' +
+  '</li>';
+}
+
+function renderApiSection() {
+  const proxies = apiDraft.proxies || [];
+  const byId = {};
+  proxies.forEach(function (node) { if (node.id) byId[node.id] = node; });
+  const tbody = $('#apiProxyRows');
+  if (tbody) {
+    let rows = '';
+    proxies.forEach(function (node, index) { rows += apiProxyRowHtml(node, index, proxies.length); });
+    if (!proxies.length) {
+      rows = '<tr><td colspan="6" class="api-hint">还没有代理节点：点击「添加节点」新建；直连节点无需地址。</td></tr>';
+    }
+    tbody.innerHTML = rows;
+  }
+  const count = $('#apiProxyCount');
+  if (count) count.textContent = '已配置 ' + proxies.length + ' / ' + API_MAX_PROXIES + ' 个节点';
+  const add = $('#apiProxyAdd');
+  if (add) add.disabled = proxies.length >= API_MAX_PROXIES;
+  API_PLATFORMS.forEach(function (platform) {
+    const chain = apiDraft.routing && apiDraft.routing[platform.key] ? apiDraft.routing[platform.key] : [];
+    const list = $('#apiRoute' + platform.suffix);
+    if (list) {
+      let rows = '';
+      chain.forEach(function (id, index) { rows += apiRouteRowHtml(platform.key, id, index, chain.length, byId); });
+      if (!chain.length) rows = '<li class="api-route-empty">尚未配置节点：该平台解析直接走主 Worker 出口。</li>';
+      list.innerHTML = rows;
+    }
+    const select = $('#apiRouteAdd' + platform.suffix);
+    if (select) {
+      let options = '';
+      proxies.forEach(function (node) {
+        if (!node.id || chain.indexOf(node.id) !== -1) return;
+        options += '<option value="' + esc(node.id) + '">' + esc(apiProxyLabel(node) + '（' + node.id + '）') + '</option>';
+      });
+      const empty = chain.length >= API_MAX_ROUTE_NODES || !options;
+      select.innerHTML = options || '<option value="">没有可加入的节点</option>';
+      select.disabled = empty;
+    }
+  });
+  const fieldset = $('#apiFieldset');
+  if (fieldset) enhanceSelects(fieldset);
+}
+
+function syncApiDraftFromDom() {
+  const tbody = $('#apiProxyRows');
+  if (!tbody) return;
+  $$('tr[data-api-row]', tbody).forEach(function (row) {
+    const index = Number(row.getAttribute('data-api-row'));
+    const node = apiDraft.proxies[index];
+    if (!node) return;
+    const name = row.querySelector('[data-api-field="name"]');
+    const type = row.querySelector('[data-api-field="type"]');
+    const url = row.querySelector('[data-api-field="url"]');
+    const secret = row.querySelector('[data-api-field="secret"]');
+    const enabled = row.querySelector('[data-api-field="enabled"]');
+    if (name) node.name = name.value;
+    if (type) node.type = type.value === 'direct' ? 'direct' : 'relay';
+    if (url) node.url = url.value;
+    if (secret) node.secret = secret.value;
+    if (enabled) node.enabled = !!enabled.checked;
+  });
+}
+
+function moveApiItem(list, from, to) {
+  if (!list || from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+  const item = list[from];
+  list.splice(from, 1);
+  list.splice(to, 0, item);
+}
+
+function removeApiProxy(index) {
+  const node = apiDraft.proxies[index];
+  if (!node) return;
+  apiDraft.proxies.splice(index, 1);
+  if (!node.id) return;
+  API_PLATFORMS.forEach(function (platform) {
+    const chain = apiDraft.routing[platform.key] || [];
+    const at = chain.indexOf(node.id);
+    if (at !== -1) chain.splice(at, 1);
+  });
+}
+
+function focusApiRow(index) {
+  const tbody = $('#apiProxyRows');
+  if (!tbody) return;
+  const input = tbody.querySelector('tr[data-api-row="' + index + '"] [data-api-field="name"]');
+  if (!input) return;
+  try {
+    input.focus();
+  } catch (err) {
+    /* 忽略 */
+  }
+}
+
+function onApiSectionClick(event) {
+  const target = event.target;
+  if (!target || typeof target.closest !== 'function') return;
+  const button = target.closest('[data-api-act]');
+  if (!button || button.disabled) return;
+  event.preventDefault();
+  const act = button.getAttribute('data-api-act') || '';
+  const platform = button.getAttribute('data-platform') || '';
+  const index = Number(button.getAttribute('data-index'));
+  syncApiDraftFromDom();
+  let focusRow = -1;
+  if (act === 'proxy-add') {
+    if (apiDraft.proxies.length >= API_MAX_PROXIES) return;
+    apiDraft.proxies.push({ id: '', name: '', type: 'relay', url: '', secret: '', secretSet: false, enabled: true });
+    focusRow = apiDraft.proxies.length - 1;
+  } else if (act === 'proxy-up') {
+    moveApiItem(apiDraft.proxies, index, index - 1);
+    focusRow = index - 1;
+  } else if (act === 'proxy-down') {
+    moveApiItem(apiDraft.proxies, index, index + 1);
+    focusRow = index + 1;
+  } else if (act === 'proxy-remove') {
+    removeApiProxy(index);
+  } else if (act === 'route-add') {
+    const select = $('#apiRouteAdd' + apiPlatformSuffix(platform));
+    const id = select && !select.disabled ? String(select.value || '') : '';
+    const chain = apiDraft.routing[platform] || [];
+    if (id && chain.indexOf(id) === -1 && chain.length < API_MAX_ROUTE_NODES) chain.push(id);
+  } else if (act === 'route-up') {
+    moveApiItem(apiDraft.routing[platform], index, index - 1);
+  } else if (act === 'route-down') {
+    moveApiItem(apiDraft.routing[platform], index, index + 1);
+  } else if (act === 'route-remove') {
+    const chain = apiDraft.routing[platform] || [];
+    chain.splice(index, 1);
+  }
+  renderApiSection();
+  if (focusRow >= 0) focusApiRow(focusRow);
+}
+
+function apiPlatformSuffix(key) {
+  let suffix = '';
+  API_PLATFORMS.forEach(function (platform) {
+    if (platform.key === key) suffix = platform.suffix;
+  });
+  return suffix;
+}
+
+function onApiSectionInput() {
+  syncApiDraftFromDom();
+}
+
+function onApiSectionChange(event) {
+  const target = event.target;
+  const field = target && typeof target.getAttribute === 'function' ? target.getAttribute('data-api-field') : '';
+  syncApiDraftFromDom();
+  // 类型决定地址是否可编辑、启用影响路由列表的提示文案：这两项变化后重绘区块。
+  if (field === 'type' || field === 'enabled') renderApiSection();
+}
+
+function fillApiSection(api) {
+  apiDraft = normalizeApiSettings(api);
+  hideNotice($('#apiError'));
+  renderApiSection();
+}
+
+function collectApiPayload() {
+  syncApiDraftFromDom();
+  const proxies = apiDraft.proxies.map(function (node) {
+    const type = node.type === 'direct' ? 'direct' : 'relay';
+    const secret = String(node.secret || '');
+    return {
+      id: node.id || '',
+      name: String(node.name || '').trim(),
+      type: type,
+      url: type === 'direct' ? '' : String(node.url || '').trim(),
+      secret: secret,
+      keepSecret: !secret && node.secretSet === true,
+      enabled: node.enabled !== false
+    };
+  });
+  const routing = {};
+  API_PLATFORMS.forEach(function (platform) {
+    routing[platform.key] = (apiDraft.routing[platform.key] || []).slice();
+  });
+  return { proxies: proxies, routing: routing };
+}
+
+/** 客户端预检（服务端仍会完整校验）；返回第一条错误文案，空串表示通过。 */
+function validateApiDraft() {
+  syncApiDraftFromDom();
+  if (apiDraft.proxies.length > API_MAX_PROXIES) return 'API 代理节点最多 ' + API_MAX_PROXIES + ' 个。';
+  for (let i = 0; i < apiDraft.proxies.length; i += 1) {
+    const node = apiDraft.proxies[i];
+    const position = i + 1;
+    const name = String(node.name || '').trim();
+    if (!name) return '第 ' + position + ' 个 API 代理节点缺少名称。';
+    if (name.length > API_MAX_NAME) return '第 ' + position + ' 个 API 代理节点名称不能超过 ' + API_MAX_NAME + ' 个字符。';
+    if (node.type !== 'direct') {
+      const url = String(node.url || '').trim();
+      if (!url) return '第 ' + position + ' 个 API 代理（中转）节点缺少访问地址。';
+      if (url.length > API_MAX_URL) return '第 ' + position + ' 个 API 代理地址不能超过 ' + API_MAX_URL + ' 个字符。';
+      if (!/^https?:\/\//i.test(url)) return '第 ' + position + ' 个 API 代理地址只支持 http(s)。';
+    }
+    if (String(node.secret || '').length > API_MAX_SECRET) {
+      return '第 ' + position + ' 个 API 代理节点密钥不能超过 ' + API_MAX_SECRET + ' 个字符。';
+    }
+  }
+  const ids = {};
+  apiDraft.proxies.forEach(function (node) { if (node.id) ids[node.id] = true; });
+  for (let i = 0; i < API_PLATFORMS.length; i += 1) {
+    const platform = API_PLATFORMS[i];
+    const chain = apiDraft.routing[platform.key] || [];
+    if (chain.length > API_MAX_ROUTE_NODES) return platform.label + '路由最多 ' + API_MAX_ROUTE_NODES + ' 个节点。';
+    for (let j = 0; j < chain.length; j += 1) {
+      if (!ids[chain[j]]) return platform.label + '路由引用了不存在的节点：' + chain[j] + '。';
+    }
+  }
+  return '';
+}
+
 function normalizeSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const ne = d.netease && typeof d.netease === 'object' ? d.netease : {};
@@ -2981,9 +3291,9 @@ function normalizeSettings(data) {
       enabled: bl.enabled !== false,
       defaultQn: Number.isInteger(qn) && qn > 0 ? qn : 80,
       biliDirect: bl.biliDirect === true,
-      unwatermark: bl.unwatermark !== false,
-      homeNode: { enabled: !bl.homeNode || bl.homeNode.enabled !== false }
+      unwatermark: bl.unwatermark !== false
     },
+    api: normalizeApiSettings(d.api),
     announcement: {
       title: typeof an.title === 'string' ? an.title : '',
       content: typeof an.content === 'string' ? an.content : '',
@@ -3029,11 +3339,10 @@ function fillSettingsForm(settings) {
       BILI_QN_LABEL[settings.bilibili.defaultQn] || ('qn ' + settings.bilibili.defaultQn));
   }
   const blDirect = form.querySelector('[name="bilibiliDirect"]');
-  const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
   if (blDirect) blDirect.checked = settings.bilibili.biliDirect === true;
-  if (blHomeNode) blHomeNode.checked = !settings.bilibili.homeNode || settings.bilibili.homeNode.enabled !== false;
   const blUnwatermark = form.querySelector('[name="bilibiliUnwatermark"]');
   if (blUnwatermark) blUnwatermark.checked = settings.bilibili.unwatermark !== false;
+  fillApiSection(settings.api);
 }
 
 async function loadSettings() {
@@ -3111,17 +3420,22 @@ async function onSettingsSubmit(event) {
     if (blQn) blQn.focus();
     return;
   }
+  const apiNotice = $('#apiError');
+  const apiError = validateApiDraft();
+  if (apiError) {
+    showNotice(apiNotice, apiError, '出错');
+    return;
+  }
+  hideNotice(apiNotice);
   if (button.getAttribute('aria-busy') === 'true') return;
   button.setAttribute('aria-busy', 'true');
   const blDirect = form.querySelector('[name="bilibiliDirect"]');
-  const blHomeNode = form.querySelector('[name="bilibiliHomeNode"]');
   const blUnwatermark = form.querySelector('[name="bilibiliUnwatermark"]');
   const bilibiliSettings = {
     enabled: !!(blEnabled && blEnabled.checked),
     defaultQn: qn,
     biliDirect: !!(blDirect && blDirect.checked),
-    unwatermark: blUnwatermark ? !!blUnwatermark.checked : true,
-    homeNode: { enabled: !!(blHomeNode && blHomeNode.checked) }
+    unwatermark: blUnwatermark ? !!blUnwatermark.checked : true
   };
   let done = false;
   try {
@@ -3129,7 +3443,8 @@ async function onSettingsSubmit(event) {
       method: 'POST',
       body: {
         netease: { enabled: !!(neEnabled && neEnabled.checked), defaultLevel: level, direct: !!(neDirect && neDirect.checked) },
-        bilibili: bilibiliSettings
+        bilibili: bilibiliSettings,
+        api: collectApiPayload()
       }
     });
     state.settings = normalizeSettings(data);
@@ -3296,6 +3611,12 @@ function bindEvents() {
 
   const settingsForm = $('#settingsForm');
   if (settingsForm) settingsForm.addEventListener('submit', onSettingsSubmit);
+  const apiFieldset = $('#apiFieldset');
+  if (apiFieldset) {
+    apiFieldset.addEventListener('click', onApiSectionClick);
+    apiFieldset.addEventListener('input', onApiSectionInput);
+    apiFieldset.addEventListener('change', onApiSectionChange);
+  }
   const settingsReset = $('#settingsReset');
   if (settingsReset) settingsReset.addEventListener('click', onSettingsReset);
   const settingsRetry = $('#settingsRetry');

@@ -28,6 +28,27 @@
   <link rel="stylesheet" href="/assets/admin.css?v=3">
   <link rel="stylesheet" href="/assets/theme-controls.css">
   <script src="/assets/endfield/variant.js"></script>
+  <style>
+    /* API 代理（中转）与平台路由：admin.css 不在本次改动范围，样式就近维护在本页。 */
+    .api-proxy-table { min-width: 44rem; }
+    .api-proxy-table th { white-space: nowrap; }
+    .api-proxy-table td { padding: 0.4rem 0.45rem; vertical-align: middle; }
+    .api-proxy-table td.api-col-name { min-width: 9rem; }
+    .api-proxy-table td.api-col-url { min-width: 13rem; }
+    .api-proxy-table td.api-col-secret { min-width: 8rem; }
+    .api-proxy-table td.api-col-enabled { text-align: center; }
+    .api-proxy-acts { display: flex; gap: 0.25rem; white-space: nowrap; }
+    .api-proxy-acts .ef-btn { min-width: 2rem; padding: 0.2rem 0.45rem; justify-content: center; }
+    .api-hint { color: var(--ef-ink-2); font-size: 0.78rem; }
+    .api-routing { display: grid; gap: 0.9rem; margin-top: 0.6rem; }
+    .api-route-list { list-style: none; margin: 0; padding: 0; }
+    .api-route-list .ef-setting { padding: 0.5rem 0; }
+    .api-route-list .ef-setting > span { min-width: 0; }
+    .api-route-empty { color: var(--ef-ink-2); font-size: 0.8rem; padding: 0.35rem 0; margin: 0; }
+    .api-route-add { align-items: center; margin-top: 0.4rem; }
+    .ef-form .api-route-add select { flex: 0 1 18rem; width: 18rem; min-width: 8rem; max-width: 100%; }
+    .api-proxy-note { margin: 0.35rem 0 0; color: var(--ef-ink-2); font-size: 0.78rem; line-height: 1.6; }
+  </style>
 </head>
 <body class="ef ef-contours">
   <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -397,13 +418,45 @@
                   <input type="checkbox" name="bilibiliDirect" aria-label="允许 B 站 302 直连">
                 </label>
                 <label class="ef-setting sett-check">
-                  <span><b>备用内网解析节点回退</b><small>可选高级功能，需另行配置自建内网节点与访问凭据后生效。未配置时完全不启用；开启后仅在主解析服务不可用时尝试调用自建备用节点。</small></span>
-                  <input type="checkbox" name="bilibiliHomeNode" aria-label="启用备用内网解析节点回退">
-                </label>
-                <label class="ef-setting sett-check">
                   <span><b>去水印解析（TV 源）入口</b><small>默认开启。开启后工作台清晰度区会显示「去水印解析」按钮，改用 B 站 TV 端接口取流（不带水印，最高 1080P；仅支持非番剧、只返回 DASH，页内播放与 MP4 不可用）。关闭后隐藏该入口；已发出的 TV 直链在 /api/dl 会回落 /api/proxy。</small></span>
                   <input type="checkbox" name="bilibiliUnwatermark" aria-label="启用去水印解析（TV 源）入口">
                 </label>
+              </fieldset>
+              <fieldset class="sett-block" id="apiFieldset" disabled>
+                <legend class="ef-pair"><span class="ef-eyebrow slash">API Proxies</span><span>API 代理（中转）与平台路由</span></legend>
+                <p class="sett-note">每个平台按「平台路由」里的顺序依次尝试节点：传输失败自动换下一个；B 站风控（412 / -352 等）只换下一个中转节点，不会落到直连。节点地址与密钥只保存在 Worker 的 KV 里，密钥不会回显。新添加的节点保存后由服务端生成节点 ID，之后才能加入平台路由。</p>
+                <div class="ef-table-wrap api-proxy-wrap">
+                  <table class="ef-table api-proxy-table">
+                    <thead>
+                      <tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">地址</th><th scope="col">密钥</th><th scope="col">启用</th><th scope="col">操作</th></tr>
+                    </thead>
+                    <tbody id="apiProxyRows"></tbody>
+                  </table>
+                </div>
+                <p class="ef-actions">
+                  <button class="ef-btn small" type="button" id="apiProxyAdd" data-api-act="proxy-add">添加节点</button>
+                  <small class="api-hint" id="apiProxyCount"></small>
+                </p>
+                <div class="api-routing" id="apiRouting">
+                  <div class="api-route" data-platform="bilibili">
+                    <p class="ef-field"><b>平台路由 · B 站（bilibili）</b></p>
+                    <ul class="api-route-list" id="apiRouteBilibili" aria-live="polite"></ul>
+                    <p class="ef-actions api-route-add">
+                      <select id="apiRouteAddBilibili" aria-label="选择要加入 B 站路由的节点"></select>
+                      <button class="ef-btn small" type="button" data-api-act="route-add" data-platform="bilibili">加入路由</button>
+                    </p>
+                  </div>
+                  <div class="api-route" data-platform="netease">
+                    <p class="ef-field"><b>平台路由 · 网易云（netease）</b></p>
+                    <ul class="api-route-list" id="apiRouteNetease" aria-live="polite"></ul>
+                    <p class="ef-actions api-route-add">
+                      <select id="apiRouteAddNetease" aria-label="选择要加入网易云路由的节点"></select>
+                      <button class="ef-btn small" type="button" data-api-act="route-add" data-platform="netease">加入路由</button>
+                    </p>
+                  </div>
+                </div>
+                <p class="api-proxy-note">直连（direct）节点走主 Worker 出口，不需要地址；中转（relay）节点必须填 http(s) 地址；密钥留空表示沿用已保存的密钥。</p>
+                <p class="ef-notice" id="apiError" data-flag="出错" role="alert" hidden></p>
               </fieldset>
               <p class="ef-notice" id="settingsError" data-flag="出错" role="alert" hidden></p>
               <p class="ef-actions">

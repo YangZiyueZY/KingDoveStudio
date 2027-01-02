@@ -7,5 +7,11 @@ dist/
 .local-runner/
 edgeone/bili-relay/.edgeone/
 
+# 环境密钥文件（含 relay 侧 edgeone/bili-relay/.env）一律不进库；只保留示例文件
+.env
+.env.*
+!.env.example
+!.env.*.example
+
 # 本机长期记忆（开发踩坑与 Agent 注意事项），只留本机，不提交不推送
 .agent-memory/

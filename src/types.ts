@@ -64,6 +64,28 @@ export interface Announcement {
   updatedAt: number;
 }
 
+/** API 代理节点所属平台（后续新增平台只加这里 + routing 的 key）。 */
+export type ApiPlatform = 'bilibili' | 'netease';
+
+/** 节点类型：relay = 外部中转（EdgeOne 等）；direct = 主 Worker 出口直连。 */
+export type ApiNodeType = 'relay' | 'direct';
+
+/** 一个 API 代理节点（后台维护，存 KV 设置；密钥 GET 时脱敏）。 */
+export interface ApiProxyNode {
+  id: string;
+  name: string;
+  type: ApiNodeType;
+  url: string;
+  secret: string;
+  enabled: boolean;
+}
+
+/** API 节点链设置：proxies = 节点表；routing = 每平台有序节点 id 链。 */
+export interface ApiSettings {
+  proxies: ApiProxyNode[];
+  routing: Partial<Record<ApiPlatform, string[]>> & Record<string, string[]>;
+}
+
 export interface Settings {
   site: { title: string };
   netease: { enabled: boolean; defaultLevel: NeteaseLevel; direct: boolean };
@@ -74,17 +96,24 @@ export interface Settings {
     biliDirect?: boolean;
     /** 去水印解析（TV 通道）开关：默认 true，关闭后前端隐藏入口且 /api/dl 回退代理。 */
     unwatermark?: boolean;
-    /** 家中回退节点开关：默认 true，但只有配置了 HOME_TUNNEL_URL/SECRET 才实际生效。 */
-    homeNode?: { enabled?: boolean };
   };
   announcement: Announcement;
+  /** API 代理链（节点 + 平台路由）；B 站默认只走 EdgeOne 中转，网易云默认直连。 */
+  api: ApiSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   site: { title: 'KingDove Studio' },
   netease: { enabled: true, defaultLevel: 'lossless', direct: false },
-  bilibili: { enabled: true, defaultQn: 80, biliDirect: false, unwatermark: true, homeNode: { enabled: true } },
+  bilibili: { enabled: true, defaultQn: 80, biliDirect: false, unwatermark: true },
   announcement: { title: '', content: '', active: false, updatedAt: 0 },
+  api: {
+    proxies: [
+      { id: 'edgeone', name: 'EdgeOne 海外中转', type: 'relay', url: '', secret: '', enabled: true },
+      { id: 'direct', name: 'Cloudflare 直连（主 Worker 出口）', type: 'direct', url: '', secret: '', enabled: true },
+    ],
+    routing: { bilibili: ['edgeone'], netease: ['direct'] },
+  },
 };
 
 export interface ApiOk<T> { ok: true; data: T }

@@ -4,7 +4,8 @@ import { HttpError, sleep, str } from '../lib/http';
 import { md5Hex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
 import { applySetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
-import { biliFetch, isRelayInfraFailure, relayFinalUrl } from '../lib/bili-relay';
+import { apiFetch, apiNodes, isRelayInfraFailure, relayFinalUrl } from '../lib/api-relay';
+import type { ApiFetchOptions, ApiNode } from '../lib/api-relay';
 import { renderQrSvg } from '../lib/qr';
 import {
   TV_HOST,
@@ -51,6 +52,16 @@ const VIP_LABELS: Record<number, string> = { 0: '普通账号', 1: '大会员', 
 
 const WBI_TTL_MS = 30 * 60 * 1000;
 const BUVID_TTL_MS = 10 * 60 * 1000;
+// KV 短缓存 key（跨 isolate 共享）：wbi 密钥 / buvid / 搜索 / 解析结果。
+const WBI_CACHE_KV_KEY = 'cache:bili:wbi';
+const BUVID_CACHE_KV_KEY = 'cache:bili:buvid';
+const SEARCH_CACHE_PREFIX = 'cache:bili:search:';
+const RESOLVE_CACHE_PREFIX = 'cache:bili:resolve:';
+const BILI_CACHE_TTL_SECONDS = 30 * 60;
+const SEARCH_CACHE_TTL_SECONDS = 90;
+const RESOLVE_CACHE_TTL_SECONDS = 60;
+// 风控类业务码：只换下一个 relay 节点重试，绝不落 direct。
+const RISK_BILI_CODES = new Set([-352, -10403, -688, -689, -509]);
 const QR_KV_PREFIX = 'qr:bili:';
 const QR_TTL_SECONDS = 300;
 const QR_TTL_MS = QR_TTL_SECONDS * 1000;
@@ -84,10 +95,15 @@ interface FetchOptions {
   /** 仅 TV 扫码登录的 POST 需要；缺省 GET。 */
   method?: 'GET' | 'POST';
   body?: string;
+  /** 已解析的节点链（同一次请求内复用，避免重复读 KV 设置）。 */
+  nodes?: ApiNode[];
+  /** 从节点链第几个节点开始（业务风控换节点时用）。 */
+  startIndex?: number;
 }
 
 export type BiliErrorKind = 'region' | 'risk' | 'auth' | 'infra' | 'bad_param' | 'biz';
-export type BiliResolveNode = 'edgeone' | 'worker-direct' | 'home';
+/** 本次响应的节点标识：x-api-node 的值（relay 节点 id / direct / direct-fallback）。 */
+export type BiliResolveNode = string;
 
 export interface BiliPlayinfoParams {
   bvid?: string;
@@ -181,6 +197,35 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '');
 }
 
+// ===== KV 短缓存（读/写失败都不影响主流程） ===== //
+
+async function kvGetJson<T>(env: Env, key: string): Promise<T | null> {
+  try {
+    if (!env.KV || typeof env.KV.get !== 'function') return null;
+    const raw = await env.KV.get(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function kvPutJson(env: Env, key: string, value: unknown, ttlSeconds: number): Promise<void> {
+  try {
+    if (!env.KV || typeof env.KV.put !== 'function') return;
+    await env.KV.put(key, JSON.stringify(value), { expirationTtl: ttlSeconds });
+  } catch {
+    // KV 写失败不影响主流程
+  }
+}
+
+/** 登录态指纹：有 SESSDATA 用其哈希（区分账号），游客统一 guest；缓存 key 必须带上它。 */
+function loginCacheKey(cookie: string): string {
+  const map = parseCookieString(cookie || '');
+  const sess = str(map.SESSDATA);
+  return sess ? 'u:' + md5Hex(sess).slice(0, 12) : 'guest';
+}
+
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
 };
@@ -246,10 +291,20 @@ let buvidCache: { b3: string; b4: string; at: number } | null = null;
 let wbiCache: { img: string; sub: string; at: number } | null = null;
 
 async function getBuvid(env: Env): Promise<{ b3: string; b4: string }> {
-  if (buvidCache && Date.now() - buvidCache.at < BUVID_TTL_MS) return buvidCache;
+  // KV 优先（跨 isolate 共享，30 分钟）；KV 为空或不可用时用模块缓存兜底。
+  const stored = await kvGetJson<{ b3?: string; b4?: string }>(env, BUVID_CACHE_KV_KEY);
+  if (stored && str(stored.b3)) {
+    const hit = { b3: str(stored.b3), b4: str(stored.b4) };
+    buvidCache = { ...hit, at: Date.now() };
+    return hit;
+  }
+  if (buvidCache && Date.now() - buvidCache.at < BUVID_TTL_MS) {
+    return { b3: buvidCache.b3, b4: buvidCache.b4 };
+  }
   try {
-    const res = await biliFetch(
+    const res = await apiFetch(
       env,
+      'bilibili',
       API_SPI,
       {
         method: 'GET',
@@ -268,6 +323,7 @@ async function getBuvid(env: Env): Promise<{ b3: string; b4: string }> {
     const fresh = { b3: str(data.b_3), b4: str(data.b_4) };
     if (fresh.b3) {
       buvidCache = { ...fresh, at: Date.now() };
+      await kvPutJson(env, BUVID_CACHE_KV_KEY, fresh, BILI_CACHE_TTL_SECONDS);
       return buvidCache;
     }
     return fresh;
@@ -387,7 +443,7 @@ export class BiliUpstreamError extends HttpError {
     this.kind = options.kind || cls.kind;
     this.httpStatus = options.httpStatus || 200;
     this.retryable = options.retryable !== undefined ? options.retryable : cls.retryable;
-    this.node = options.node || 'edgeone';
+    this.node = options.node || 'direct';
   }
 }
 
@@ -397,7 +453,7 @@ export function isBiliStructuredError(error: unknown): error is BiliUpstreamErro
 }
 
 /** 网络异常/超时或 relay infra 失败统一包装为 infra 错误。 */
-export function makeBiliInfraError(error: unknown, node: BiliResolveNode = 'edgeone'): BiliUpstreamError {
+export function makeBiliInfraError(error: unknown, node: BiliResolveNode = 'direct'): BiliUpstreamError {
   const rawMsg = errorMessage(error);
   const isTimeout = /abort|timeout|timed out/i.test(rawMsg) || (error instanceof Error && error.name === 'AbortError');
   return new BiliUpstreamError(-1, isTimeout ? 'B 站上游请求超时，请稍后重试' : ('网络请求失败：' + rawMsg.slice(0, 100)), {
@@ -411,26 +467,70 @@ export function makeBiliInfraError(error: unknown, node: BiliResolveNode = 'edge
 }
 
 function responseNode(res: Response): BiliResolveNode {
-  return res.headers.get('x-bili-relay') === 'edgeone' ? 'edgeone' : 'worker-direct';
+  // apiFetch 给每个响应打了实际命中的节点（relay 节点 id / direct / direct-fallback）。
+  return res.headers.get('x-api-node') || 'direct';
 }
 
-/** 最多 2 次尝试（单次默认 5000ms，间隔 300ms）；只对网络异常/超时与 5xx 重试，412 直接抛风控错误。 */
+/** 指数退避 + 抖动：第 n 次重试 300ms·2ⁿ，再加 0–250ms 随机抖动（300ms → 600ms）。 */
+function backoffDelay(attempt: number): number {
+  const base = 300 * Math.pow(2, Math.max(0, attempt));
+  return base + Math.floor(Math.random() * 250);
+}
+
+/** 节点链里从 nodeId 之后找下一个 relay 节点（风控只换 relay，绝不落 direct）；没有则 -1。 */
+function nextRelayAfterNode(nodes: ApiNode[], nodeId: string): number {
+  if (!nodeId) return -1;
+  const index = nodes.findIndex((node) => node.id === nodeId);
+  if (index < 0) return -1;
+  for (let i = index + 1; i < nodes.length; i += 1) {
+    if (nodes[i].type === 'relay') return i;
+  }
+  return -1;
+}
+
+/**
+ * 请求 B 站上游原始响应（节点链交给 apiFetch）：
+ * - relay 节点 infra 失败 → apiFetch 换下一个节点；全链 infra 失败 → 直连兜底一次；
+ * - HTTP 412 风控 → 换下一个【relay】节点重试（绝不落 direct），没有下一个则抛风控错误；
+ * - 网络异常 / 5xx → 内层最多 2 次尝试（指数退避 + 抖动）。
+ */
 async function biliRawResponse(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? 5000;
   const maxAttempts = options.retry === false ? 1 : 2;
   const method = options.method === 'POST' ? 'POST' : 'GET';
   const body = method === 'POST' ? (options.body ?? '') : undefined;
-  // relay 侧的 POST 支持（x-bili-method / x-bili-body / 签名 v2）由 biliFetch 的 options 驱动；
-  // 直连时 RequestInit 里的 method/body 直接生效，两条路都能走通。GET 时两者都不传，行为不变。
-  const relayOptions = method === 'POST' ? { method: 'POST' as const, body: body ?? '' } : undefined;
+  const nodeList = options.nodes ?? await apiNodes(env, 'bilibili');
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
+
+  retry: for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    let index = options.startIndex ?? 0;
+    // 节点轮次：只在 412 风控时换下一个 relay 节点（最多 len+1 轮，索引严格递增）。
+    for (let round = 0; round <= nodeList.length; round += 1) {
       const init: RequestInit = { method, headers, redirect: 'follow' };
       if (body !== undefined) init.body = body;
-      const res = await biliFetch(env, url, init, timeoutMs, relayOptions);
+      // relay 侧的 POST 支持（x-bili-method / x-bili-body / 签名 v2）由 apiFetch 的 options 驱动；
+      // 直连时 RequestInit 里的 method/body 直接生效，两条路都能走通。GET 时两者都不传，行为不变。
+      const fetchOptions: ApiFetchOptions = method === 'POST'
+        ? { method: 'POST', body: body ?? '', startIndex: index }
+        : { startIndex: index };
+      let res: Response;
+      try {
+        res = await apiFetch(env, 'bilibili', url, init, timeoutMs, fetchOptions);
+      } catch (error) {
+        lastError = error;
+        if (attempt < maxAttempts - 1) {
+          await sleep(backoffDelay(attempt));
+          continue retry;
+        }
+        break retry;
+      }
       if (res.status === 412) {
         if (res.body) await res.body.cancel().catch(() => undefined);
+        const nextIndex = nextRelayAfterNode(nodeList, responseNode(res));
+        if (nextIndex >= 0) {
+          index = nextIndex;
+          continue;
+        }
         throw new BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', {
           kind: 'risk',
           code: 'bilibili_risk',
@@ -443,18 +543,18 @@ async function biliRawResponse(env: Env, url: string, headers: Headers, options:
         const status = res.status;
         if (isRelayInfraFailure(res)) {
           if (res.body) await res.body.cancel().catch(() => undefined);
+          lastError = new Error(`relay HTTP ${status}`);
           if (attempt < maxAttempts - 1) {
-            lastError = new Error(`relay HTTP ${status}`);
-            await sleep(300);
-            continue;
+            await sleep(backoffDelay(attempt));
+            continue retry;
           }
-          throw makeBiliInfraError(new Error(`relay HTTP ${status}`), 'edgeone');
+          throw makeBiliInfraError(lastError, responseNode(res));
         }
         const text = await res.text().catch(() => '');
         if (status >= 500 && attempt < maxAttempts - 1) {
           lastError = new Error(`HTTP ${status}`);
-          await sleep(300);
-          continue;
+          await sleep(backoffDelay(attempt));
+          continue retry;
         }
         const suffix = text ? '：' + cleanText(text).slice(0, 80) : '';
         const cls = classifyBiliError(0, status, text);
@@ -467,21 +567,34 @@ async function biliRawResponse(env: Env, url: string, headers: Headers, options:
         });
       }
       return res;
-    } catch (error) {
-      if (error instanceof HttpError) throw error;
-      lastError = error;
-      if (attempt < maxAttempts - 1) {
-        await sleep(300);
-        continue;
-      }
     }
   }
   throw makeBiliInfraError(lastError);
 }
 
+/** 读 JSON 并判断业务码：命中风控码（-352/-10403/-688/-689/-509）时换下一个 relay 节点重试。 */
 async function fetchJsonWithHeaders(env: Env, url: string, headers: Headers, options: FetchOptions = {}): Promise<Record<string, any>> {
-  const res = await biliRawResponse(env, url, headers, options);
-  return readJsonPayload(res);
+  const nodeList = options.nodes ?? await apiNodes(env, 'bilibili');
+  let startIndex = options.startIndex ?? 0;
+  for (let round = 0; round <= nodeList.length; round += 1) {
+    const res = await biliRawResponse(env, url, headers, { ...options, nodes: nodeList, startIndex });
+    const payload = await readJsonPayload(res);
+    const code = toNumber(payload.code, 0);
+    if (!RISK_BILI_CODES.has(code)) return payload;
+    // 业务码风控：只换下一个 relay 节点重试（不落 direct）；没有下一个节点则按原样抛业务错误。
+    const nextIndex = nextRelayAfterNode(nodeList, responseNode(res));
+    if (nextIndex < 0) {
+      const message = cleanText(payload.message ?? payload.msg ?? '') || `B 站接口返回错误（${code}）`;
+      throw new BiliUpstreamError(code, message);
+    }
+    startIndex = nextIndex;
+  }
+  throw new BiliUpstreamError(-352, '请求被 B 站风控拦截，请稍后重试', {
+    kind: 'risk',
+    code: 'bilibili_risk',
+    httpStatus: 412,
+    retryable: false,
+  });
 }
 
 const fetchBiliRaw = (ctx: BiliCtx, url: string, options: FetchOptions = {}): Promise<Record<string, any>> =>
@@ -524,6 +637,13 @@ async function fetchJson(
 // ===== WBI 签名 ===== //
 
 async function getWbiKeys(ctx: BiliCtx): Promise<{ img: string; sub: string }> {
+  // KV 优先（跨 isolate 共享，30 分钟）；KV 为空或不可用时用模块缓存兜底。
+  const stored = await kvGetJson<{ img?: string; sub?: string }>(ctx.env, WBI_CACHE_KV_KEY);
+  if (stored && str(stored.img) && str(stored.sub)) {
+    const hit = { img: str(stored.img), sub: str(stored.sub) };
+    wbiCache = { ...hit, at: Date.now() };
+    return hit;
+  }
   if (wbiCache && Date.now() - wbiCache.at < WBI_TTL_MS) return { img: wbiCache.img, sub: wbiCache.sub };
   // nav 在未登录时返回 code=-101，但 data.wbi_img 仍然可用，所以这里不做 ensureOk。
   const payload = await fetchBiliRaw(ctx, API_NAV, {});
@@ -542,6 +662,7 @@ async function getWbiKeys(ctx: BiliCtx): Promise<{ img: string; sub: string }> {
     });
   }
   wbiCache = { img, sub, at: Date.now() };
+  await kvPutJson(ctx.env, WBI_CACHE_KV_KEY, { img, sub }, BILI_CACHE_TTL_SECONDS);
   return { img, sub };
 }
 
@@ -993,11 +1114,17 @@ async function searchInternal(ctx: BiliCtx, params: BiliSearchParams): Promise<R
   const searchType = str(params.type) || 'video';
   const apiType = SEARCH_TYPE_MAP[searchType] || 'video';
   const page = Math.max(1, Math.trunc(toNumber(params.page, 1)) || 1);
+  const order = str(params.order);
+  const duration = str(params.duration);
+  // 短缓存（90s）：key 含 关键词 / 页 / type / order / duration + 登录态。
+  const cacheKey = SEARCH_CACHE_PREFIX + md5Hex(JSON.stringify([keyword, searchType, page, order, duration, loginCacheKey(ctx.cookie)]));
+  const cached = await kvGetJson<Record<string, any>>(ctx.env, cacheKey);
+  if (cached) return cached;
   const query: Record<string, unknown> = { search_type: apiType, keyword, page };
   if (apiType === 'video') {
     query.page_size = 30;
-    if (params.order) query.order = str(params.order);
-    if (params.duration) query.duration = str(params.duration);
+    if (order) query.order = order;
+    if (duration) query.duration = duration;
   }
 
   const payload = await fetchWbiJson(ctx, API_SEARCH, query);
@@ -1058,12 +1185,14 @@ async function searchInternal(ctx: BiliCtx, params: BiliSearchParams): Promise<R
     });
   }
 
-  return {
+  const result = {
     page: toNumber(data.page, page) || page,
     pages: toNumber(data.numPages, 0),
     total: toNumber(data.numResults, 0) || items.length,
     items,
   };
+  await kvPutJson(ctx.env, cacheKey, result, SEARCH_CACHE_TTL_SECONDS);
+  return result;
 }
 
 // ===== 合集 / 系列 / 收藏夹 / UP 投稿 ===== //
@@ -1264,10 +1393,21 @@ function readQrSession(raw: string | null): QrSession | null {
 
 /** 解析 BV/av/短链/ep/ss/合集/收藏夹，返回归一化详情（kind: video|bangumi|season|fav）。 */
 export async function biliResolve(env: Env, cookie: string, source: string): Promise<any> {
-  void env;
   const raw = str(source);
   if (!raw) throw new HttpError('请输入视频链接或 BV 号', 400, 'bad_source');
+  // 短缓存（60s）：key 含 source + 登录态；命中直接返回归一化结果（不打上游）。
+  const cacheKey = RESOLVE_CACHE_PREFIX + md5Hex(raw + '|' + loginCacheKey(cookie));
+  const cached = await kvGetJson<any>(env, cacheKey);
+  if (cached) return cached;
   const ctx = await makeCtx(env, cookie);
+  const result = await resolveInternal(ctx, raw);
+  await kvPutJson(env, cacheKey, result, RESOLVE_CACHE_TTL_SECONDS);
+  return result;
+}
+
+/** biliResolve 的实际解析逻辑（缓存未命中时执行）。 */
+async function resolveInternal(ctx: BiliCtx, raw: string): Promise<any> {
+  const env = ctx.env;
   let text = raw;
 
   const shortPattern = /(?:https?:\/\/)?(?:b23\.tv|bili2233\.cn)\/[^\s"'<>]+/i;
@@ -1275,8 +1415,9 @@ export async function biliResolve(env: Env, cookie: string, source: string): Pro
     const matched = text.match(shortPattern)?.[0] || text;
     const target = /^https?:\/\//i.test(matched) ? matched : 'https://' + matched.replace(/^\/+/, '');
     try {
-      const res = await biliFetch(
+      const res = await apiFetch(
         env,
+        'bilibili',
         target,
         {
           method: 'GET',

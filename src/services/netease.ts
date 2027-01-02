@@ -1,8 +1,9 @@
 import type { Env } from '../env';
 import { HttpError, sleep, str } from '../lib/http';
-import { aesEcbEncrypt, md5Bytes, md5Hex, toHex } from '../lib/crypto';
+import { aesEcbEncrypt, md5Bytes, md5Hex, randomToken, sha256Hex, toHex } from '../lib/crypto';
 import { cookieString, parseCookieString } from '../lib/cookie';
-import { fetchUpstream, getSetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
+import { getSetCookies, readJsonResponse, UA_PC } from '../lib/upstream';
+import { apiFetch } from '../lib/api-relay';
 
 /** 网易云单曲（统一归一化结构，前端与管理后台共用）。 */
 export interface NeteaseSong {
@@ -109,10 +110,21 @@ const EAPI_ORIGIN = 'https://interface3.music.163.com';
 const EAPI_AES_KEY = 'e82ckenh8dichen8';
 const EAPI_SEPARATOR = '-36cd479b6b5-';
 const NETEASE_REFERER = 'https://music.163.com/';
-// 网易云风控码：-460 网络环境存在风险、-352 风控拦截、-509 限流。都是瞬时的，退避后重试通常能恢复。
-const NETEASE_RISK_CODES = new Set([-460, -352, -509]);
-// 每次重试前等待的毫秒数（最多重试 2 次）。
-const NETEASE_RISK_RETRY_DELAYS = [400, 900];
+// 网易云风控码：-460 网络环境存在风险、-352 风控拦截、-509 限流、405 出口风控拒绝（v6 P0 新增）。
+// 都是瞬时的，退避后重试通常能恢复。
+const NETEASE_RISK_CODES = new Set([-460, -352, -509, 405]);
+// 退避阶梯：1.5s（v6 P0 从 400/900 提高）；最多重试 1 次 → 数组长度固定为 1，只用到 1500ms。
+// （第二档 3000ms 仅作为口径留档：真要继续加档时补进数组即可。）
+const NETEASE_RISK_RETRY_DELAYS = [1500];
+// 上游有时直接回 HTTP 405（而不是 200 + {code:405}）：同样按风控处理，读 JSON 后走同一套退避。
+const NETEASE_RISK_HTTP_STATUS = 405;
+// 同出口自限速：同一 Worker isolate 内任意两次网易云上游请求至少间隔 1200ms。
+const NETEASE_MIN_REQUEST_GAP_MS = 1200;
+// KV 短缓存（P0，压风控）：搜索 90s / 播放地址 90s / 歌词 3 天。
+const CACHE_PREFIX = 'cache:ne:';
+const SEARCH_CACHE_TTL_SEC = 90;
+const URL_CACHE_TTL_SEC = 90;
+const LYRIC_CACHE_TTL_SEC = 3 * 24 * 60 * 60;
 const SEARCH_API = 'https://music.163.com/api/cloudsearch/pc';
 const PLAYLIST_API = 'https://music.163.com/api/v6/playlist/detail';
 const SONG_DETAIL_API = 'https://interface3.music.163.com/api/v3/song/detail';
@@ -129,8 +141,34 @@ const VERIFY_LEVEL = 'lossless';
 const SONG_DETAIL_BATCH = 100;
 const URL_BATCH = 100;
 
+// 设备指纹（v6 P1）：模块级随机固定值，同一 Worker isolate 内保持不变，模拟真实 PC 客户端。
+// 旧的 deviceId:'pyncm!' 是第三方库特征，已被网易云风控重点识别，这里彻底去掉。
+const DEVICE_OS = 'pc';
+const DEVICE_APPVER = '8.9.70';
+const DEVICE_OSVER = '10.0.19045';
+const DEVICE_CHANNEL = 'netease';
+const DEVICE_WEVNSM = '1.0.0';
+const DEVICE_ID = randomToken(8); // 16 位 hex
+const NMTID = randomToken(16); // 32 位 hex
+const NTES_NUID = randomToken(16); // 32 位 hex
+// _ntes_nnid 的兼容写法：nuid + 毫秒时间戳（两个值用逗号分隔）。
+const NTES_NNID = `${NTES_NUID},${Date.now()}`;
+const WNMCID = randomToken(8); // 16 位 hex 会话 id
+
 // 请求默认附带的客户端 Cookie 字段（账号 Cookie 缺失时补齐；账号自带的值优先）。
-const BASE_COOKIE: Record<string, string> = { os: 'pc', appver: '8.9.70', deviceId: 'pyncm!' };
+// 完整设备集：os / appver / osver / deviceId / NMTID / _ntes_nuid / _ntes_nnid / WNMCID / WEVNSM / channel。
+const BASE_COOKIE: Record<string, string> = {
+  os: DEVICE_OS,
+  appver: DEVICE_APPVER,
+  osver: DEVICE_OSVER,
+  deviceId: DEVICE_ID,
+  NMTID,
+  _ntes_nuid: NTES_NUID,
+  _ntes_nnid: NTES_NNID,
+  WNMCID,
+  WEVNSM: DEVICE_WEVNSM,
+  channel: DEVICE_CHANNEL,
+};
 const TEXT_ENCODER = new TextEncoder();
 
 // ===== 通用工具 ===== //
@@ -144,11 +182,12 @@ function uuidLikeRequestId(): string {
 
 /** eapi 请求里的 header 字段（字符串形式的 JSON）。 */
 function eapiHeader(): string {
+  // appver / osver / deviceId 必须与 BASE_COOKIE 完全一致，否则 eapi 指纹与 Cookie 对不上。
   return JSON.stringify({
-    os: 'pc',
-    appver: '',
-    osver: '',
-    deviceId: 'pyncm!',
+    os: DEVICE_OS,
+    appver: DEVICE_APPVER,
+    osver: DEVICE_OSVER,
+    deviceId: DEVICE_ID,
     requestId: uuidLikeRequestId(),
   });
 }
@@ -191,9 +230,70 @@ function isRiskLimited(data: unknown): boolean {
   return NETEASE_RISK_CODES.has(code);
 }
 
-async function requestJson<T = any>(label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<T> {
+// ===== 上游出口：出口自限速 + api-relay 接链 ===== //
+
+let neteaseNextSlotAt = 0;
+
+/**
+ * 排队领一个出口名额（P0 同出口自限速）：模块级保证任意两次网易云上游请求间隔 ≥1200ms。
+ * 命中 KV 短缓存时不发上游请求，也就不会走到这里；批量场景（歌单曲目 / 多首歌词）会按 1.2s 的节奏串行放行。
+ */
+async function waitUpstreamSlot(): Promise<void> {
+  const now = Date.now();
+  const slot = Math.max(now, neteaseNextSlotAt);
+  neteaseNextSlotAt = slot + NETEASE_MIN_REQUEST_GAP_MS;
+  // setTimeout 可能提前 1ms 触发，这里循环兜底，确保真正发请求时已过满 1200ms。
+  for (;;) {
+    const wait = slot - Date.now();
+    if (wait <= 0) break;
+    await sleep(wait);
+  }
+}
+
+/**
+ * 网易云上游统一出口（v6 接链）：apiFetch(env,'netease',url,init,timeoutMs)。
+ * 平台节点链为空或目标不在 relay 白名单时 apiFetch 自动直连，这里无需再判断有没有配中转节点。
+ */
+async function neteaseFetch(env: Env, url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  await waitUpstreamSlot();
+  return apiFetch(env, 'netease', url, init, timeoutMs);
+}
+
+// ===== KV 短缓存（P0：搜索 90s / 播放地址 90s / 歌词 3 天） ===== //
+
+async function kvGetJson<T>(env: Env, key: string): Promise<T | null> {
+  if (!env || !env.KV || typeof env.KV.get !== 'function') return null;
+  try {
+    const raw = await env.KV.get(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function kvPutJson(env: Env, key: string, value: unknown, ttlSec: number): Promise<void> {
+  if (!env || !env.KV || typeof env.KV.put !== 'function') return;
+  try {
+    await env.KV.put(key, JSON.stringify(value), { expirationTtl: ttlSec });
+  } catch {
+    // 缓存写失败不影响主流程
+  }
+}
+
+/** 登录态指纹：换账号 / 换 Cookie 后缓存自动失效，同时不把 Cookie 原文写进 KV key。 */
+async function loginTag(cookie: string): Promise<string> {
+  return (await sha256Hex(cookie || '')).slice(0, 12);
+}
+
+/** KV key 里的文本片段：去控制字符并截断（KV key 上限 512 字节）。 */
+function keyPart(text: string, max = 80): string {
+  return (text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+
+async function requestJson<T = any>(env: Env, label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
-    const data = await requestJsonOnce<T>(label, url, init, timeoutMs);
+    const data = await requestJsonOnce<T>(env, label, url, init, timeoutMs);
     if (isRiskLimited(data) && attempt < NETEASE_RISK_RETRY_DELAYS.length) {
       await sleep(NETEASE_RISK_RETRY_DELAYS[attempt]);
       continue;
@@ -202,14 +302,23 @@ async function requestJson<T = any>(label: string, url: string, init: RequestIni
   }
 }
 
-async function requestJsonOnce<T = any>(label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<T> {
+async function requestJsonOnce<T = any>(env: Env, label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<T> {
   let response: Response;
   try {
-    response = await fetchUpstream(url, init, timeoutMs);
+    response = await neteaseFetch(env, url, init, timeoutMs);
   } catch {
     throw new HttpError(`${label}失败：请求网易云超时或网络异常`, 502, 'netease_error');
   }
   if (!response.ok) {
+    // HTTP 405 也是风控拒绝：把 JSON 体读出来交给上层退避重试（错误文案与状态码语义保持不变）。
+    if (response.status === NETEASE_RISK_HTTP_STATUS) {
+      try {
+        const risky = await readJsonResponse<T>(response);
+        if (isRiskLimited(risky)) return risky;
+      } catch {
+        // 不是 JSON 就退回普通 HTTP 错误
+      }
+    }
     try {
       await response.body?.cancel();
     } catch {
@@ -225,8 +334,8 @@ async function requestJsonOnce<T = any>(label: string, url: string, init: Reques
 }
 
 /** 普通表单 POST（搜索 / 歌单 / 歌曲详情 / 歌词）。 */
-async function plainPost(label: string, url: string, form: Record<string, string>, cookie: string): Promise<any> {
-  return requestJson(label, url, {
+async function plainPost(env: Env, label: string, url: string, form: Record<string, string>, cookie: string): Promise<any> {
+  return requestJson(env, label, url, {
     method: 'POST',
     headers: baseHeaders(cookie, true),
     body: new URLSearchParams(form).toString(),
@@ -249,10 +358,10 @@ interface EapiResponse {
 }
 
 /** 发送 eapi 请求并返回解析后的 JSON 与响应头（响应头用于扫码登录取 MUSIC_U）。 */
-async function eapiCall(label: string, path: string, payload: unknown, cookie = ''): Promise<EapiResponse> {
+async function eapiCall(env: Env, label: string, path: string, payload: unknown, cookie = ''): Promise<EapiResponse> {
   const params = await encryptEapiParams(path, payload);
   for (let attempt = 0; ; attempt += 1) {
-    const response = await requestRaw(label, `${EAPI_ORIGIN}${path}`, {
+    const response = await requestRaw(env, label, `${EAPI_ORIGIN}${path}`, {
       method: 'POST',
       headers: { ...baseHeaders(cookie, true), Origin: NETEASE_REFERER.replace(/\/$/, '') },
       body: `params=${params}`,
@@ -272,14 +381,16 @@ async function eapiCall(label: string, path: string, payload: unknown, cookie = 
   }
 }
 
-async function requestRaw(label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<Response> {
+async function requestRaw(env: Env, label: string, url: string, init: RequestInit, timeoutMs = 20000): Promise<Response> {
   let response: Response;
   try {
-    response = await fetchUpstream(url, init, timeoutMs);
+    response = await neteaseFetch(env, url, init, timeoutMs);
   } catch {
     throw new HttpError(`${label}失败：请求网易云超时或网络异常`, 502, 'netease_error');
   }
   if (!response.ok) {
+    // HTTP 405 风控：把响应原样交给调用方解析 JSON，再按风险码走同一套退避；其余状态码维持原错误文案。
+    if (response.status === NETEASE_RISK_HTTP_STATUS) return response;
     try {
       await response.body?.cancel();
     } catch {
@@ -349,11 +460,32 @@ function searchTake(limit: number): number {
   return Math.min(requested, 100);
 }
 
+/**
+ * cloudsearch/pc 关键词短缓存（P0，KV 90s）：key 含登录态 / 类型 / limit / 关键词。
+ * 只缓存 code=200 的结果；风控码（-460/405 等）不会进缓存，仍按退避重试。
+ */
+async function searchOnce(
+  env: Env,
+  cookie: string,
+  label: string,
+  type: string,
+  keywords: string,
+  limit: number,
+): Promise<any> {
+  const key = `${CACHE_PREFIX}search:${await loginTag(cookie)}:${type}:${limit}:${keyPart(keywords)}`;
+  const cached = await kvGetJson<any>(env, key);
+  if (cached && typeof cached === 'object') return cached;
+  const data = await plainPost(env, label, SEARCH_API, { s: keywords, type, limit: String(limit) }, cookie);
+  if (Number((data as { code?: unknown } | null)?.code) === 200) {
+    await kvPutJson(env, key, data, SEARCH_CACHE_TTL_SEC);
+  }
+  return data;
+}
+
 /** 搜索单曲（cloudsearch type 1）。 */
 export async function searchNeteaseSongs(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseSong[]> {
-  void env;
   const take = searchTake(limit);
-  const data = await plainPost('搜索歌曲', SEARCH_API, { s: keywords, type: '1', limit: String(take) }, cookie);
+  const data = await searchOnce(env, cookie, '搜索歌曲', '1', keywords, take);
   ensureApiOk('搜索歌曲', data);
   const list = Array.isArray(data?.result?.songs) ? data.result.songs : [];
   return list.map((item: any) => normalizeSong(item)).filter((song: NeteaseSong) => song.id > 0).slice(0, take);
@@ -361,9 +493,8 @@ export async function searchNeteaseSongs(env: Env, cookie: string, keywords: str
 
 /** 搜索专辑（cloudsearch type 10）。 */
 export async function searchNeteaseAlbums(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteaseAlbumSummary[]> {
-  void env;
   const take = searchTake(limit);
-  const data = await plainPost('搜索专辑', SEARCH_API, { s: keywords, type: '10', limit: String(take) }, cookie);
+  const data = await searchOnce(env, cookie, '搜索专辑', '10', keywords, take);
   ensureApiOk('搜索专辑', data);
   const list = Array.isArray(data?.result?.albums) ? data.result.albums : [];
   const albums: NeteaseAlbumSummary[] = list.map((item: any): NeteaseAlbumSummary => {
@@ -390,9 +521,8 @@ export async function searchNeteaseAlbums(env: Env, cookie: string, keywords: st
 
 /** 搜索歌单（cloudsearch type 1000）。 */
 export async function searchNeteasePlaylists(env: Env, cookie: string, keywords: string, limit: number): Promise<NeteasePlaylistSummary[]> {
-  void env;
   const take = searchTake(limit);
-  const data = await plainPost('搜索歌单', SEARCH_API, { s: keywords, type: '1000', limit: String(take) }, cookie);
+  const data = await searchOnce(env, cookie, '搜索歌单', '1000', keywords, take);
   ensureApiOk('搜索歌单', data);
   const list = Array.isArray(data?.result?.playlists) ? data.result.playlists : [];
   const playlists: NeteasePlaylistSummary[] = list.map((item: any): NeteasePlaylistSummary => ({
@@ -406,13 +536,13 @@ export async function searchNeteasePlaylists(env: Env, cookie: string, keywords:
   return playlists.filter((playlist) => playlist.id > 0).slice(0, take);
 }
 
-async function fetchSongDetailsByIds(cookie: string, ids: number[]): Promise<NeteaseSong[]> {
+async function fetchSongDetailsByIds(env: Env, cookie: string, ids: number[]): Promise<NeteaseSong[]> {
   if (ids.length === 0) return [];
   const chunks: number[][] = [];
   for (let i = 0; i < ids.length; i += SONG_DETAIL_BATCH) chunks.push(ids.slice(i, i + SONG_DETAIL_BATCH));
   const responses = await Promise.all(
     chunks.map((chunk) =>
-      plainPost('获取歌曲详情', SONG_DETAIL_API, { c: JSON.stringify(chunk.map((id) => ({ id, v: 0 }))) }, cookie),
+      plainPost(env, '获取歌曲详情', SONG_DETAIL_API, { c: JSON.stringify(chunk.map((id) => ({ id, v: 0 }))) }, cookie),
     ),
   );
   const byId = new Map<number, NeteaseSong>();
@@ -428,8 +558,7 @@ async function fetchSongDetailsByIds(cookie: string, ids: number[]): Promise<Net
 
 /** 单曲详情（不存在则 404）。 */
 export async function getNeteaseSong(env: Env, cookie: string, id: number): Promise<NeteaseSong> {
-  void env;
-  const data = await plainPost('获取歌曲详情', SONG_DETAIL_API, { c: JSON.stringify([{ id, v: 0 }]) }, cookie);
+  const data = await plainPost(env, '获取歌曲详情', SONG_DETAIL_API, { c: JSON.stringify([{ id, v: 0 }]) }, cookie);
   ensureApiOk('获取歌曲详情', data, '歌曲不存在或已下架');
   const songs = Array.isArray(data?.songs) ? data.songs : [];
   const song = songs.map((item: any) => normalizeSong(item)).find((item: NeteaseSong) => item.id === id) || null;
@@ -439,8 +568,7 @@ export async function getNeteaseSong(env: Env, cookie: string, id: number): Prom
 
 /** 歌单详情：用 trackIds 全量取歌（每 100 首一批），tracks 以实际返回为准。 */
 export async function getNeteasePlaylist(env: Env, cookie: string, id: number): Promise<NeteasePlaylistDetail> {
-  void env;
-  const data = await plainPost('获取歌单详情', PLAYLIST_API, { id: String(id) }, cookie);
+  const data = await plainPost(env, '获取歌单详情', PLAYLIST_API, { id: String(id) }, cookie);
   ensureApiOk('获取歌单详情', data, '歌单不存在或已下架');
   const playlist = data?.playlist;
   if (!playlist || typeof playlist !== 'object') throw new HttpError('歌单不存在或已下架', 404, 'not_found');
@@ -450,7 +578,7 @@ export async function getNeteasePlaylist(env: Env, cookie: string, id: number): 
   if (trackIds.length === 0 && Array.isArray(playlist.tracks)) {
     trackIds = playlist.tracks.map((item: any) => Number(item?.id)).filter((n: number) => Number.isSafeInteger(n) && n > 0);
   }
-  const tracks = await fetchSongDetailsByIds(cookie, trackIds);
+  const tracks = await fetchSongDetailsByIds(env, cookie, trackIds);
   const trackCount = Number(playlist.trackCount);
   return {
     id: Number(playlist.id) || id,
@@ -465,8 +593,7 @@ export async function getNeteasePlaylist(env: Env, cookie: string, id: number): 
 
 /** 专辑详情。 */
 export async function getNeteaseAlbum(env: Env, cookie: string, id: number): Promise<NeteaseAlbumDetail> {
-  void env;
-  const data = await requestJson('获取专辑详情', `${ALBUM_API}${id}`, {
+  const data = await requestJson(env, '获取专辑详情', `${ALBUM_API}${id}`, {
     method: 'GET',
     headers: baseHeaders(cookie),
   });
@@ -492,8 +619,7 @@ export async function getNeteaseAlbum(env: Env, cookie: string, id: number): Pro
 
 /** 声音节目（电台）详情：主音频沿用歌曲播放/下载接口，这里归一化为单曲结构。 */
 export async function getNeteaseProgram(env: Env, cookie: string, id: number): Promise<NeteaseSong> {
-  void env;
-  const data = await requestJson('获取声音节目详情', `${PROGRAM_DETAIL_API}?id=${encodeURIComponent(String(id))}`, {
+  const data = await requestJson(env, '获取声音节目详情', `${PROGRAM_DETAIL_API}?id=${encodeURIComponent(String(id))}`, {
     method: 'GET',
     headers: baseHeaders(cookie),
   }, 20000);
@@ -530,16 +656,42 @@ export async function getNeteaseProgram(env: Env, cookie: string, id: number): P
 
 // ===== 播放地址 / 歌词 ===== //
 
+/** KV key 里的 id 片段：保留前 3 个 id，其余用数量代替（避免 512 字节 key 上限）。 */
+function idsBrief(ids: number[]): string {
+  const head = ids.slice(0, 3).join('.');
+  return ids.length > 3 ? `${head}+${ids.length - 3}` : head;
+}
+
+/** 是否命中 KV 缓存（命中即不打上游、不占限速名额）。 */
+export interface NeteaseUrlOptions {
+  /** 跳过短缓存直接打上游（Cookie 校验用：必须反映账号当下的真实状态）。 */
+  bypassCache?: boolean;
+}
+
 /**
  * 批量获取播放地址。
  * 契约中单曲 payload 为 { ids: [id], level, encodeType, header }；实测 eapi 接口原生支持一次传多首 id，
  * 所以这里按每批 100 首合并请求（仍保持 500 首以内只需个位数子请求），响应按传入 id 顺序对齐。
  * 无版权 / 无会员时接口 code 仍是 200 但 url 为 null：返回 url:''，不编造地址。
+ * P0：结果按 level + ids + 登录态 做 90s KV 短缓存（风控期间同一批歌反复取地址很伤出口 IP）。
  */
-export async function getNeteaseUrls(env: Env, cookie: string, ids: number[], level: string): Promise<NeteaseUrlItem[]> {
-  void env;
+export async function getNeteaseUrls(
+  env: Env,
+  cookie: string,
+  ids: number[],
+  level: string,
+  options?: NeteaseUrlOptions,
+): Promise<NeteaseUrlItem[]> {
   const unique = Array.from(new Set((ids || []).map((n) => Number(n)).filter((n) => Number.isSafeInteger(n) && n > 0)));
   if (unique.length === 0) return [];
+  const useCache = options?.bypassCache !== true;
+  const cacheKey = useCache
+    ? `${CACHE_PREFIX}url:${await loginTag(cookie)}:${keyPart(level, 24)}:${idsBrief(unique)}:${(await sha256Hex(unique.join(','))).slice(0, 12)}`
+    : '';
+  if (useCache) {
+    const cached = await kvGetJson<NeteaseUrlItem[]>(env, cacheKey);
+    if (Array.isArray(cached) && cached.length === unique.length) return cached;
+  }
   const encodeType = level === 'dolby' ? 'mp4' : 'flac';
   const chunks: number[][] = [];
   for (let i = 0; i < unique.length; i += URL_BATCH) chunks.push(unique.slice(i, i + URL_BATCH));
@@ -553,7 +705,7 @@ export async function getNeteaseUrls(env: Env, cookie: string, ids: number[], le
         header: eapiHeader(),
       };
       if (level === 'sky') payload.immerseType = 'c51';
-      const { data } = await eapiCall('获取播放地址', EAPI_SONG_URL, payload, cookie);
+      const { data } = await eapiCall(env, '获取播放地址', EAPI_SONG_URL, payload, cookie);
       ensureApiOk('获取播放地址', data);
       for (const item of Array.isArray(data?.data) ? data.data : []) {
         const songId = Number(item?.id);
@@ -561,7 +713,7 @@ export async function getNeteaseUrls(env: Env, cookie: string, ids: number[], le
       }
     }),
   );
-  return unique.map((id) => {
+  const items: NeteaseUrlItem[] = unique.map((id) => {
     const raw = byId.get(id);
     if (!raw) {
       return { id, url: '', size: 0, br: 0, type: '', level };
@@ -577,12 +729,19 @@ export async function getNeteaseUrls(env: Env, cookie: string, ids: number[], le
     if (str(raw.md5)) item.md5 = str(raw.md5);
     return item;
   });
+  if (useCache) await kvPutJson(env, cacheKey, items, URL_CACHE_TTL_SEC);
+  return items;
 }
 
 /** 歌词（原文 + 翻译）。 */
 export async function getNeteaseLyric(env: Env, cookie: string, id: number): Promise<NeteaseLyricResult> {
-  void env;
-  const data = await plainPost('获取歌词', LYRIC_API, {
+  // 歌词基本不变：KV 缓存 3 天（key 按契约固定为 cache:ne:lyric:<id>，歌词与账号无关）。
+  const cacheKey = `${CACHE_PREFIX}lyric:${id}`;
+  const cached = await kvGetJson<NeteaseLyricResult>(env, cacheKey);
+  if (cached && typeof cached === 'object' && typeof cached.lrc === 'string') {
+    return { lrc: cached.lrc, tlyric: str(cached.tlyric) };
+  }
+  const data = await plainPost(env, '获取歌词', LYRIC_API, {
     id: String(id),
     cp: 'false',
     tv: '0',
@@ -594,20 +753,21 @@ export async function getNeteaseLyric(env: Env, cookie: string, id: number): Pro
     yrv: '0',
   }, cookie);
   ensureApiOk('获取歌词', data);
-  return {
+  const result: NeteaseLyricResult = {
     lrc: str(data?.lrc?.lyric),
     tlyric: str(data?.tlyric?.lyric),
   };
+  await kvPutJson(env, cacheKey, result, LYRIC_CACHE_TTL_SEC);
+  return result;
 }
 
 // ===== 账号资料 / 验证 / 扫码登录 ===== //
 
 /** 账号资料：网络失败或未登录时返回 {}，不抛错。 */
 export async function getNeteaseProfile(env: Env, cookie: string): Promise<NeteaseProfileResult> {
-  void env;
   if (!str(cookie)) return {};
   try {
-    const data = await requestJson('获取账号资料', PROFILE_API, {
+    const data = await requestJson(env, '获取账号资料', PROFILE_API, {
       method: 'GET',
       headers: baseHeaders(cookie),
     }, 10000);
@@ -640,7 +800,8 @@ export async function getNeteaseProfile(env: Env, cookie: string): Promise<Netea
 export async function verifyNeteaseCookie(env: Env, cookie: string): Promise<NeteaseVerifyResult> {
   if (!str(cookie)) return { ok: false, message: 'Cookie 不能为空' };
   try {
-    const items = await getNeteaseUrls(env, cookie, [VERIFY_SONG_ID], VERIFY_LEVEL);
+    // 校验必须看账号当下的真实状态：跳过 90s 播放地址短缓存。
+    const items = await getNeteaseUrls(env, cookie, [VERIFY_SONG_ID], VERIFY_LEVEL, { bypassCache: true });
     const first = items[0];
     if (first && first.url && first.level === VERIFY_LEVEL) {
       return {
@@ -676,8 +837,7 @@ export async function verifyNeteaseCookie(env: Env, cookie: string): Promise<Net
 
 /** 生成扫码登录二维码 key；登录链接为 https://music.163.com/login?codekey=<key>。 */
 export async function createNeteaseQr(env: Env): Promise<NeteaseQrCreateResult> {
-  void env;
-  const { data } = await eapiCall('生成登录二维码', EAPI_QR_UNIKEY, { type: 1, header: eapiHeader() });
+  const { data } = await eapiCall(env, '生成登录二维码', EAPI_QR_UNIKEY, { type: 1, header: eapiHeader() });
   ensureApiOk('生成登录二维码', data);
   const key = str(data?.unikey);
   if (!key) throw new HttpError('生成登录二维码失败：网易云未返回 unikey', 502, 'netease_qr_error');
@@ -700,13 +860,12 @@ function extractSetCookieValue(headers: Headers, name: string): string {
  * 服务端不保存会话；网络失败/异常返回 state:'error'，不抛错，便于管理后台轮询展示。
  */
 export async function pollNeteaseQr(env: Env, key: string): Promise<NeteaseQrPollResult> {
-  void env;
   const qrKey = str(key);
   if (!qrKey) return { state: 'error', message: '缺少二维码 key' };
   let data: any;
   let headers: Headers;
   try {
-    const result = await eapiCall('查询扫码状态', EAPI_QR_LOGIN, { key: qrKey, type: 1, header: eapiHeader() });
+    const result = await eapiCall(env, '查询扫码状态', EAPI_QR_LOGIN, { key: qrKey, type: 1, header: eapiHeader() });
     data = result.data;
     headers = result.headers;
   } catch (error) {
@@ -828,7 +987,6 @@ export async function resolveNeteaseSource(
   source: string,
   kind?: NeteaseSourceKind,
 ): Promise<{ kind: NeteaseSourceKind; id: number }> {
-  void env;
   const rawAll = str(source);
   if (!rawAll) throw badSource();
   const raw = extractUrlLike(rawAll);
@@ -836,7 +994,8 @@ export async function resolveNeteaseSource(
   const target = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
   let finalUrl = '';
   try {
-    const response = await fetchUpstream(target, {
+    // 短链跳转也走统一出口（apiFetch：163cn.tv 不在 relay 白名单时自动直连），并计入出口限速。
+    const response = await neteaseFetch(env, target, {
       method: 'GET',
       redirect: 'follow',
       headers: { 'User-Agent': UA_PC, Accept: 'text/html,application/xhtml+xml,*/*' },

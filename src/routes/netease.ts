@@ -1,6 +1,7 @@
 import type { Env } from '../env';
 import { NETEASE_LEVELS, type NeteaseLevel } from '../types';
-import { HttpError, errorResponse, fail, ok, readJson, sanitizeFilename, str } from '../lib/http';
+import { HttpError, errorResponse, fail, ok, readJson, readTextPrefix, sanitizeFilename, str } from '../lib/http';
+import { clientIpHash, hitRateLimit } from '../lib/ratelimit';
 import { directUrlFromProxyUrl, signProxyUrl } from '../lib/sign';
 import { isAllowedDirectHost } from '../lib/proxy';
 import { classifyFailureOutcome, formatErrorDetail, recordStat } from '../stats';
@@ -23,8 +24,11 @@ import {
 
 const SERVICE = 'netease';
 const DEFAULT_LEVEL: NeteaseLevel = 'lossless';
-const MAX_URL_IDS = 500;
-const MAX_LYRIC_IDS = 200;
+const MAX_URL_IDS = 100;
+const MAX_LYRIC_IDS = 50;
+
+/** 每 IP 每 60 秒的接口配额（与 CF WAF 限流互补；KV 不可用时 fail-open）。 */
+const NETEASE_RATE_LIMITS: Record<string, number> = { search: 30, parse: 30, url: 60, urls: 10, lyrics: 10, lyric: 60 };
 const LYRIC_CONCURRENCY = 6;
 const AUDIO_EXT_RE = /\.(mp3|flac|m4a|mp4|aac|ogg|wav)$/i;
 const SOURCE_KINDS: NeteaseSourceKind[] = ['song', 'playlist', 'album', 'program'];
@@ -42,7 +46,8 @@ const TASK_ACTIONS = new Set(['parse', 'search']);
 async function captureTaskInput(action: string, request: Request): Promise<string> {
   if (!TASK_ACTIONS.has(action)) return '';
   try {
-    const text = await request.clone().text();
+    // 只读前 2KB 并 cancel 余流（v6 安全项：避免为诊断采样把整个请求体读进内存）。
+    const text = await readTextPrefix(request.clone(), 2048);
     if (!text) return '';
     let body: Record<string, unknown>;
     try {
@@ -87,6 +92,11 @@ async function dispatch(
       detail: 'method_not_allowed · 仅支持 ' + methods.join(' / ') + '，实际为 ' + request.method.toUpperCase(),
     });
     return fail('请求方法不允许', 405, 'method_not_allowed');
+  }
+  const rl = await hitRateLimit(env, 'ne:' + action + ':' + (await clientIpHash(request)), NETEASE_RATE_LIMITS[action] ?? 60, 60);
+  if (!rl.ok) {
+    recordStat(env, ctx, { service: SERVICE, action, ok: false, outcome: 'client', ms: Date.now() - started, detail: 'rate_limited' });
+    return fail('请求过于频繁，请稍后再试', 429, 'rate_limited', { headers: { 'retry-after': String(rl.retryAfter) } });
   }
   const isTask = TASK_ACTIONS.has(action);
   const taskInput = isTask ? await captureTaskInput(action, request) : '';
@@ -256,11 +266,12 @@ async function handleSearch(request: Request, env: Env): Promise<HandlerResult> 
   }
   const type = (typeRaw || 'song') as NeteaseSearchType;
   if (type === 'all') {
-    const [songs, albums, playlists] = await Promise.all([
-      searchNeteaseSongs(env, cookie, keywords, limit),
-      searchNeteaseAlbums(env, cookie, keywords, limit),
-      searchNeteasePlaylists(env, cookie, keywords, limit),
-    ]);
+    // P0：type=all 原本 Promise.all 并发三路搜索，是网易云 -460 / 405 风控的主要触发点（同出口瞬时 3 并发）。
+    // 改为串行 3 次（歌曲 → 专辑 → 歌单）：服务层对出口有 ≥1.2s/次 的自限速，串行既不打乱限速节奏，
+    // 也能让前一路的失败（含风控退避）不影响后一路的错误语义；代价是首屏多 ~2.4s。
+    const songs = await searchNeteaseSongs(env, cookie, keywords, limit);
+    const albums = await searchNeteaseAlbums(env, cookie, keywords, limit);
+    const playlists = await searchNeteasePlaylists(env, cookie, keywords, limit);
     return {
       data: { type, songs, albums, playlists },
       detail: `type:all limit:${limit} songs:${songs.length} albums:${albums.length} playlists:${playlists.length}`,

@@ -1,7 +1,0 @@
-tunnel: <TUNNEL_UUID>
-credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
-
-ingress:
-  - hostname: bili-home-tunnel.example.com
-    service: http://127.0.0.1:8788
-  - service: http_status:404

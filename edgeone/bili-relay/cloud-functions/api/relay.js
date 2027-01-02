@@ -14,6 +14,10 @@ const ALLOWED_HOSTS = new Set([
   // B 站 TV 端 API / 扫码登录（去水印解析用）。
   'api.snm0516.aisee.tv',
   'passport.snm0516.aisee.tv',
+  // 网易云音乐（API 链走同一 relay 时白名单收窄到这三个主机）。
+  'music.163.com',
+  'interface3.music.163.com',
+  'interface.music.163.com',
 ]);
 const MAX_SKEW_MS = 5 * 60 * 1000;
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
@@ -67,15 +71,32 @@ function decodeBody(raw) {
  * 扫码成功后 SESSDATA 会丢，导致「登录成功但没有拿到 SESSDATA」。这里逐跳收集 raw set-cookie。
  * method/body 仅用于 POST（默认 GET，body 为 null 时与旧行为完全一致）。
  */
+/** 跨主机跳转时必须剥离的鉴权头：账号 Cookie、Authorization、relay 内部 x-bili-*。 */
+function stripSensitiveHeaders(headers) {
+  const out = {};
+  for (const [name, value] of Object.entries(headers || {})) {
+    const lower = name.toLowerCase();
+    if (lower === 'cookie' || lower === 'authorization' || lower.startsWith('x-bili-')) continue;
+    out[name] = value;
+  }
+  return out;
+}
+
 function requestUpstream(target, headers, timeoutMs = 20000, method = 'GET', body = null) {
   return new Promise((resolve, reject) => {
     const collect = [];
     let hops = 0;
+    let firstHost = '';
+    try { firstHost = new URL(target).hostname.toLowerCase(); } catch (error) { firstHost = ''; }
     const visit = (url) => {
       let parsed;
       try { parsed = new URL(url); } catch (error) { reject(error); return; }
       if (parsed.protocol !== 'https:') { reject(new Error('https only')); return; }
-      const req = https.request(parsed, { method, headers }, (res) => {
+      // 每一跳都重新校验主机白名单（审计 M3）：relay 不能被 302 当成通往任意主机的跳板。
+      if (!allowedTarget(parsed.toString())) { reject(new Error('target not allowed')); return; }
+      // 跨主机（与首跳不同 host）时剥离 Cookie / Authorization / x-bili-*，避免把账号凭据送给跳转目标。
+      const hopHeaders = parsed.hostname.toLowerCase() === firstHost ? headers : stripSensitiveHeaders(headers);
+      const req = https.request(parsed, { method, headers: hopHeaders }, (res) => {
         const chunks = [];
         res.on('data', (chunk) => chunks.push(chunk));
         res.on('end', () => {
@@ -88,7 +109,13 @@ function requestUpstream(target, headers, timeoutMs = 20000, method = 'GET', bod
           // 只有 GET 才跟随跳转：POST 的 3xx 直接回给 Worker（避免把 body 转发到未知主机）。
           if (method === 'GET' && location && REDIRECT_STATUS.has(status) && hops < 5) {
             hops += 1;
-            try { visit(new URL(location, url).toString()); } catch (error) { reject(error); }
+            let nextUrl = '';
+            try { nextUrl = new URL(location, url).toString(); } catch (error) { reject(error); return; }
+            // 跳板目标先校验再跟随：下一跳主机不在白名单直接失败，不发出请求。
+            let nextHost = '';
+            try { nextHost = new URL(nextUrl).hostname.toLowerCase(); } catch (error) { nextHost = ''; }
+            if (!nextHost || !ALLOWED_HOSTS.has(nextHost)) { reject(new Error('redirect target not allowed')); return; }
+            visit(nextUrl);
             return;
           }
           resolve({ status, headers: res.headers, body: Buffer.concat(chunks), setCookies: collect, finalUrl: url });

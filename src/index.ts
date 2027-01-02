@@ -10,7 +10,6 @@ import { handleVisitRoutes } from './routes/visit';
 import { handleClientErrorRoutes } from './routes/client-errors';
 import { handleFeedbackRoutes } from './routes/feedback';
 import { handleDiagRoutes } from './routes/diag';
-import { runHomeScheduledCheck } from './lib/home-resolver';
 
 export { Stats } from './durable/stats';
 
@@ -78,9 +77,5 @@ export default {
       console.error('Asset error', path, error);
       return new Response('Not found', { status: 404 });
     }
-  },
-  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runHomeScheduledCheck(env));
-    void controller;
   },
 } satisfies ExportedHandler<Env>;
